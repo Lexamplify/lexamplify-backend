@@ -1,0 +1,41 @@
+/* Live collaborative document view (pages/CollabDraft.jsx). */
+.cdr { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
+
+.cdr__top {
+  display: flex; align-items: center; gap: 16px;
+  padding: 12px 20px; background: var(--paper);
+  border-bottom: 1px solid var(--rule); flex-shrink: 0;
+}
+.cdr__back {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: none; border: 1px solid var(--rule); border-radius: 8px;
+  padding: 7px 11px; color: var(--ink-soft); font-size: 13px; cursor: pointer;
+}
+.cdr__back:hover { border-color: var(--accent); color: var(--accent-ink); }
+
+.cdr__title { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.cdr__title strong { font-family: var(--font-serif); font-size: 15.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cdr__live { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--ok); font-weight: 600; }
+.cdr__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); animation: cdr-pulse 1.8s ease-in-out infinite; }
+@keyframes cdr-pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+
+.cdr__right { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
+.cdr__peers { display: flex; align-items: center; }
+.cdr__avatar {
+  width: 30px; height: 30px; border-radius: 50%; margin-left: -8px;
+  display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700;
+  border: 2px solid var(--paper); box-shadow: var(--sh-1);
+}
+.cdr__avatar:first-child { margin-left: 0; }
+.cdr__peers-label { margin-left: 10px; font-size: 12.5px; color: var(--muted); }
+.cdr__save { font-size: 12.5px; color: var(--muted); }
+.cdr__save--saving { color: var(--accent-ink); }
+
+.cdr__body { flex: 1; min-height: 0; overflow: hidden; display: flex; }
+.cdr__body .ced { flex: 1; min-height: 0; }
+.cdr__loading { margin: auto; color: var(--muted); font-family: var(--font-serif); font-size: 15px; }
+
+@media (max-width: 640px) {
+  .cdr__top { gap: 10px; padding: 10px 14px; }
+  .cdr__peers-label { display: none; }
+}

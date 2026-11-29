@@ -355,6 +355,7 @@ export default function DraftEditor() {
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowOutline((v) => !v)} title="Toggle outline panel"><Ic.Draft size={14} /></button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowAssistant((v) => !v)} title="Toggle AI assistant"><Ic.Sparkle size={14} /></button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={fullscreen} title="Full screen"><Ic.Draft size={14} /></button>
+          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => navigate(`/draft/${id}/collab`)} title="Open a live co-editing room — edit this document together with your team in real time"><Ic.Users size={14} /> Co-edit</button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => { setShowOutline(true); setHistoryOpen({ tab: 'history', n: Date.now() }); }} title="Version history — view and restore earlier versions"><Ic.Clock size={14} /> History</button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={exportDocx} title="Export .docx"><Ic.Upload size={14} /> Export</button>
           <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => setShowShare(true)}><Ic.Share size={14} /> Share</button>

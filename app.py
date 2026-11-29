@@ -1951,6 +1951,9 @@ def create_app():
         from routes.collab_routes import collab_bp
         app.register_blueprint(collab_bp)
         app.logger.info("collab: /api/collab endpoints registered")
+        from routes.collab_ydoc import collab_ydoc_bp
+        app.register_blueprint(collab_ydoc_bp)
+        app.logger.info("collab: /api/collab/ydoc real-time co-editing registered")
     except Exception as _e:  # noqa: BLE001
         app.logger.warning(f"collab blueprint not registered: {_e}")
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
@@ -2043,6 +2046,7 @@ def create_app():
         from models.document import Document
         from models.court_models import JudicialOfficer, SupremeCourtRoster
         from models.draft_session import DraftSession, DraftVersion, UserFlag  # noqa: F401 — registers the tables
+        from models.collab_ydoc import CollabYUpdate  # noqa: F401 — real-time co-editing update log
         from models.revoked_token import RevokedToken  # noqa: F401 — registers the table
         from models.audit_event import AuditEvent  # noqa: F401 — registers the table
         sqlalchemy_db.create_all()
