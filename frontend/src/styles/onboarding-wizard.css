@@ -81,6 +81,12 @@
 .obw-done { text-align: center; padding-top: 24px; }
 .obw-done-mark { width: 72px; height: 72px; border-radius: 50%; background: #e7f6ee; color: #12a150; display: grid; place-items: center; margin: 0 auto 22px; font-size: 34px; }
 .obw-done .obw-actions { justify-content: center; }
+.obw-card--center { text-align: center; }
+.obw-card--center .obw-actions { justify-content: center; }
+.obw-role-help { font-size: 12.5px; color: #64748b; margin: 8px 2px 4px; }
+.obw-note { margin-top: 14px; padding: 12px 14px; border-radius: 10px; font-size: 13.5px; line-height: 1.5; text-align: left; }
+.obw-note--ok { background: #e7f6ee; color: #0f6b3c; border: 1px solid #bfe6cf; }
+.obw-note--warn { background: #fff4e5; color: #8a5300; border: 1px solid #f3d9ad; }
 
 @media (max-width: 640px) {
   .obw-row2, .obw-grid { grid-template-columns: 1fr; }

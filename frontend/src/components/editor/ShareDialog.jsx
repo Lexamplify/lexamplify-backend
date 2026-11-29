@@ -94,7 +94,7 @@ export default function ShareDialog({ docId, myRole, onClose }) {
             <input readOnly value={link} onFocus={(e) => e.target.select()} />
             <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={copy}><Ic.Copy size={14} /> {copied ? 'Copied' : 'Copy link'}</button>
           </div>
-          <p className="shm-note">Open this link in another browser or tab to co-edit live — changes and cursors sync peer-to-peer.</p>
+          <p className="shm-note">Changes sync across your own open tabs. Live co-editing with teammates is on the way — for now, use <strong>Export</strong> to share a copy, or invite them to the matter’s Collaboration room.</p>
         </div>
       </div>
     </div>,

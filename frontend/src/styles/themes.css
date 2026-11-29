@@ -70,12 +70,18 @@
   --bg:#F4F6F8; --paper:#FFFFFF; --paper-2:#EEF1F5; --bg-card:#FFFFFF;
   --ink:#141C2B; --ink-soft:#46536A; --muted:#78839A; --muted-2:#9AA3B5;
   --accent:#2563C9; --accent-ink:#1E54AD; --accent-soft:#E3EDFB; --on-accent:#FFFFFF;
-  --rail:#101827; --rail-2:#1A2333; --rail-ink:#E6EBF2; --rail-muted:#8793A8; --rail-line:rgba(230,235,242,.08);
+  /* White sidebar (requested): rail is white with dark ink; the rest of
+     slate-pro is unchanged. */
+  --rail:#FFFFFF; --rail-2:#EEF1F5; --rail-ink:#141C2B; --rail-muted:#6B7686; --rail-line:#E4E8EF;
   --rule:#DDE3EC; --rule-soft:rgba(20,28,43,.07);
   --ok:#1F9D6B; --warn:#D08A1E; --risk:#D64545;
 }
-[data-theme="slate-pro"] .rail__mono { color:#9DB8EC; border-color:rgba(37,99,201,.5); background:rgba(37,99,201,.14); }
-[data-theme="slate-pro"] .rail__avatar { background:linear-gradient(140deg,#4F82DB,#2563C9); color:#fff; }
+[data-theme="slate-pro"] .rail { box-shadow: inset -1px 0 0 var(--rail-line); }
+[data-theme="slate-pro"] .rail__mono { color:#1E54AD; border-color:rgba(37,99,201,.28); background:#E3EDFB; }
+[data-theme="slate-pro"] .rail__avatar { background:var(--accent); color:#fff; }
+[data-theme="slate-pro"] .rail__link.is-active { background:#E3EDFB; color:#1E54AD; }
+[data-theme="slate-pro"] .rail__link.is-active svg { color:#1E54AD; }
+[data-theme="slate-pro"] .rail__link.is-active::before { background:#1E54AD; }
 
 /* ============================================================
    TYPOGRAPHY SETS — redefine the "serif/display" face

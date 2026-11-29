@@ -57,6 +57,15 @@ export default function Login() {
   // Show "Continue with Clerk" only when the backend reports Clerk fully
   // configured (keys present), so the button never leads to a half-set-up flow.
   const [clerkEnabled, setClerkEnabled] = useState(false);
+  // A reset-password email links to /login?resetToken=… — hand it to the
+  // dedicated reset screen (which reads the token from the query string).
+  useEffect(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get('resetToken')) {
+        navigate('/forgot-password', { replace: true });
+      }
+    } catch { /* ignore */ }
+  }, [navigate]);
   useEffect(() => {
     if (!import.meta.env.VITE_CLERK_PUBLISHABLE_KEY) return;
     let alive = true;
@@ -152,7 +161,7 @@ export default function Login() {
             </div>
             <div className="lx-between" style={{ marginBottom: 22 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, color: 'var(--ink-soft)' }}><input type="checkbox" defaultChecked /> Remember me</label>
-              <a className="link-underline" style={{ fontSize: 13, color: 'var(--accent-ink)' }}>Forgot password?</a>
+              <Link to="/forgot-password" className="link-underline" style={{ fontSize: 13, color: 'var(--accent-ink)' }}>Forgot password?</Link>
             </div>
             <button type="submit" disabled={busy} className="lx-btn lx-btn--primary" style={{ width: '100%', height: 48, opacity: busy ? 0.7 : 1 }}>
               {busy ? 'Signing in…' : <>Sign in <Ic.Arrow size={15} /></>}

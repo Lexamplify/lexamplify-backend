@@ -8,7 +8,7 @@ import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 function OpeningSplash() {
   const [stalled, setStalled] = useState(false);
   useEffect(() => {
-    const t = setTimeout(() => setStalled(true), 8000);
+    const t = setTimeout(() => setStalled(true), 6000);
     return () => clearTimeout(t);
   }, []);
   return (
@@ -18,12 +18,11 @@ function OpeningSplash() {
         {stalled && (
           <div style={{ marginTop: 22, fontSize: 13, lineHeight: 1.6 }}>
             <div style={{ color: 'var(--ink)', fontWeight: 500, marginBottom: 6 }}>
-              This is taking longer than usual.
+              This is taking a little longer than usual.
             </div>
             <div>
-              The backend may not be running. Start it with{' '}
-              <code style={{ background: 'var(--paper-2)', padding: '1px 6px', borderRadius: 4 }}>python app.py</code>
-              {' '}in the backend folder, then click retry.
+              We’re getting your workspace ready. If it doesn’t appear in a moment,
+              check your connection and try again.
             </div>
             <button
               type="button"
@@ -49,6 +48,7 @@ import Shell from './shell/Shell.jsx';
 import Home from './pages/Home.jsx';
 import Today from './pages/Today.jsx';
 import Login from './pages/Login.jsx';
+import ForgotPassword from './pages/ForgotPassword.jsx';
 import ClerkLogin from './pages/ClerkLogin.jsx';
 import Soon from './pages/Soon.jsx';
 import Landing from './pages/Landing.jsx';
@@ -111,6 +111,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Root />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/clerk-login" element={<ClerkLogin />} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/features" element={<FeaturesPage />} />

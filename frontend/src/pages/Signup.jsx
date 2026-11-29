@@ -55,6 +55,7 @@ export default function Signup() {
     setError('');
     if (!name.trim()) { setError('Enter your full name.'); return; }
     if (!email.trim()) { setError('Enter your work email.'); return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) { setError('Enter a valid email address (e.g. you@firm.com).'); return; }
     if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
     if (password !== confirm) { setError('The two passwords do not match.'); return; }
     if (!accept) { setError('Please accept the terms to create an account.'); return; }

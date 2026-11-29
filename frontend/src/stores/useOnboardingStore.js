@@ -37,35 +37,45 @@ const useOnboardingStore = create((set, get) => ({
     } catch { /* silent — onboarding is non-blocking */ }
   },
 
+  // Returns true only when the server actually persisted the change (HTTP 2xx).
+  // Callers rely on this to avoid advancing/closing the wizard on a failed save.
   updateOnboarding: async (patch) => {
     const prev = get().onboarding;
     const next = { ...prev, ...patch };
     set({ onboarding: next });
     try {
-      await fetch(`${API}/api/practice/settings`, {
+      const res = await fetch(`${API}/api/practice/settings`, {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ onboarding: patch }),
       });
-    } catch { set({ onboarding: prev }); }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return true;
+    } catch { set({ onboarding: prev }); return false; }
   },
 
   updateFirmName: async (name) => {
+    const prev = get().firmName;
     set({ firmName: name });
     try {
-      await fetch(`${API}/api/practice/settings`, {
+      const res = await fetch(`${API}/api/practice/settings`, {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ firm_name: name }),
       });
-    } catch { /* silent */ }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return true;
+    } catch { set({ firmName: prev }); return false; }
   },
 
+  // Persist FIRST, hide the overlay only on success — otherwise the wizard
+  // re-appears on the next login because the server never recorded completion.
   completeWizard: async () => {
-    set({ showWizard: false });
-    await get().updateOnboarding({ wizard_completed: true, wizard_step: 99 });
+    const ok = await get().updateOnboarding({ wizard_completed: true, wizard_step: 99 });
+    if (ok) set({ showWizard: false });
+    return ok;
   },
 
   restartWizard: () => {

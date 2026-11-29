@@ -54,6 +54,14 @@ export default function Home() {
   const [cases, setCases] = useState([]);
   const [draftCount, setDraftCount] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState(false);
+  const [guideDismissed, setGuideDismissed] = useState(() => {
+    try { return localStorage.getItem('lx_hub_guide_done') === '1'; } catch { return false; }
+  });
+  const dismissGuide = () => {
+    setGuideDismissed(true);
+    try { localStorage.setItem('lx_hub_guide_done', '1'); } catch { /* ignore */ }
+  };
 
   const date = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
   const firstName = (user?.name || user?.full_name || '').trim().split(' ')[0] || 'Counsel';
@@ -62,16 +70,18 @@ export default function Home() {
     let alive = true;
     (async () => {
       try {
+        let anyErr = false;
         const [cRes, dRes] = await Promise.all([
           fetch(`${API_BASE}/api/practice/cases?per_page=100&sort=next_hearing`, { credentials: 'include' })
-            .then((r) => (r.ok ? r.json() : { cases: [] })).catch(() => ({ cases: [] })),
+            .then((r) => (r.ok ? r.json() : (anyErr = true, { cases: [] }))).catch(() => (anyErr = true, { cases: [] })),
           fetch(`${API_BASE}/api/drafts/sessions`, { credentials: 'include' })
-            .then((r) => (r.ok ? r.json() : null)).catch(() => null),
+            .then((r) => (r.ok ? r.json() : (anyErr = true, null))).catch(() => (anyErr = true, null)),
         ]);
         if (!alive) return;
         setCases(Array.isArray(cRes.cases) ? cRes.cases : []);
         const sessions = dRes?.sessions || dRes?.items || (Array.isArray(dRes) ? dRes : []);
         setDraftCount(Array.isArray(sessions) ? sessions.length : 0);
+        setLoadErr(anyErr);
       } finally {
         if (alive) setLoading(false);
       }
@@ -104,6 +114,32 @@ export default function Home() {
         <h1 className="ph__title">{greeting()}, {firstName}</h1>
         <p className="ph__sub">Everything your practice runs on, in one place. Ask, draft, or open a tool below.</p>
       </div>
+
+      {/* First-run guidance: a brand-new, empty account gets clear next steps
+          instead of a wall of zero-stats and tools. Dismisses once and stays
+          gone, and never shows for an account that already has data. */}
+      {!loading && !guideDismissed && open.length === 0 && !draftCount && (
+        <section className="lx-card lx-card--pad lx-mt-l" style={{ position: 'relative', borderLeft: '3px solid var(--accent)' }}>
+          <button type="button" onClick={dismissGuide} aria-label="Dismiss"
+            style={{ position: 'absolute', top: 12, right: 14, background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', fontSize: 18, lineHeight: 1 }}>×</button>
+          <div className="hub-group-label" style={{ marginBottom: 6 }}>Welcome — let’s set you up</div>
+          <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.6, margin: '0 0 16px', maxWidth: 560 }}>
+            Your chamber is ready. Start by adding a matter or a client — then draft, research and track hearings from here.
+          </p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => navigate('/matters?new=1')}><Ic.Plus size={15} /> Create your first matter</button>
+            <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => navigate('/practice/clients')}><Ic.Users size={15} /> Add a client</button>
+            <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => navigate('/draft')}><Ic.Draft size={15} /> Draft a document</button>
+          </div>
+        </section>
+      )}
+
+      {loadErr && !loading && (
+        <div className="lx-card lx-card--pad lx-mt-l" style={{ borderColor: 'var(--warn)', color: 'var(--ink-soft)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <span>We couldn’t load your latest activity. It may be a brief hiccup.</span>
+          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => window.location.reload()}>Retry</button>
+        </div>
+      )}
 
       {/* Central ask — the command center */}
       <form className="hub-ask" onSubmit={submitAsk}>

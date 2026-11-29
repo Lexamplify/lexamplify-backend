@@ -50,11 +50,14 @@ def app_with_db(tmp_path):
         "INSERT INTO team_memberships (team_id, user_id, role) VALUES (?, ?, ?)",
         [(100, 20, 'member'), (100, 30, 'member')],
     )
-    # Case 1 on team 100 (open) and case 2 on team 100 (restricted).
+    # Case 1 on team 100 (open) and case 2 on team 100 (restricted);
+    # Case 3 un-teamed + open (firm-wide); Case 4 un-teamed + restricted.
     conn.executemany(
         "INSERT INTO lpms_cases (id, firm_id, advocate_id, team_id, restricted, title) VALUES (?, ?, ?, ?, ?, ?)",
         [(1, 1, 1, 100, 0, 'Open case'),
-         (2, 1, 1, 100, 1, 'Restricted case')],
+         (2, 1, 1, 100, 1, 'Restricted case'),
+         (3, 1, 1, None, 0, 'Unteamed open case'),
+         (4, 1, 1, None, 1, 'Unteamed restricted case')],
     )
     conn.commit()
     conn.close()
@@ -81,6 +84,25 @@ def test_restricted_case_excludes_seniors(app_with_db):
         ids = eligible_recipient_ids(2)
     assert ids == {10, 20, 30}
     assert 40 not in ids
+
+
+def test_unteamed_open_case_is_firmwide(app_with_db):
+    """An un-teamed, unrestricted case is firm-wide in the main case list, so the
+    Case Room must admit EVERY active firm member — otherwise a junior/staff who
+    can open the case 404s on its room (the core 'collaboration broken' bug)."""
+    from utils.case_access import eligible_recipient_ids
+    with app_with_db.app_context():
+        ids = eligible_recipient_ids(3)
+    assert ids == {10, 20, 30, 40, 50}   # everyone active in firm 1, incl. the former 'outsider'
+
+
+def test_unteamed_restricted_case_is_advocate_only(app_with_db):
+    """Restriction overrides the firm-wide clause: an un-teamed but restricted
+    case is visible only to its advocate (no firm-wide, no seniors)."""
+    from utils.case_access import eligible_recipient_ids
+    with app_with_db.app_context():
+        ids = eligible_recipient_ids(4)
+    assert ids == {10}
 
 
 def test_unknown_case_returns_empty(app_with_db):

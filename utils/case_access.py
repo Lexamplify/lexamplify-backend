@@ -98,6 +98,21 @@ def eligible_recipient_ids(case_id: int) -> set[int]:
                 if row["user_id"]:
                     out.add(int(row["user_id"]))
 
+        # 4. Un-teamed, unrestricted cases are firm-wide in the main case list
+        # (lpms_store.case_visible_sql has an explicit "team_id IS NULL ->
+        # firm-wide" clause). Mirror it here so the Case Room admits exactly the
+        # colleagues the list already shows the case to — otherwise a junior/
+        # staff member who can open the case 404s on its room, which is the
+        # core "collaboration is broken" bug. Restricted/teamed cases are
+        # unaffected (they fall through to clauses 1-3 above).
+        if not (case["restricted"] or 0) and not case["team_id"]:
+            for row in conn.execute(
+                "SELECT user_id FROM lpms_members WHERE firm_id = ? AND active = 1",
+                (case["firm_id"],),
+            ).fetchall():
+                if row["user_id"]:
+                    out.add(int(row["user_id"]))
+
         return out
     finally:
         conn.close()

@@ -87,6 +87,8 @@ export default function Shell() {
   const [showEndPopup, setShowEndPopup] = useState(false);
   const prevTourRef = useState(false);
   useEffect(() => { if (user) loadOnboarding(); }, [user, loadOnboarding]);
+  // Presence/collaboration cursors use the REAL signed-in user, not a demo name.
+  useEffect(() => { if (user) { import('../collab/identity.js').then((m) => m.setIdentityFromUser(user)); } }, [user]);
   useEffect(() => {
     if (prevTourRef[0] && !tourRunning) setShowEndPopup(true);
     prevTourRef[0] = tourRunning;
