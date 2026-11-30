@@ -223,7 +223,9 @@ function FactsEditorModal({ ws, onClose, onSaved, patch }) {
           <label>
             <span>Parties <em>(one per line)</em></span>
             <textarea rows={4} value={parties} onChange={(e) => setParties(e.target.value)}
-                      placeholder="Petitioner: Rohit Sharma\nRespondent: State of Maharashtra\nOpposing counsel: Adv. Patel"
+                      placeholder={`Petitioner: Rohit Sharma
+Respondent: State of Maharashtra
+Opposing counsel: Adv. Patel`}
                       disabled={busy} />
           </label>
           {err && <div className="ws-modal__err" role="alert">{err}</div>}

@@ -136,7 +136,7 @@ export default function Library() {
                   <div className="lx-item__meta">{[d.category || 'Draft', fmtDate(d.timestamp)].filter(Boolean).join(' · ')}</div>
                 </div>
                 <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setPreview(d)}>Preview</button>
-                <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => navigate('/draft')}>Use</button>
+                <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => navigate('/draft', { state: { fromLibrary: d.id, prefillHtml: d.html || '', prefillText: d.text || '', title: d.title } })}>Use</button>
               </div>
             ))}
           </div>
@@ -276,7 +276,7 @@ export default function Library() {
 
       {preview && (
         <Modal title={preview.title || 'Document'} onClose={() => setPreview(null)} wide
-          footer={<><button className="lx-btn lx-btn--ghost" onClick={() => setPreview(null)}>Close</button><button className="lx-btn lx-btn--gold" onClick={() => navigate('/draft')}><Ic.Sparkle size={14} /> Use as template</button></>}>
+          footer={<><button className="lx-btn lx-btn--ghost" onClick={() => setPreview(null)}>Close</button><button className="lx-btn lx-btn--gold" onClick={() => navigate('/draft', { state: { fromLibrary: preview.id, prefillHtml: preview.html || '', prefillText: preview.text || '', title: preview.title } })}><Ic.Sparkle size={14} /> Use as template</button></>}>
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--rule)', borderRadius: 12, padding: '28px 32px', fontFamily: 'var(--font-serif)', lineHeight: 1.85, fontSize: 14, color: 'var(--ink)', maxHeight: '48vh', overflowY: 'auto' }}>
             {preview.text ? (
               <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{preview.text}</p>

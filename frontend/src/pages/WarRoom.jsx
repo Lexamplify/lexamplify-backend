@@ -151,6 +151,7 @@ export default function WarRoom() {
   // Save to vault
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveErr, setSaveErr] = useState('');
 
   // Ask / prepare chat
   const [chat, setChat] = useState([]); // { role: 'you' | 'bench', text }
@@ -265,6 +266,7 @@ export default function WarRoom() {
   const saveToVault = async () => {
     if (!sim || saving) return;
     setSaving(true);
+    setSaveErr('');
     const lines = [
       'VIRTUAL COURTROOM — HEARING PREPARATION',
       matter.trim() ? `Matter: ${matter.trim()}` : '',
@@ -303,9 +305,14 @@ export default function WarRoom() {
       if (res.ok) {
         setSaved(true);
         setTimeout(() => setSaved(false), 3200);
+      } else if (res.status === 401) {
+        setSaveErr(SESSION_EXPIRED);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setSaveErr(data.message || data.error || 'Could not save to the vault. Please try again.');
       }
     } catch {
-      /* non-blocking */
+      setSaveErr('Could not reach the vault. Check your connection and try again.');
     } finally {
       setSaving(false);
     }
@@ -320,9 +327,12 @@ export default function WarRoom() {
           <p className="ph__sub">Set up the hearing, rehearse against the bench and opposing counsel, and sharpen your responses before you ever rise.</p>
         </div>
         {sim && (
-          <button className="lx-btn lx-btn--ghost" onClick={saveToVault} disabled={saving}>
-            {saved ? <><Ic.Check size={15} /> Saved to vault</> : <><Ic.Doc size={15} /> {saving ? 'Saving…' : 'Save to vault'}</>}
-          </button>
+          <div className="lx-row" style={{ gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {saveErr && <span role="alert" style={{ color: 'var(--risk)', fontSize: 13 }}>{saveErr}</span>}
+            <button className="lx-btn lx-btn--ghost" onClick={saveToVault} disabled={saving}>
+              {saved ? <><Ic.Check size={15} /> Saved to vault</> : <><Ic.Doc size={15} /> {saving ? 'Saving…' : 'Save to vault'}</>}
+            </button>
+          </div>
         )}
       </div>
 

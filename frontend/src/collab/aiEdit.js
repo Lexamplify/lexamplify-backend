@@ -144,14 +144,19 @@ async function serverEdit({ instruction, selection, fullText, context }) {
 }
 
 export async function runAiEdit(args) {
-  // Prefer server-side (uses backend OPENAI/GROQ key) → user-configured client key → local heuristic.
+  // Prefer the server (backend OPENAI key) → a user-configured client key.
+  // We deliberately do NOT silently fall back to the offline regex "editor":
+  // that produced a crude rewrite while telling the user to "set an AI key in
+  // Settings", which was misleading (the server AI call FAILED — e.g. rate
+  // limited — it wasn't missing), and for a from-scratch request it inserted a
+  // blank line. A real failure now propagates so the panel shows a plain
+  // "try again" message (the backend already returns a scrubbed message).
   try { return { ...(await serverEdit(args)), usedLLM: true }; }
   catch (e1) {
     if (hasLLM()) {
-      try { return { ...(await llmEdit(args)), usedLLM: true }; }
-      catch (e2) { return { ...localEdit(args), usedLLM: false, note: 'AI unreachable — used the built-in editor. (' + e2.message + ')' }; }
+      return { ...(await llmEdit(args)), usedLLM: true }; // client-key path; its own error propagates
     }
-    return { ...localEdit(args), usedLLM: false };
+    throw new Error(e1.message || 'The assistant is unavailable. Please try again in a moment.');
   }
 }
 

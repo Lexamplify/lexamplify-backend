@@ -74,6 +74,10 @@ export default function Draft() {
   // seed the title and remember the dispute so we can forward it into the
   // new session on create.
   const seedDispute = location.state?.dispute || null;
+  // When the Firm Library's "Use" / "Use as template" hands us a saved document,
+  // seed the new draft's title and pre-fill the editor from its HTML/text instead
+  // of losing the selection on the way here.
+  const seedLibrary = location.state?.fromLibrary != null ? location.state : null;
   // What the lawyer typed or said in the Start page's ask box (it used to be dropped on the way here).
   const seedPrompt = String(location.state?.prompt || '').trim();
   const [pickedFromPrompt, setPickedFromPrompt] = useState('');
@@ -87,7 +91,7 @@ export default function Draft() {
   const [sessError, setSessError] = useState('');
 
   const [tpl, setTpl] = useState('');
-  const [title, setTitle] = useState(seedDispute?.title || '');
+  const [title, setTitle] = useState(seedDispute?.title || seedLibrary?.title || '');
   // Collab plan phase 5: per-row Share-to-case modal state.
   const [shareFor, setShareFor] = useState(null); // { id, title }
   const [starting, setStarting] = useState(false);
@@ -96,7 +100,8 @@ export default function Draft() {
   // Prefill once when the location state arrives.
   useEffect(() => {
     if (seedDispute?.title && !title) setTitle(seedDispute.title);
-  }, [seedDispute?.title]); // eslint-disable-line react-hooks/exhaustive-deps
+    else if (seedLibrary?.title && !title) setTitle(seedLibrary.title);
+  }, [seedDispute?.title, seedLibrary?.title]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadTypes = useCallback(async () => {
     setTypesLoading(true); setTypesError('');
@@ -239,6 +244,32 @@ export default function Draft() {
                 title: title.trim() || seedDispute.title || 'Draft',
                 matter: seedDispute.forum || '',
                 type: seedDispute.doc || 'Document',
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                ownerId: me.id,
+                members: [{ id: me.id, name: me.name, email: 'you@chambers.in', role: 'owner' }],
+                linkRole: 'viewer',
+                seedHtml,
+              },
+            },
+          }));
+        } catch { /* seed is best-effort — ignore and open the empty editor */ }
+      } else if (seedLibrary && (seedLibrary.prefillHtml || seedLibrary.prefillText)) {
+        // Seed from a saved Firm Library document — mirror the dispute seed so the
+        // WordCraft editor opens pre-filled with the precedent's content.
+        try {
+          const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const seedHtml = seedLibrary.prefillHtml
+            || esc(seedLibrary.prefillText).split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('\n');
+          const me = getIdentity();
+          useDocStore.setState((s) => ({
+            docs: {
+              ...s.docs,
+              [id]: {
+                id: String(id),
+                title: title.trim() || seedLibrary.title || 'Draft',
+                matter: '',
+                type: 'Document',
                 createdAt: Date.now(),
                 updatedAt: Date.now(),
                 ownerId: me.id,

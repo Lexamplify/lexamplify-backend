@@ -32,9 +32,9 @@ function Row({ label, hint, children }) {
 }
 const field = { width: '100%', height: 44, border: '1px solid var(--rule)', borderRadius: 10, padding: '0 14px', fontFamily: 'var(--font-sans)', fontSize: 14, color: 'var(--ink)', background: 'var(--bg-card)', outline: 'none' };
 const fieldRO = { ...field, background: 'var(--bg-soft, var(--bg-card))', color: 'var(--ink-soft)', opacity: .85 };
-function Toggle({ on = true }) {
+function Toggle({ on = true, disabled = false }) {
   const [v, setV] = useState(on);
-  return <button onClick={() => setV(!v)} style={{ width: 44, height: 26, borderRadius: 999, border: 0, background: v ? 'var(--accent)' : 'var(--rule)', position: 'relative', transition: 'background .2s' }}>
+  return <button disabled={disabled} onClick={() => { if (!disabled) setV(!v); }} style={{ width: 44, height: 26, borderRadius: 999, border: 0, background: v ? 'var(--accent)' : 'var(--rule)', position: 'relative', transition: 'background .2s', opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}>
     <span style={{ position: 'absolute', top: 3, left: v ? 21 : 3, width: 20, height: 20, borderRadius: '50%', background: 'var(--paper)', transition: 'left .2s', boxShadow: '0 1px 3px rgba(20,28,43,.25)' }} /></button>;
 }
 
@@ -250,8 +250,16 @@ export default function Settings() {
 
         {tab === 'Notifications' && (<>
           <EmailAlertSettings />
+          {/* These per-category toggles aren't wired to a backend yet — the only
+              persisted notification preference is Email alerts above. Shown here as
+              a roadmap, disabled so they don't pretend to save. */}
           {[['Hearing reminders', 'The evening before and morning of a hearing'], ['Limitation alerts', 'When a deadline is within 7 days'], ['Draft ready', 'When the AI finishes a draft'], ['Weekly digest', 'A Monday summary of your week']].map(([l, h], i) => (
-            <Row key={i} label={l} hint={h}><div style={{ display: 'flex', justifyContent: 'flex-end' }}><Toggle on={i < 3} /></div></Row>
+            <Row key={i} label={l} hint={h}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
+                <span className="lx-badge lx-badge--muted">Coming soon</span>
+                <Toggle on={i < 3} disabled />
+              </div>
+            </Row>
           ))}
         </>)}
 
@@ -259,10 +267,13 @@ export default function Settings() {
 
         {tab === 'Integrations' && (<>
           <div className="lx-list">
+            {/* These integrations aren't built yet — the Connect buttons are
+                disabled with a "Coming soon" badge rather than wiring a dead control. */}
             {INTEGRATIONS.map(([n, d], i) => (
               <div className="lx-item" key={i}><div className="lx-item__ico"><Ic.Sliders size={16} /></div>
                 <div className="lx-item__body"><div className="lx-item__title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: 14.5 }}>{n}</div><div className="lx-item__meta">{d}</div></div>
-                <button className="lx-btn lx-btn--ghost lx-btn--sm">Connect</button></div>
+                <span className="lx-badge lx-badge--muted">Coming soon</span>
+                <button className="lx-btn lx-btn--ghost lx-btn--sm" disabled style={{ opacity: 0.55, cursor: 'not-allowed' }}>Connect</button></div>
             ))}
           </div>
         </>)}
@@ -291,7 +302,7 @@ export default function Settings() {
         </>)}
 
         {tab === 'Appearance' && (<>
-          <Row label="Theme & accent" hint="Open Theme Studio (bottom-right) for the full palette.">
+          <Row label="Theme & accent" hint="Your current theme and layout. Adjust density, text size and motion below.">
             <span className="lx-badge">{s.theme} · {s.layout} layout</span>
           </Row>
           <Row label="Density" hint="Spacing of lists and tables.">

@@ -92,6 +92,14 @@ function NewClientModal({ onClose, onCreated }) {
 
   const create = async () => {
     if (!form.name.trim()) { setErr('A client name is required.'); return; }
+    // Email and phone are optional here — only validate when the user typed something.
+    if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      setErr('Enter a valid email address, or leave it blank.'); return;
+    }
+    if (form.phone.trim()) {
+      const digits = form.phone.replace(/\D/g, '');
+      if (digits.length < 7 || digits.length > 15) { setErr('Enter a valid phone number, or leave it blank.'); return; }
+    }
     setBusy(true); setErr('');
     try {
       const res = await fetch(`${API_BASE}/api/practice/clients`, {

@@ -353,7 +353,12 @@ export default function MatterDetail() {
               <div className="lx-section-head" style={{ marginBottom: 12 }}><h3>Quick actions</h3></div>
               <div className="lx-stack" style={{ gap: 8 }}>
                 {[['Draft a document', Ic.Draft], ['Research a point', Ic.Research], ['Add a note', Ic.Doc], ['Upload a file', Ic.Upload]].map(([l, I]) => (
-                  <button key={l} className="lx-btn lx-btn--ghost" style={{ justifyContent: 'flex-start', width: '100%' }} onClick={() => { if (l === 'Add a note') setTab('Notes'); }}><span style={{ color: 'var(--accent-ink)' }}><I size={16} /></span>{l}</button>
+                  <button key={l} className="lx-btn lx-btn--ghost" style={{ justifyContent: 'flex-start', width: '100%' }} onClick={() => {
+                    if (l === 'Draft a document') navigate('/draft');
+                    else if (l === 'Research a point') navigate('/research');
+                    else if (l === 'Upload a file') setTab('Documents');
+                    else if (l === 'Add a note') setTab('Notes');
+                  }}><span style={{ color: 'var(--accent-ink)' }}><I size={16} /></span>{l}</button>
                 ))}
               </div>
             </div>

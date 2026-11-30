@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 
+// Same split-host pattern the rest of the app uses — without it every fetch
+// here hits the frontend origin and the whole page is dead on a split deploy.
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
 const STATE_COLORS = {
   COMPLETED: 'var(--accent)', VERIFYING: 'var(--accent)', EXECUTING: '#2f7d4f',
   PLANNING: '#2f7d4f', RECOVERING: '#b07b1a',
@@ -38,6 +42,7 @@ export default function Assistant() {
   const [active, setActive] = useState(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const [recording, setRecording] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -68,9 +73,10 @@ export default function Assistant() {
 
   async function refreshList() {
     try {
-      const r = await fetch('/api/agent/tasks');
-      if (r.ok) setTasks((await r.json()).tasks || []);
-    } catch { /* ignore */ }
+      const r = await fetch(`${API_BASE}/api/agent/tasks`, { credentials: 'include' });
+      if (r.ok) { setTasks((await r.json()).tasks || []); setError(''); }
+      else setError(r.status === 401 ? 'Your session has expired. Please sign in again.' : 'Could not load your conversations.');
+    } catch { setError('Could not reach the assistant. Check your connection.'); }
   }
   useEffect(() => { refreshList(); }, []);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' }); }, [active, busy]);
@@ -82,8 +88,11 @@ export default function Assistant() {
   function newChat() { setActive(null); setStepsOpen(false); setDrawerOpen(false); setTimeout(() => taRef.current?.focus(), 0); }
 
   async function openTask(id) {
-    const r = await fetch(`/api/agent/task/${id}`);
-    if (r.ok) { setActive((await r.json()).task); setStepsOpen(false); setDrawerOpen(false); }
+    try {
+      const r = await fetch(`${API_BASE}/api/agent/task/${id}`, { credentials: 'include' });
+      if (r.ok) { setActive((await r.json()).task); setStepsOpen(false); setDrawerOpen(false); setError(''); }
+      else setError(r.status === 401 ? 'Your session has expired. Please sign in again.' : 'Could not open that conversation.');
+    } catch { setError('Could not reach the assistant. Check your connection.'); }
   }
 
   async function toggleVoice() {
@@ -100,7 +109,7 @@ export default function Assistant() {
         const fd = new FormData();
         fd.append('audio', blob, 'speech.webm'); fd.append('lang', 'auto'); fd.append('kind', 'legal');
         try {
-          const r = await fetch('/api/stt/transcribe', { method: 'POST', body: fd });
+          const r = await fetch(`${API_BASE}/api/stt/transcribe`, { method: 'POST', credentials: 'include', body: fd });
           const data = await r.json();
           if (r.ok && data.text) setInput((prev) => (prev ? prev + ' ' : '') + data.text);
         } catch { /* mic text just doesn't appear */ }
@@ -113,25 +122,29 @@ export default function Assistant() {
     e?.preventDefault?.();
     const v = input.trim();
     if (!v || busy) return;
-    setInput(''); setBusy(true); setStepsOpen(false);
+    setInput(''); setBusy(true); setStepsOpen(false); setError('');
     try {
       let r;
       if (active && active.state === 'WAITING_FOR_USER') {
-        r = await fetch(`/api/agent/task/${active.id}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answer: v }) });
+        r = await fetch(`${API_BASE}/api/agent/task/${active.id}/reply`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answer: v }) });
       } else {
-        r = await fetch('/api/agent/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ instruction: v }) });
+        r = await fetch(`${API_BASE}/api/agent/task`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ instruction: v }) });
       }
-      const data = await r.json();
-      if (r.ok) { setActive(data.task); refreshList(); } else alert(data.error || data.message || 'Something went wrong');
-    } finally { setBusy(false); }
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) { setActive(data.task); refreshList(); }
+      else setError(r.status === 401 ? 'Your session has expired. Please sign in again.' : (data.error || data.message || 'Something went wrong.'));
+    } catch { setError('Could not reach the assistant. Check your connection.'); }
+    finally { setBusy(false); }
   }
 
   async function decide(decision, stepIdx) {
-    setBusy(true);
+    setBusy(true); setError('');
     try {
-      const r = await fetch(`/api/agent/task/${active.id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, step_idx: stepIdx }) });
+      const r = await fetch(`${API_BASE}/api/agent/task/${active.id}/approve`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, step_idx: stepIdx }) });
       if (r.ok) { setActive((await r.json()).task); refreshList(); }
-    } finally { setBusy(false); }
+      else setError(r.status === 401 ? 'Your session has expired. Please sign in again.' : 'Could not record your decision.');
+    } catch { setError('Could not reach the assistant. Check your connection.'); }
+    finally { setBusy(false); }
   }
 
   function pickSuggestion(s) { setInput(s); setTimeout(() => taRef.current?.focus(), 0); }
@@ -261,6 +274,12 @@ export default function Assistant() {
         </div>
 
         <div className="ea-composer">
+          {error && (
+            <div role="alert" style={{ margin: '0 0 10px', padding: '8px 12px', borderRadius: 8, background: 'color-mix(in srgb, #c0392b 10%, transparent)', color: '#c0392b', fontSize: 13, display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ flex: 1 }}>{error}</span>
+              <button type="button" onClick={() => setError('')} aria-label="Dismiss" style={{ background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer', fontSize: 16, lineHeight: 1 }}>×</button>
+            </div>
+          )}
           <form className="ea-composer__row" onSubmit={submit}>
             <textarea
               ref={taRef} rows={1} value={input} disabled={busy}
