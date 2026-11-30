@@ -396,18 +396,11 @@ export default function AiPanel({ bridge, canEdit, initialInput = '', onDraftIns
         ))}
         {busy && <div className="aip-msg aip-msg--ai aip-typing"><span /><span /><span /></div>}
 
-        {/* Suggestions live in the empty state only — not as a permanent wall of buttons. */}
+        {/* Clean empty state — the quick actions and clause list live in the
+            composer's "+" menu, not as a wall of buttons here. */}
         {!hasChat && !busy && canEdit && (
           <div className="aip-suggest">
             <AiReview bridge={bridge} />
-            <div className="aip-suggest__label">Quick actions</div>
-            <div className="aip-suggest__row">
-              {QUICK.map((q) => <button key={q.label} className="aip-chip" onClick={() => apply(q.instruction)}>{q.label}</button>)}
-            </div>
-            <div className="aip-suggest__label">Add a clause</div>
-            <div className="aip-suggest__row">
-              {CLAUSES.map((c) => <button key={c} className="aip-chip aip-chip--ghost" onClick={() => apply('Add a standard ' + c + ' clause.')}>{c}</button>)}
-            </div>
           </div>
         )}
       </div>
