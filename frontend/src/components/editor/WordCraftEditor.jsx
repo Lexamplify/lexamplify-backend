@@ -53,9 +53,15 @@ export default function WordCraftEditor({ docId, seedHtml, onBridge, onReady, on
         .then(() => {
           if (cancelled) return;
           removeInnerLoader();
+          // Prefer the authoritative seed from the server (the draft's saved
+          // content, or the template skeleton for a new draft) over this
+          // browser's localStorage snapshot. localStorage is only a fallback
+          // for when the server had nothing (offline / brand-new) — otherwise
+          // a stale local copy would mask content saved from another device or
+          // from the live Co-edit room.
           let saved = null;
           try { saved = localStorage.getItem(snapKey(docId)); } catch { saved = null; }
-          const html = saved || seedHtml || '';
+          const html = seedHtml || saved || '';
           if (html) bridge.loadHtml(html);
           setStatus('ready');
           onReady?.();
@@ -118,7 +124,7 @@ export default function WordCraftEditor({ docId, seedHtml, onBridge, onReady, on
       if (hasContent || tries > 60) { clearInterval(id); return; }
       let saved = null;
       try { saved = localStorage.getItem(snapKey(docId)); } catch { saved = null; }
-      const html = saved || seedHtml || '';
+      const html = seedHtml || saved || '';
       if (html) bridge.loadHtml(html);
     }, 500);
     return () => clearInterval(id);

@@ -110,7 +110,6 @@ export default function DraftEditor() {
   const [finalising, setFinalising] = useState(false);
   const [finalised, setFinalised] = useState(false);
   const wsRef = useRef(null);
-  const saveTimer = useRef(null);
 
   function csrf() {
     const m = document.cookie.match(/(?:^|;\s*)csrf_access_token=([^;]+)/);
@@ -141,20 +140,76 @@ export default function DraftEditor() {
     }
   }
 
-  // Debounce the "Saving…" indicator so WordCraft's rapid internal change
-  // events during the initial seedHtml load don't make it flicker — only show
-  // "Saving…" once the user has been typing for 400ms, and clear it 1200ms
-  // after they stop.
-  const typingTimer = useRef(null);
-  const onChange = useCallback(() => {
-    clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => {
-      setSaved('saving');
-      clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => setSaved('saved'), 1200);
-    }, 400);
+  // The document the WordCraft editor should open with — loaded from the
+  // SERVER (the draft's last saved version), not just this browser. Falls back
+  // to the local store's skeleton for a brand-new draft.
+  const [serverSeed, setServerSeed] = useState('');
+  const [titleVal, setTitleVal] = useState(() => storeDoc?.title || '');
+  const lastSavedHtml = useRef(null);
+  const latestHtml = useRef(null);
+  const docSaveTimer = useRef(null);
+  const titleTimer = useRef(null);
+
+  const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
+  // Load the saved document from the server on open. The WordCraft editor used
+  // to autosave ONLY to this browser's localStorage, so a draft opened on
+  // another device/browser (or after clearing site data) came up blank — silent
+  // data loss on the headline feature. Now we seed from the server's latest
+  // version and show the real title.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/drafts/sessions/${id}`, { credentials: 'include' });
+        if (!res.ok) return;
+        const s = await res.json();
+        if (!alive) return;
+        if (typeof s.title === 'string' && s.title) { setTitleVal(s.title); if (storeDoc) rename(id, s.title); }
+        const latest = (s.versions || [])[0];
+        if (latest) {
+          const vr = await fetch(`${API_BASE}/api/drafts/sessions/${id}/versions/${latest.id}`, { credentials: 'include' });
+          if (vr.ok) {
+            const vd = await vr.json();
+            const html = vd?.document?.html || '';
+            if (alive && html) { setServerSeed(html); lastSavedHtml.current = html; }
+          }
+        }
+      } catch { /* offline — fall back to the local skeleton seed */ }
+    })();
+    return () => { alive = false; };
+  }, [id]);
+
+  // Persist edits to the SERVER (debounced), and drive the "Saving…/Saved"
+  // indicator off the real request — not a timer that always said "saved".
+  // On failure it retries a few times, and a newer edit supersedes a pending
+  // retry (so an old snapshot can never clobber fresher content).
+  const saveDoc = useCallback(async (html, attempt = 0) => {
+    if (html !== latestHtml.current) return; // a newer edit took over
+    try {
+      const res = await fetch(`${API_BASE}/api/drafts/sessions/${id}`, {
+        method: 'PUT', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify({ document: { html }, note: 'autosave' }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      lastSavedHtml.current = html;
+      if (html === latestHtml.current) setSaved('saved');
+    } catch {
+      setSaved('error');
+      if (attempt < 3) setTimeout(() => saveDoc(html, attempt + 1), 4000);
+    }
+  }, [id]);
+
+  const onChange = useCallback((payload) => {
     if (storeDoc) useDocStore.getState().touch(id, {});
-  }, [id, storeDoc]);
+    const html = payload && typeof payload === 'object' ? payload.html : null;
+    if (!editable || html == null || html === lastSavedHtml.current) return;
+    latestHtml.current = html;
+    setSaved('saving');
+    clearTimeout(docSaveTimer.current);
+    docSaveTimer.current = setTimeout(() => saveDoc(html), 1500);
+  }, [id, storeDoc, editable, saveDoc]);
 
   // Poll the WordCraft iframe for unfilled-field chips every 1.2s. The editor
   // is cross-doc (iframe) so we reach in through contentDocument. If an
@@ -328,13 +383,25 @@ export default function DraftEditor() {
           <div className="dez-mono">L</div>
           <div className="dez-title-wrap">
             {editable ? (
-              <input className="dez-title" value={doc.title} onChange={(e) => rename(id, e.target.value)} spellCheck={false} />
+              <input className="dez-title" value={titleVal} onChange={(e) => {
+                const v = e.target.value;
+                setTitleVal(v);
+                if (storeDoc) rename(id, v);
+                clearTimeout(titleTimer.current);
+                titleTimer.current = setTimeout(() => {
+                  fetch(`${API_BASE}/api/drafts/sessions/${id}`, {
+                    method: 'PUT', credentials: 'include',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+                    body: JSON.stringify({ title: v.trim() || 'Untitled draft' }),
+                  }).catch(() => {});
+                }, 800);
+              }} spellCheck={false} />
             ) : (
-              <div className="dez-title dez-title--ro">{doc.title}</div>
+              <div className="dez-title dez-title--ro">{titleVal || doc.title}</div>
             )}
             <div className="dez-sub">
               {doc.matter && <span>{doc.matter}</span>}
-              <span className={`dez-save dez-save--${saved}`}>{saved === 'saving' ? 'Saving…' : 'All changes saved'}</span>
+              <span className={`dez-save dez-save--${saved}`}>{saved === 'saving' ? 'Saving…' : saved === 'error' ? 'Couldn’t save — retrying…' : 'All changes saved'}</span>
               {!editable && <span className="dez-rolechip"><Ic.Eye size={12} /> {ROLE_LABEL[role]}</span>}
             </div>
           </div>
@@ -476,7 +543,7 @@ export default function DraftEditor() {
                     <WordCraftEditor
                       key={id}
                       docId={id}
-                      seedHtml={storeDoc?.seedHtml || ''}
+                      seedHtml={serverSeed || storeDoc?.seedHtml || ''}
                       onBridge={setBridge}
                       onChange={onChange}
                       ribbonHidden={ribbonHidden}
@@ -521,7 +588,7 @@ export default function DraftEditor() {
                 </button>
               </div>
               <div style={{ flex: 1, minHeight: 0, display: rightTab === 'assistant' ? 'flex' : 'none', flexDirection: 'column' }}>
-                <AiPanel bridge={bridge} canEdit={editable} />
+                <AiPanel bridge={bridge} canEdit={editable} initialInput={initialPrompt} />
               </div>
               <div style={{ flex: 1, minHeight: 0, display: rightTab === 'fields' ? 'flex' : 'none', flexDirection: 'column' }}>
                 <UnfilledFieldsPanel variables={placeholderVars} bridge={bridge} />
