@@ -2082,6 +2082,19 @@ def create_app():
         except Exception as e:
             app.logger.warning(f"users.phone_verified column check passed or not needed: {e}")
 
+        # users.password_changed_at (unix epoch) — set on every password change/
+        # reset; the JWT blocklist loader rejects tokens issued before it so a
+        # reset actually evicts live sessions. Idempotent via try/except.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at BIGINT;"))
+                else:
+                    conn.execute(sqlalchemy_db.text("ALTER TABLE users ADD COLUMN password_changed_at BIGINT;"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"users.password_changed_at column check passed or not needed: {e}")
+
         # Collaboration plan B6: audit_events gets structured target_type /
         # target_id so "shared contract 42 with user 7" is filterable
         # instead of only free-text in the detail column. SQLite-side only
@@ -2502,7 +2515,24 @@ def create_app():
                     mark_not_revoked(jti)      # short negative cache; a racing revoke is caught within TTL
                 except Exception:
                     pass
-            return revoked
+            if revoked:
+                return True
+            # Password-change eviction: a token issued BEFORE the user last
+            # changed their password is revoked, so a reset actually ends any
+            # still-live session (e.g. a compromised one) instead of leaving it
+            # valid for the refresh lifetime. Best-effort: a missing column /
+            # NULL / lookup failure must never lock anyone out.
+            try:
+                iat = jwt_payload.get("iat")
+                sub = jwt_payload.get("sub")
+                if iat and sub:
+                    from models.user import User as _User
+                    pca = sqlalchemy_db.session.query(_User.password_changed_at).filter_by(id=int(sub)).scalar()
+                    if pca and int(iat) < int(pca):
+                        return True
+            except Exception:
+                pass
+            return False
         except Exception:
             app.logger.exception("revocation check failed")
             return False   # a broken blocklist table must not lock every advocate out

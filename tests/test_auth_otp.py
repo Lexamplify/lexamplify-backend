@@ -178,3 +178,21 @@ def test_register_rejects_bad_email_and_oversize_password(client, monkeypatch):
     monkeypatch.setenv("PHONE_OTP_REQUIRED", "false")
     assert client.post("/api/auth/register", json={"name": "A", "email": "nope", "password": PASSWORD}).status_code == 400
     assert client.post("/api/auth/register", json={"name": "A", "email": "c@example.com", "password": "x" * 500}).status_code == 400
+
+
+def test_password_change_evicts_older_sessions(client):
+    """A2: a token issued BEFORE the user's password_changed_at is revoked, so a
+    password reset actually evicts live sessions (e.g. a compromised one)."""
+    import time as _t
+    assert _signup_with_otp(client, email="evict@example.com").status_code == 201
+    # The signup cookie is a live session.
+    assert client.get("/api/auth/me").status_code == 200
+    # Simulate a password change AFTER this token was issued.
+    from models.user import User
+    from database import db
+    with client.application.app_context():
+        u = User.query.filter_by(email="evict@example.com").first()
+        u.password_changed_at = int(_t.time()) + 1000
+        db.session.commit()
+    # The pre-change token must now be rejected.
+    assert client.get("/api/auth/me").status_code == 401

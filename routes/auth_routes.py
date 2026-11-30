@@ -31,6 +31,7 @@ trigger the browser into sending automatically) is never sufficient.
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, request, jsonify
@@ -764,8 +765,12 @@ def change_password():
             return jsonify({"error": "Current password is incorrect."}), 401
 
         user.password = generate_password_hash(new_password)
+        user.password_changed_at = int(time.time())  # evict sessions issued before now
         db.session.commit()
-        return jsonify({"message": "Password updated."}), 200
+        # Reissue THIS session's cookies (fresh iat >= password_changed_at) so the
+        # person who just changed their password stays signed in here, while every
+        # OTHER outstanding token (older iat) is evicted by the blocklist loader.
+        return _issue_session_response({"message": "Password updated."}, user.id)
     except Exception as e:
         db.session.rollback()
         print(f"[auth] unexpected error: {e}")
@@ -852,6 +857,7 @@ def reset_password():
             return jsonify({"error": "This reset link is invalid or has expired."}), 400
 
         user.password = generate_password_hash(new_password)
+        user.password_changed_at = int(time.time())  # evict any live session (e.g. a compromised one)
         db.session.commit()
         return jsonify({"message": "Password updated. You can now sign in."}), 200
     except Exception as e:
