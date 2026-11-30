@@ -556,3 +556,10 @@
 }
 .ea-sendcircle:hover:not(:disabled) { background: var(--accent-ink, color-mix(in srgb, var(--accent) 85%, #000)); }
 .ea-sendcircle:disabled { opacity: .35; cursor: default; }
+
+/* ── Inline charts (rendered from ```chart blocks) ───────────────────────── */
+.rx-chart-wrap { margin: 12px 0; padding: 12px; border: 1px solid var(--rule); border-radius: 12px; background: var(--paper); max-width: 460px; }
+.rx-chart { display: block; width: 100%; height: auto; font-family: var(--font-sans, system-ui); }
+.rx-chart-title { font-size: 13px; font-weight: 650; fill: var(--ink); }
+.rx-chart-lbl { font-size: 10px; fill: var(--muted); }
+.rx-chart-axis { stroke: var(--rule); stroke-width: 1; }

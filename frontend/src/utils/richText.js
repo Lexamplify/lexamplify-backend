@@ -86,3 +86,78 @@ export function typesetMath(container) {
     });
   });
 }
+
+// ── Charts ─────────────────────────────────────────────────────────────────
+// Render a fenced ```chart block whose body is JSON:
+//   { "type":"bar|line|pie", "title":"…", "data":[{"label":"Q1","value":42}, …] }
+// into an inline SVG. Call after renderRich()'s HTML is in the DOM.
+const CHART_COLORS = ['#2563C9', '#0E7C66', '#B45309', '#8C5BD6', '#C0392B', '#1E88A8', '#6B7A8F'];
+
+function svgEl(tag, attrs, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function buildChart(spec) {
+  const type = (spec.type || 'bar').toLowerCase();
+  const data = Array.isArray(spec.data) ? spec.data.filter((d) => d && d.label != null) : [];
+  if (!data.length) return null;
+  const W = 440, H = 240, padL = 40, padB = 34, padT = spec.title ? 28 : 12, padR = 12;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const max = Math.max(...data.map((d) => Number(d.value) || 0), 1);
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'rx-chart', width: '100%', role: 'img' });
+  if (spec.title) svg.appendChild(svgEl('text', { x: W / 2, y: 18, 'text-anchor': 'middle', class: 'rx-chart-title' }, spec.title));
+
+  if (type === 'pie' || type === 'doughnut') {
+    const total = data.reduce((s, d) => s + (Number(d.value) || 0), 0) || 1;
+    const cx = padT + ih / 2 + 10, cy = padT + ih / 2, r = Math.min(ih, iw) / 2 - 6;
+    let a0 = -Math.PI / 2;
+    data.forEach((d, i) => {
+      const frac = (Number(d.value) || 0) / total, a1 = a0 + frac * 2 * Math.PI;
+      const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+      const large = frac > 0.5 ? 1 : 0;
+      svg.appendChild(svgEl('path', { d: `M${cx},${cy} L${x0},${y0} A${r},${r} 0 ${large} 1 ${x1},${y1} Z`, fill: CHART_COLORS[i % CHART_COLORS.length] }));
+      a0 = a1;
+    });
+    data.forEach((d, i) => {
+      const ly = padT + 6 + i * 18;
+      svg.appendChild(svgEl('rect', { x: cx + r + 16, y: ly, width: 11, height: 11, rx: 2, fill: CHART_COLORS[i % CHART_COLORS.length] }));
+      svg.appendChild(svgEl('text', { x: cx + r + 32, y: ly + 10, class: 'rx-chart-lbl' }, `${d.label} (${d.value})`));
+    });
+    return svg;
+  }
+
+  // axes
+  svg.appendChild(svgEl('line', { x1: padL, y1: padT, x2: padL, y2: padT + ih, class: 'rx-chart-axis' }));
+  svg.appendChild(svgEl('line', { x1: padL, y1: padT + ih, x2: padL + iw, y2: padT + ih, class: 'rx-chart-axis' }));
+  const n = data.length, step = iw / n;
+  if (type === 'line') {
+    const pts = data.map((d, i) => [padL + step * (i + 0.5), padT + ih - (ih * (Number(d.value) || 0)) / max]);
+    svg.appendChild(svgEl('polyline', { points: pts.map((p) => p.join(',')).join(' '), fill: 'none', stroke: CHART_COLORS[0], 'stroke-width': 2.5, 'stroke-linejoin': 'round' }));
+    pts.forEach((p) => svg.appendChild(svgEl('circle', { cx: p[0], cy: p[1], r: 3.5, fill: CHART_COLORS[0] })));
+  } else {
+    data.forEach((d, i) => {
+      const bh = (ih * (Number(d.value) || 0)) / max;
+      svg.appendChild(svgEl('rect', { x: padL + step * i + step * 0.18, y: padT + ih - bh, width: step * 0.64, height: Math.max(bh, 0), rx: 3, fill: CHART_COLORS[i % CHART_COLORS.length] }));
+    });
+  }
+  data.forEach((d, i) => svg.appendChild(svgEl('text', { x: padL + step * (i + 0.5), y: padT + ih + 16, 'text-anchor': 'middle', class: 'rx-chart-lbl' }, String(d.label).slice(0, 10))));
+  svg.appendChild(svgEl('text', { x: padL - 6, y: padT + 6, 'text-anchor': 'end', class: 'rx-chart-lbl' }, String(max)));
+  return svg;
+}
+
+export function renderCharts(container) {
+  if (!container) return;
+  container.querySelectorAll('pre > code.language-chart, pre > code.lang-chart').forEach((code) => {
+    const pre = code.parentElement;
+    if (!pre || pre.dataset.done) return;
+    try {
+      const svg = buildChart(JSON.parse(code.textContent || '{}'));
+      if (svg) { const wrap = document.createElement('div'); wrap.className = 'rx-chart-wrap'; wrap.appendChild(svg); pre.replaceWith(wrap); }
+    } catch { /* leave the code block as-is if the JSON is bad */ }
+    if (pre.dataset) pre.dataset.done = '1';
+  });
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { renderRich, typesetMath } from '../utils/richText.js';
+import { renderRich, typesetMath, renderCharts } from '../utils/richText.js';
 
 // Same split-host pattern the rest of the app uses — without it every fetch
 // here hits the frontend origin and the whole page is dead on a split deploy.
@@ -9,7 +9,7 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 // typeset any math. Plain-text user messages skip this.
 function RichText({ text }) {
   const ref = useRef(null);
-  useEffect(() => { typesetMath(ref.current); }, [text]);
+  useEffect(() => { typesetMath(ref.current); renderCharts(ref.current); }, [text]);
   return <div className="ea-rich" ref={ref} dangerouslySetInnerHTML={{ __html: renderRich(text) }} />;
 }
 

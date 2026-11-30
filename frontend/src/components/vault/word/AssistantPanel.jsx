@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { marked } from 'marked';
 import { Sparkles, Send, Copy, CornerDownLeft, Replace, FileSearch, CalendarClock, Users, ListChecks, MessageSquareText, ShieldAlert, Wand2, Scale, Scissors, BookOpen, Loader2, X, ArrowRight } from 'lucide-react';
 import { rawTextToHtml, sanitizeHtml } from '../../../tiptap/textToHtml.js';
-import { renderRich, typesetMath } from '../../../utils/richText.js';
+import { renderRich, typesetMath, renderCharts } from '../../../utils/richText.js';
 import { vaultApi } from '../vaultApi.js';
 
 // Assistant reply: rich Markdown + LaTeX + tables + code, with math typeset.
 function RichMsg({ content }) {
   const ref = useRef(null);
-  useEffect(() => { typesetMath(ref.current); }, [content]);
+  useEffect(() => { typesetMath(ref.current); renderCharts(ref.current); }, [content]);
   return <div className="vw-md" ref={ref} dangerouslySetInnerHTML={{ __html: renderRich(content) }} />;
 }
 
