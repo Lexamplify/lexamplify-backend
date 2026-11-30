@@ -38,17 +38,6 @@ MAX_TERMS = 12
 
 # ── connection ───────────────────────────────────────────────────────────────────────
 def connect(db_path):
-    # The app runs on Postgres via a global sqlite3.connect monkey-patch
-    # (utils.legacy_sqlite_shim / pg_compat), which translates SQLite SQL to
-    # Postgres. The Document Hub, however, needs REAL SQLite — specifically FTS5
-    # full-text search, which Postgres can't provide — so routing it through the
-    # shim made ensure_schema's `CREATE VIRTUAL TABLE ... fts5` fail with a
-    # NOTE: this deliberately uses the normal sqlite3.connect so the hub shares
-    # the SAME database as the rest of the app (on this deployment, Postgres via
-    # the pg_compat shim). dms_docs is 1:1 with case_vault and every list/search
-    # JOINs them, so they MUST live in one database. FTS5 (which Postgres lacks)
-    # is treated as OPTIONAL — see _ensure_fts: when it isn't available the hub
-    # still mounts and lists/filters documents, and text search degrades to LIKE.
     conn = sqlite3.connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
@@ -173,7 +162,7 @@ def _ensure_fts(conn):
     option keeps Devanagari/Tamil/... words whole; older SQLite falls back to plain unicode61
     (Indian-script words then match as fragments - less precise, still findable)."""
     if _table_exists(conn, "dms_fts") and _table_exists(conn, "dms_meta_fts"):
-        return True
+        return
     last = None
     for tok in _TOKENIZERS:
         try:
@@ -184,19 +173,13 @@ def _ensure_fts(conn):
                 f"CREATE VIRTUAL TABLE IF NOT EXISTS dms_meta_fts USING fts5(title, refs, parties, court, cls, "
                 f"tokenize=\"{tok}\")")
             conn.execute("INSERT OR REPLACE INTO dms_kv(k, v) VALUES ('fts_tokenizer', ?)", (tok,))
-            return True
-        except Exception as exc:  # noqa: BLE001 — SQLite OperationalError OR a pg_compat error on Postgres
+            return
+        except sqlite3.OperationalError as exc:
             last = exc
             for t in ("dms_fts", "dms_meta_fts"):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(sqlite3.OperationalError):
                     conn.execute(f"DROP TABLE IF EXISTS {t}")
-    # FTS5 is OPTIONAL. On a backend without it (e.g. Postgres via the pg_compat
-    # shim, which has no FTS5), the Document Hub still mounts and works: plain
-    # listing/filtering needs no FTS, and text search degrades to empty results
-    # (via _fts_docs' guard) rather than taking the whole hub down with a 404.
-    with contextlib.suppress(Exception):
-        conn.execute("INSERT OR REPLACE INTO dms_kv(k, v) VALUES ('fts_tokenizer', '')")
-    return False
+    raise RuntimeError(f"This SQLite build has no usable FTS5 ({last}). The Document Hub search needs FTS5.")
 
 
 _TRIGGERS = (
@@ -236,17 +219,11 @@ def ensure_schema(conn):
         conn.execute("ALTER TABLE dms_docs ADD COLUMN workspace_id INTEGER")
     with contextlib.suppress(sqlite3.OperationalError):
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dms_docs_ws ON dms_docs(workspace_id)")
-    fts_ok = _ensure_fts(conn)
-    # The sync triggers write into dms_fts, so only create them when FTS exists.
-    # Wrap in suppress: CREATE TRIGGER is SQLite syntax the Postgres shim may not
-    # accept, and a missing optimization trigger must never fail schema setup.
-    if fts_ok:
-        for t in _TRIGGERS:
-            with contextlib.suppress(Exception):
-                conn.execute(t)
+    _ensure_fts(conn)
+    for t in _TRIGGERS:
+        conn.execute(t)
     if _table_exists(conn, "case_vault"):
-        with contextlib.suppress(Exception):
-            conn.execute(_CV_TRIGGER)
+        conn.execute(_CV_TRIGGER)
     conn.commit()
 
 
@@ -612,8 +589,8 @@ def _fts_docs(conn, table, expr, params_extra=()):
         else:
             rows = conn.execute("SELECT rowid FROM dms_meta_fts WHERE dms_meta_fts MATCH ?", (expr,))
         return {r[0] for r in rows}
-    except Exception:     # noqa: BLE001 — bad expression, OR no FTS tables (degraded backend): empty is safe
-        return set()
+    except sqlite3.OperationalError:
+        return set()      # malformed expression can only come from a bug; an empty result is the safe answer
 
 
 def term_docs(conn, term):
