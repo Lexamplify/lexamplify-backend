@@ -45,9 +45,12 @@ def _own_case(c, ctx, case_id):
 def _list_matters(ctx, inputs):
     with _conn(ctx["db_path"]) as c:
         m = _member(c, ctx["user_id"])
+        # The derived table MUST be aliased ("... ) sub") — SQLite tolerates an
+        # unaliased subquery in FROM, Postgres rejects it ("subquery in FROM must
+        # have an alias").
         sql = ("SELECT id, title, case_no, court, status, next_hearing_dateish FROM "
                "(SELECT id, title, case_no, court, status, next_action_due AS next_hearing_dateish, workspace_id "
-               "FROM lpms_cases WHERE firm_id=? AND archived_at IS NULL)")
+               "FROM lpms_cases WHERE firm_id=? AND archived_at IS NULL) sub")
         args = [m["firm_id"]]
         if ctx.get("workspace_id") is not None:
             sql += " WHERE workspace_id=?"
