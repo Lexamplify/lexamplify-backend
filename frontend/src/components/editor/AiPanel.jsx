@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 import * as Ic from '../../icons.jsx';
 import { runAiEdit, hasLLM, STANDARD_CLAUSES } from '../../collab/aiEdit.js';
 import AiReview from '../studio/AiReview.jsx';
@@ -16,11 +18,33 @@ const QUICK = [
 ];
 const CLAUSES = Object.keys(STANDARD_CLAUSES);
 
+// Convert the AI's Markdown output into real HTML for WordCraft's loadHtml, so
+// headings, lists, bold and tables render as a formatted document instead of
+// dumping raw "##", "**" and "-" into the page.
 function textToHtml(t) {
-  return `<div>${t
+  const src = String(t || '');
+  try {
+    const html = marked.parse(src, { gfm: true, breaks: true, async: false });
+    const clean = DOMPurify.sanitize(html);
+    if (clean && clean.trim()) return `<div>${clean}</div>`;
+  } catch { /* fall through to the plain wrapper */ }
+  return `<div>${src
     .split(/\n{2,}/)
     .map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br/>')}</p>`)
     .join('')}</div>`;
+}
+
+// WordCraft's cursor insert takes plain text only, so strip Markdown syntax
+// (leaving the words) rather than inserting literal "##" / "**" / "- ".
+function mdToPlain(t) {
+  return String(t || '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    .replace(/^\s*>\s?/gm, '');
 }
 
 // Feature A — wrap every unfilled-placeholder pattern the AI drops into
@@ -300,7 +324,7 @@ export default function AiPanel({ bridge, canEdit, initialInput = '', onDraftIns
           setLog((l) => [...l, { who: 'ai', text: r.text, chat: true, html: mdToHtml(r.text) }]);
         }
       } else if (r.mode === 'insert') {
-        bridge.insertText('\n' + r.text + '\n');
+        bridge.insertText('\n' + mdToPlain(r.text) + '\n');
         setTimeout(() => highlightBlanksInIframe(findEditorIframe()), 350);
         setLog((l) => [...l, { who: 'ai', text: r.note, undo: true }]);
         const _ph = (r.text || '').match(/\[([^\]\n]{1,80})\]/g) || [];
