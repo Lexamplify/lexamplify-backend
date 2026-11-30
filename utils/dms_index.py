@@ -38,10 +38,67 @@ MAX_TERMS = 12
 
 # ── connection ───────────────────────────────────────────────────────────────────────
 def connect(db_path):
-    conn = sqlite3.connect(db_path, timeout=30)
+    # The Document Hub is a genuine SQLite subsystem: it relies on FTS5 full-text
+    # search, SQLite temp tables, recursive CTEs and SQLite SQL throughout. On a
+    # Postgres deployment the global sqlite3.connect is monkey-patched to speak to
+    # Postgres (utils.legacy_sqlite_shim), which has none of those — so the hub
+    # ran its OWN real on-disk SQLite store instead, using the C-level connect
+    # from `_sqlite3` (below the patched module attribute). This keeps the hub
+    # fully functional; it is self-contained (its own case_vault + dms_* tables,
+    # created by ensure_schema).
+    try:
+        from _sqlite3 import connect as _real_connect  # type: ignore
+    except Exception:
+        _real_connect = sqlite3.connect
+    conn = _real_connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+# The vault tables the hub joins against. On a single-SQLite deployment these are
+# created by the main app; when the hub runs its own store they must exist here
+# too, so ensure_schema creates them (idempotent, no-op if already present).
+_VAULT_DDL = """
+CREATE TABLE IF NOT EXISTS case_vault (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id      TEXT,
+    title        TEXT,
+    doc_type     TEXT,
+    content      TEXT,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    folder_id    INTEGER,
+    smart_title  TEXT,
+    tags         TEXT,
+    file_blob    BLOB,
+    file_format  TEXT,
+    user_id      INTEGER,
+    link_shared  INTEGER DEFAULT 0,
+    is_public    INTEGER NOT NULL DEFAULT 0,
+    workspace_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS vault_folders (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    parent_id    INTEGER,
+    user_id      INTEGER,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    protected    INTEGER DEFAULT 0,
+    link_shared  INTEGER DEFAULT 0,
+    workspace_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS document_vault_shares (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_type      TEXT NOT NULL,
+    node_id        INTEGER NOT NULL,
+    team_member_id INTEGER NOT NULL,
+    permission     TEXT NOT NULL DEFAULT 'view',
+    created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(node_type, node_id, team_member_id)
+);
+"""
 
 
 # ── schema ───────────────────────────────────────────────────────────────────────────
@@ -209,6 +266,11 @@ def ensure_schema(conn):
     """Idempotent. Safe to call on every start."""
     with contextlib.suppress(sqlite3.DatabaseError):
         conn.execute("PRAGMA journal_mode=WAL")      # readers no longer block the extraction workers
+    # The vault tables the hub joins against — created here so the hub works when
+    # it runs its own self-contained SQLite store (no-op if they already exist on
+    # a single-DB deployment).
+    with contextlib.suppress(sqlite3.DatabaseError):
+        conn.executescript(_VAULT_DDL)
     conn.executescript(_DDL)
     # workspace_id (Phase-6 scoping): app.py's init_db also ALTERs dms_docs,
     # but that runs against a different DB connection, so on any deployment /

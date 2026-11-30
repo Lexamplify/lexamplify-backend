@@ -1800,14 +1800,34 @@ def create_app():
     global _DMS_BP
     try:
         from routes.dms_routes import create_dms_blueprint
-        _DMS_BP = create_dms_blueprint({
-            'db_path': os.path.realpath(os.path.join('instance', 'database.db')),
-            'shared': _dms_shared,
-            'folder_access': _dms_folder_access,
-            'on_lpms_document': _lpms_document_hook,
-            'user_name': lambda uid: (_lpms_user(uid) or {}).get('name'),
-            'log': lambda msg: print(f'[dms] {msg}'),
-        })
+        # The Document Hub is a SQLite-native subsystem (FTS5, temp tables,
+        # recursive CTEs). On a Postgres deployment the main DB can't host it, so
+        # the hub runs its OWN self-contained on-disk SQLite store (dms_index.connect
+        # opens it with the real _sqlite3 connect, below the pg_compat shim, and
+        # ensure_schema creates the vault tables it needs). In that mode sharing is
+        # owner-scoped and folder access is permissive — the store is per-app, not
+        # wired into the Postgres Case Vault. On a single-SQLite deployment it keeps
+        # the integrated behaviour (shared DB + the real sharing/folder helpers).
+        _dms_on_postgres = str(app.config.get('SQLALCHEMY_DATABASE_URI', '')).startswith('postgresql')
+        if _dms_on_postgres:
+            _dms_cfg = {
+                'db_path': os.path.realpath(os.path.join('instance', 'dms_hub.db')),
+                'shared': lambda uid: (set(), set(), (lambda doc_id: None)),
+                'folder_access': lambda folder_id, uid, require_edit=True: True,
+                'on_lpms_document': None,
+                'user_name': lambda uid: (_lpms_user(uid) or {}).get('name'),
+                'log': lambda msg: print(f'[dms] {msg}'),
+            }
+        else:
+            _dms_cfg = {
+                'db_path': os.path.realpath(os.path.join('instance', 'database.db')),
+                'shared': _dms_shared,
+                'folder_access': _dms_folder_access,
+                'on_lpms_document': _lpms_document_hook,
+                'user_name': lambda uid: (_lpms_user(uid) or {}).get('name'),
+                'log': lambda msg: print(f'[dms] {msg}'),
+            }
+        _DMS_BP = create_dms_blueprint(_dms_cfg)
         # Its own per-user allowance instead of the app-wide default (a bulk upload legitimately makes
         # hundreds of requests, and one office often shares one IP). Preflights do not count.
         limiter.limit(os.getenv('DMS_RATE_LIMIT', '1200 per minute'), key_func=_dms_rate_key,
