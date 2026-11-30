@@ -226,10 +226,23 @@ def _dt_modifier(m):
     return "now()"
 
 
+def _date_modifier(m):
+    # date('now','-7 day') -> ((now() + interval '-7 day')::date)
+    mod = m.group(1).strip()
+    mm = re.match(r"([+-]?\d+)\s+(\w+)", mod)
+    if mm:
+        return f"((now() + interval '{mm.group(1)} {mm.group(2)}')::date)"
+    return "current_date"
+
+
 def _translate_datetime(sql: str) -> str:
     # datetime('now','-7 days') -> (now() + interval '-7 days'); datetime('now') -> now()
     s = re.sub(r"datetime\(\s*'now'\s*,\s*'([^']+)'\s*\)", _dt_modifier, sql, flags=re.IGNORECASE)
     s = re.sub(r"datetime\(\s*'now'\s*\)", "now()", s, flags=re.IGNORECASE)
+    # date('now','-7 day') -> ((now() + interval '-7 day')::date). MUST run before
+    # the bare date('now') and generic date(<expr>) rules below, which don't match
+    # the two-arg form and would otherwise leave it as invalid Postgres.
+    s = re.sub(r"\bdate\(\s*'now'\s*,\s*'([^']+)'\s*\)", _date_modifier, s, flags=re.IGNORECASE)
     s = re.sub(r"\bdate\(\s*'now'\s*\)", "current_date", s, flags=re.IGNORECASE)
     # generic datetime(<expr>) / date(<expr>) with a non-literal arg -> cast
     s = re.sub(r"\bdatetime\(\s*([^'()][^()]*?)\s*\)", r"(\1)::timestamp", s, flags=re.IGNORECASE)
