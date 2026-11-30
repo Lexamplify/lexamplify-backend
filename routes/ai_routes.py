@@ -330,11 +330,19 @@ def rag_chat():
         # Wrap the safe generator in a Flask Response
         # CORS headers are set by the global add_cors_headers handler in app.py.
         # Do NOT hardcode '*' here — it conflicts with Access-Control-Allow-Credentials: true.
+        # Keep this in step with PROD_ORIGINS in app.py — an SSE response sets its
+        # own CORS header (the global after_request can't reach a streaming body),
+        # so every prod origin that can reach the app must be listed here too, or
+        # the stream is blocked by the browser even though normal routes work.
         allowed_origins = [
             'http://localhost:5173',
             'http://127.0.0.1:5173',
             'https://lexamplify-4.web.app',
+            'https://lexamplify-4.firebaseapp.com',
             'https://test.lexamplify.com',
+            'https://lexamplify.com',
+            'https://www.lexamplify.com',
+            'https://app.lexamplify.com',
         ]
         request_origin = request.headers.get('Origin', '')
         cors_origin = request_origin if request_origin in allowed_origins else 'http://localhost:5173'
