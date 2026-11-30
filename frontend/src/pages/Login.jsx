@@ -52,6 +52,7 @@ export default function Login() {
   const { refreshSession } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [remember, setRemember] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // Show "Continue with Clerk" only when the backend reports Clerk fully
@@ -86,7 +87,7 @@ export default function Login() {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({ email: email.trim(), password, remember }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -160,7 +161,7 @@ export default function Login() {
                 value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} />
             </div>
             <div className="lx-between" style={{ marginBottom: 22 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, color: 'var(--ink-soft)' }}><input type="checkbox" defaultChecked /> Remember me</label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, color: 'var(--ink-soft)' }}><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} disabled={busy} /> Remember me</label>
               <Link to="/forgot-password" className="link-underline" style={{ fontSize: 13, color: 'var(--accent-ink)' }}>Forgot password?</Link>
             </div>
             <button type="submit" disabled={busy} className="lx-btn lx-btn--primary" style={{ width: '100%', height: 48, opacity: busy ? 0.7 : 1 }}>

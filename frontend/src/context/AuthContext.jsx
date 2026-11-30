@@ -36,6 +36,7 @@ export function AuthProvider({ children }) {
     // After the last try the finally still flips isInitializing=false so
     // the UI unblocks instead of staying stuck on the splash.
     const MAX_TRIES = 3;
+    let triedRefresh = false;
     try {
       for (let i = 1; i <= MAX_TRIES; i += 1) {
         try {
@@ -45,7 +46,22 @@ export function AuthProvider({ children }) {
             setUser(data.user || null);
             return;
           }
-          if ([401, 403, 404, 422].includes(res.status)) { setUser(null); return; }
+          if ([401, 403, 404, 422].includes(res.status)) {
+            // An expired ACCESS cookie 401s /me, but a "Remember me" session
+            // still has a valid 30-day REFRESH cookie. /me is excluded from
+            // authFetch's auto-refresh, so do it here once: mint a fresh access
+            // cookie, then retry /me. Only if refresh itself fails is the
+            // session truly over. Without this, every browser restart looked
+            // like a logout even when the person asked to be remembered.
+            if (!triedRefresh) {
+              triedRefresh = true;
+              try {
+                const rr = await fetch(`${API_BASE_URL}/api/auth/refresh`, { method: 'POST', credentials: 'include', signal: AbortSignal.timeout(6000) });
+                if (rr.ok) continue; // retry /me with the new access cookie
+              } catch { /* fall through to signed-out */ }
+            }
+            setUser(null); return;
+          }
         } catch { /* network error or timeout - the server is waking */ }
         if (i === MAX_TRIES) break;
         await waitUntilAwake({ force: true, deadlineMs: 10000 });

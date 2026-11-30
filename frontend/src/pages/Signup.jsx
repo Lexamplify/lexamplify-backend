@@ -1,9 +1,20 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
+/* One inline, field-level error message. Rendered directly under its input and
+   wired to the input via aria-describedby so screen readers announce it. */
+function FieldErr({ id, msg }) {
+  if (!msg) return null;
+  return (
+    <span id={id} role="alert" style={{ display: 'block', marginTop: 5, fontSize: 12.5, lineHeight: 1.4, color: 'var(--risk)' }}>
+      {msg}
+    </span>
+  );
+}
 
 /* Decorative motion for the dark left panel of /signup.
    Metaphor: opening a new chambers — a quill writing a signature,
@@ -48,17 +59,40 @@ export default function Signup() {
   const [phone, setPhone] = useState('');
   const [accept, setAccept] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErr, setFieldErr] = useState({});
   const [busy, setBusy] = useState(false);
+  const refs = { name: useRef(null), email: useRef(null), phone: useRef(null), password: useRef(null), confirm: useRef(null) };
+
+  // Clear a single field's error the moment the user starts correcting it,
+  // so stale red text never lingers under a field they're actively fixing.
+  const clearErr = (field) => setFieldErr((p) => (p[field] ? { ...p, [field]: '' } : p));
+
+  const validate = () => {
+    const fe = {};
+    if (!name.trim()) fe.name = 'Enter your full name.';
+    if (!email.trim()) fe.email = 'Enter your work email.';
+    else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) fe.email = 'Enter a valid email address (e.g. you@firm.com).';
+    if (phone.trim() && !/^\+?\d[\d\s-]{7,14}$/.test(phone.trim())) fe.phone = 'Enter a valid mobile number, or leave it blank.';
+    if (!password) fe.password = 'Choose a password.';
+    else if (password.length < 8) fe.password = 'Password must be at least 8 characters.';
+    if (!confirm) fe.confirm = 'Re-enter your password.';
+    else if (password && password !== confirm) fe.confirm = 'The two passwords do not match.';
+    if (!accept) fe.accept = 'Please accept the terms to create an account.';
+    return fe;
+  };
 
   const onSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    if (!name.trim()) { setError('Enter your full name.'); return; }
-    if (!email.trim()) { setError('Enter your work email.'); return; }
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) { setError('Enter a valid email address (e.g. you@firm.com).'); return; }
-    if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
-    if (password !== confirm) { setError('The two passwords do not match.'); return; }
-    if (!accept) { setError('Please accept the terms to create an account.'); return; }
+    const fe = validate();
+    setFieldErr(fe);
+    if (Object.keys(fe).length) {
+      // Focus the first field with a problem so the person lands right on it.
+      const order = ['name', 'email', 'phone', 'password', 'confirm'];
+      const first = order.find((k) => fe[k]);
+      if (first && refs[first]?.current) refs[first].current.focus();
+      return;
+    }
 
     setBusy(true);
     try {
@@ -134,33 +168,49 @@ export default function Signup() {
           <form onSubmit={onSubmit}>
             <div style={{ marginBottom: 14 }}>
               <label className="lbl">Full name</label>
-              <input className="inp" type="text" autoComplete="name" placeholder="e.g. Priya Mehta"
-                value={name} onChange={(e) => setName(e.target.value)} disabled={busy} maxLength={120} />
+              <input ref={refs.name} className="inp" type="text" autoComplete="name" placeholder="e.g. Priya Mehta"
+                value={name} onChange={(e) => { setName(e.target.value); clearErr('name'); }} disabled={busy} maxLength={120}
+                aria-invalid={!!fieldErr.name} aria-describedby={fieldErr.name ? 'err-name' : undefined}
+                style={fieldErr.name ? { borderColor: 'var(--risk)' } : undefined} />
+              <FieldErr id="err-name" msg={fieldErr.name} />
             </div>
             <div style={{ marginBottom: 14 }}>
               <label className="lbl">Work email</label>
-              <input className="inp" type="email" autoComplete="email" placeholder="you@chambers.in"
-                value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy} maxLength={120} />
+              <input ref={refs.email} className="inp" type="email" autoComplete="email" placeholder="you@chambers.in"
+                value={email} onChange={(e) => { setEmail(e.target.value); clearErr('email'); }} disabled={busy} maxLength={120}
+                aria-invalid={!!fieldErr.email} aria-describedby={fieldErr.email ? 'err-email' : undefined}
+                style={fieldErr.email ? { borderColor: 'var(--risk)' } : undefined} />
+              <FieldErr id="err-email" msg={fieldErr.email} />
             </div>
             <div style={{ marginBottom: 14 }}>
               <label className="lbl">Mobile <span className="lx-muted" style={{ fontWeight: 400, fontSize: 12 }}>— optional</span></label>
-              <input className="inp" type="tel" inputMode="numeric" autoComplete="tel" placeholder="10-digit Indian mobile"
-                value={phone} onChange={(e) => setPhone(e.target.value)} disabled={busy} maxLength={15} />
+              <input ref={refs.phone} className="inp" type="tel" inputMode="numeric" autoComplete="tel" placeholder="10-digit Indian mobile"
+                value={phone} onChange={(e) => { setPhone(e.target.value); clearErr('phone'); }} disabled={busy} maxLength={15}
+                aria-invalid={!!fieldErr.phone} aria-describedby={fieldErr.phone ? 'err-phone' : undefined}
+                style={fieldErr.phone ? { borderColor: 'var(--risk)' } : undefined} />
+              <FieldErr id="err-phone" msg={fieldErr.phone} />
             </div>
             <div style={{ marginBottom: 14 }}>
               <label className="lbl">Password <span className="lx-muted" style={{ fontWeight: 400, fontSize: 12 }}>— at least 8 characters</span></label>
-              <input className="inp" type="password" autoComplete="new-password" placeholder="••••••••"
-                value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} />
+              <input ref={refs.password} className="inp" type="password" autoComplete="new-password" placeholder="••••••••"
+                value={password} onChange={(e) => { setPassword(e.target.value); clearErr('password'); if (confirm) clearErr('confirm'); }} disabled={busy}
+                aria-invalid={!!fieldErr.password} aria-describedby={fieldErr.password ? 'err-password' : undefined}
+                style={fieldErr.password ? { borderColor: 'var(--risk)' } : undefined} />
+              <FieldErr id="err-password" msg={fieldErr.password} />
             </div>
             <div style={{ marginBottom: 14 }}>
               <label className="lbl">Confirm password</label>
-              <input className="inp" type="password" autoComplete="new-password" placeholder="••••••••"
-                value={confirm} onChange={(e) => setConfirm(e.target.value)} disabled={busy} />
+              <input ref={refs.confirm} className="inp" type="password" autoComplete="new-password" placeholder="••••••••"
+                value={confirm} onChange={(e) => { setConfirm(e.target.value); clearErr('confirm'); }} disabled={busy}
+                aria-invalid={!!fieldErr.confirm} aria-describedby={fieldErr.confirm ? 'err-confirm' : undefined}
+                style={fieldErr.confirm ? { borderColor: 'var(--risk)' } : undefined} />
+              <FieldErr id="err-confirm" msg={fieldErr.confirm} />
             </div>
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13, color: 'var(--ink-soft)', marginBottom: 22, lineHeight: 1.55 }}>
-              <input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} style={{ marginTop: 3 }} disabled={busy} />
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13, color: 'var(--ink-soft)', marginBottom: fieldErr.accept ? 6 : 22, lineHeight: 1.55 }}>
+              <input type="checkbox" checked={accept} onChange={(e) => { setAccept(e.target.checked); clearErr('accept'); }} style={{ marginTop: 3 }} disabled={busy} />
               <span>I agree to Lexamplify&apos;s terms of service and privacy policy. I understand my data is stored in India.</span>
             </label>
+            {fieldErr.accept && <div style={{ marginBottom: 22 }}><FieldErr id="err-accept" msg={fieldErr.accept} /></div>}
             <button type="submit" disabled={busy} className="lx-btn lx-btn--primary" style={{ width: '100%', height: 48, opacity: busy ? 0.7 : 1 }}>
               {busy ? 'Creating your account…' : <>Create account <Ic.Arrow size={15} /></>}
             </button>

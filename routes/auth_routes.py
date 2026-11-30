@@ -313,14 +313,33 @@ def _run_login_gate(gate, user, code):
         return None
 
 
-def _issue_session_response(payload, user_id, status=200):
+def _issue_session_response(payload, user_id, status=200, remember=False):
     """Builds the JSON body first, then attaches HttpOnly access+refresh
-    JWT cookies to it — the token itself never appears in `payload`."""
+    JWT cookies to it — the token itself never appears in `payload`.
+
+    remember=True writes PERSISTENT cookies (an explicit Max-Age/Expires equal
+    to each token's lifetime) so the session survives a browser restart — that
+    is what the sign-in "Remember me" box means. Without it, JWT_SESSION_COOKIE
+    defaults to True and the cookies are session cookies the browser drops when
+    it closes, which silently logged "remembered" users out on every restart."""
     resp = jsonify(payload)
     access_token = create_access_token(identity=str(user_id))
     refresh_token = create_refresh_token(identity=str(user_id))
-    set_access_cookies(resp, access_token)
-    set_refresh_cookies(resp, refresh_token)
+    if remember:
+        def _secs(v):
+            if hasattr(v, "total_seconds"):
+                return int(v.total_seconds())
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return None
+        acc = _secs(current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES"))
+        ref = _secs(current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES"))
+        set_access_cookies(resp, access_token, max_age=acc)
+        set_refresh_cookies(resp, refresh_token, max_age=ref)
+    else:
+        set_access_cookies(resp, access_token)
+        set_refresh_cookies(resp, refresh_token)
     return resp, status
 
 
@@ -566,6 +585,7 @@ def login_user():
         return _issue_session_response(
             {"user": {"id": user.id, "email": user.email, "name": user.name}},
             user.id,
+            remember=bool(data.get("remember", False)),
         )
     except DBAPIError as e:
         # The database is still waking up: say so (503), which the login page retries by itself.
