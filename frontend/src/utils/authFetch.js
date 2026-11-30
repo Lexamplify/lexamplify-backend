@@ -31,6 +31,19 @@ function getCsrfToken() {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+// The /api/auth/refresh endpoint is protected by the REFRESH token's CSRF claim,
+// which mirrors the (readable) csrf_refresh_token cookie — NOT csrf_access_token.
+// Sending the access CSRF there always failed the double-submit check ("CSRF
+// double submit tokens do not match"), so the silent refresh never worked:
+// every session died at the 1h access-token expiry and "Remember me" (the 30-day
+// refresh cookie) was defeated. The refresh endpoint must get THIS token.
+function getRefreshCsrfToken() {
+  const match = document.cookie.match(/(?:^|;\s*)csrf_refresh_token=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+const REFRESH_PATH = '/api/auth/refresh';
+
 function isBackendRequest(url) {
   if (!API_ORIGIN) return false;
   try {
@@ -53,10 +66,12 @@ let refreshInFlight = null;
 
 import { readCurrentWorkspaceId } from '../stores/useWorkspaceStore.js';
 
-function buildAuthedInit(init, method) {
+function buildAuthedInit(init, method, path) {
   const headers = new Headers(init.headers || {});
   if (MUTATING_METHODS.has(method)) {
-    const csrf = getCsrfToken();
+    // The refresh endpoint validates against the refresh token's CSRF; every
+    // other mutating route validates against the access token's.
+    const csrf = path === REFRESH_PATH ? getRefreshCsrfToken() : getCsrfToken();
     if (csrf) headers.set('X-CSRF-TOKEN', csrf);
   }
   // Workspace scoping — every backend request carries the current
@@ -75,7 +90,7 @@ async function silentRefresh() {
       credentials: 'include',
       headers: (() => {
         const h = new Headers();
-        const csrf = getCsrfToken();
+        const csrf = getRefreshCsrfToken();
         if (csrf) h.set('X-CSRF-TOKEN', csrf);
         return h;
       })(),
@@ -95,7 +110,7 @@ window.fetch = async (input, init = {}) => {
   if (!isBackendRequest(url) || !path.startsWith('/api/')) return nativeFetch(input, init);
 
   const method = (init.method || 'GET').toUpperCase();
-  const authedInit = buildAuthedInit(init, method);
+  const authedInit = buildAuthedInit(init, method, path);
 
   const response = await nativeFetch(input, authedInit);
 
@@ -112,7 +127,7 @@ window.fetch = async (input, init = {}) => {
     return response;
   }
 
-  return nativeFetch(input, buildAuthedInit(init, method));
+  return nativeFetch(input, buildAuthedInit(init, method, path));
 };
 
 export {};
