@@ -165,7 +165,11 @@ export default function Signup() {
             </div>
           )}
 
-          <form onSubmit={onSubmit}>
+          {/* noValidate: our per-field validation is the single source of truth,
+              so the browser's native bubbles don't pre-empt or double up on the
+              inline messages (otherwise a bad email shows a native popup instead
+              of our styled, consistent field error). */}
+          <form onSubmit={onSubmit} noValidate>
             <div style={{ marginBottom: 14 }}>
               <label className="lbl">Full name</label>
               <input ref={refs.name} className="inp" type="text" autoComplete="name" placeholder="e.g. Priya Mehta"
