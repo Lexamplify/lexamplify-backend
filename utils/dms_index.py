@@ -436,11 +436,18 @@ def highlight_words(terms):
 class Ctx:
     """Who is asking, and what they may see. Built once per request by the route layer."""
 
-    def __init__(self, uid, shared_folders=(), shared_docs=(), share_perm=None):
+    def __init__(self, uid, shared_folders=(), shared_docs=(), share_perm=None, workspace_id=None):
         self.uid = int(uid)
         self.shared_folders = set(shared_folders or ())
         self.shared_docs = set(shared_docs or ())
         self.share_perm = share_perm or (lambda doc_id: None)
+        # When set, the Document Hub is scoped to this client workspace (plus
+        # legacy NULL-workspace rows). Lets one firm keep each client's documents
+        # separate in the hub, matching how matters are workspace-scoped.
+        try:
+            self.workspace_id = int(workspace_id) if workspace_id else None
+        except (TypeError, ValueError):
+            self.workspace_id = None
 
 
 def _has_matter_tables(conn):
@@ -482,7 +489,14 @@ def visibility_sql(conn, ctx):
         parts.append(
             "cv.case_id IN (SELECT 'lpms:' || c.id FROM lpms_cases c JOIN lpms_members me ON me.firm_id = c.firm_id AND me.user_id = :uid AND me.active = 1 "
             "WHERE c.restricted = 0 OR me.role = 'senior' OR c.advocate_id = me.id)")
-    return "(" + " OR ".join(parts) + ")"
+    who = "(" + " OR ".join(parts) + ")"
+    # Scope to the active client workspace when one is set. workspace_id is a
+    # validated positive int (from the X-Workspace-Id header), so inlining it is
+    # injection-safe and avoids threading a param through every facet query dict.
+    ws = getattr(ctx, "workspace_id", None)
+    if ws:
+        return f"((d.workspace_id = {int(ws)} OR d.workspace_id IS NULL) AND {who})"
+    return who
 
 
 def matter_ids_for(conn, uid):

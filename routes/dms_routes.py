@@ -164,7 +164,12 @@ def create_dms_blueprint(deps):
     def ctx_now():
         uid = uid_now()
         folders, docs, perm_fn = shared_fn(uid)
-        return I.Ctx(uid, folders, docs, lambda doc_id: perm_fn(doc_id))
+        try:
+            from utils.workspace_scope import current_workspace_id as _wsid
+            ws = _wsid()
+        except Exception:
+            ws = None
+        return I.Ctx(uid, folders, docs, lambda doc_id: perm_fn(doc_id), workspace_id=ws)
 
     class Tx:
         """BEGIN IMMEDIATE ... COMMIT, so the change and its audit entry land together or not at all."""
