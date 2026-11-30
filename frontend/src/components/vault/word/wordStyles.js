@@ -148,6 +148,8 @@ export const wordStyles = `
 .vw-md p { margin: 0 0 8px; } .vw-md p:last-child { margin-bottom: 0; } .vw-md ul, .vw-md ol { margin: 4px 0 8px 18px; padding: 0; } .vw-md h1, .vw-md h2, .vw-md h3 { font-size: 13.5px; margin: 10px 0 4px; }
 .vw-msg-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
 .vw-msg-actions button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--vw-line); background: var(--vw-surface); color: var(--vw-ink); border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; } .vw-msg-actions button:hover { border-color: var(--vw-accent); color: var(--vw-accent); }
+.vw-followups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.vw-followups button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--vw-line); background: var(--vw-surface); color: var(--vw-soft); border-radius: 999px; padding: 5px 11px; font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer; } .vw-followups button:hover:not(:disabled) { border-color: var(--vw-accent); color: var(--vw-accent); } .vw-followups button svg { opacity: .55; }
 .vw-warn { font-size: 11px; color: var(--vw-muted); margin-top: 8px; } .vw-typing { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vw-muted); }
 .vw-compose { border-top: 1px solid var(--vw-line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
 .vw-sel { border: 1px solid var(--vw-accent); background: var(--vw-accent-soft); border-radius: 12px; padding: 8px 10px; }

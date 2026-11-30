@@ -1,7 +1,11 @@
 /* ============================================================
    APP SHELL — deep-green rail · ivory topbar · canvas
    ============================================================ */
-.app { display: flex; min-height: 100vh; background: var(--bg); }
+/* height (not just min-height): the app is a fixed-viewport shell whose inner
+   .main__scroll scrolls. min-height left descendants with height:100% (the chat
+   surfaces) undefined, so their internal scroll collapsed and the composer fell
+   below the messages. */
+.app { display: flex; height: 100dvh; min-height: 0; background: var(--bg); }
 
 /* ── Rail ──────────────────────────────────────────────── */
 .rail {

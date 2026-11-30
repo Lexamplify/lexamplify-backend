@@ -261,6 +261,7 @@ export default function AiPanel({ bridge, canEdit, initialInput = '', onDraftIns
   ]);
   const [input, setInput] = useState(initialInput);
   const [busy, setBusy] = useState(false);
+  const [showTools, setShowTools] = useState(false);
   // Ask-first conversation state: when the AI asks for details before
   // drafting, we stash the original instruction and the AI's questions so
   // the next user message can bundle them as context for the real draft.
@@ -343,14 +344,16 @@ export default function AiPanel({ bridge, canEdit, initialInput = '', onDraftIns
     apply(v);
   }
 
+  const hasChat = log.some((m) => m.who === 'you');
+
+  function runTool(instruction) { setShowTools(false); apply(instruction); }
+
   return (
     <aside className="aip">
       <div className="aip-head">
         <span className="lx-badge"><Ic.Sparkle size={13} /> AI assistant</span>
         {hasLLM() && <span className="aip-dot" title="Your AI model is connected" />}
       </div>
-
-      <AiReview bridge={bridge} />
 
       <div className="aip-log" ref={scrollRef}>
         {log.map((m, i) => (
@@ -368,29 +371,53 @@ export default function AiPanel({ bridge, canEdit, initialInput = '', onDraftIns
           </div>
         ))}
         {busy && <div className="aip-msg aip-msg--ai aip-typing"><span /><span /><span /></div>}
+
+        {/* Suggestions live in the empty state only — not as a permanent wall of buttons. */}
+        {!hasChat && !busy && canEdit && (
+          <div className="aip-suggest">
+            <AiReview bridge={bridge} />
+            <div className="aip-suggest__label">Quick actions</div>
+            <div className="aip-suggest__row">
+              {QUICK.map((q) => <button key={q.label} className="aip-chip" onClick={() => apply(q.instruction)}>{q.label}</button>)}
+            </div>
+            <div className="aip-suggest__label">Add a clause</div>
+            <div className="aip-suggest__row">
+              {CLAUSES.map((c) => <button key={c} className="aip-chip aip-chip--ghost" onClick={() => apply('Add a standard ' + c + ' clause.')}>{c}</button>)}
+            </div>
+          </div>
+        )}
       </div>
 
       {canEdit ? (
         <div className="aip-foot">
-          <div className="aip-dictate">
-            <MicButton variant="pill" label="Dictate into document" onText={dictateIntoDocument} spokenCommands
-              title={'Speak and the words are typed at your cursor. Say "full stop", "comma" or "new paragraph" to punctuate.'} disabled={!bridge || busy} />
-            <LangPicker />
-          </div>
-          <div className="aip-chips">
-            {QUICK.map((q) => <button key={q.label} className="aip-chip" disabled={busy} onClick={() => apply(q.instruction)}>{q.label}</button>)}
-          </div>
-          <div className="aip-chips aip-chips--clause">
-            <span className="aip-chips-label">Add clause:</span>
-            {CLAUSES.map((c) => <button key={c} className="aip-chip aip-chip--ghost" disabled={busy} onClick={() => apply('Add a standard ' + c + ' clause.')}>{c}</button>)}
-          </div>
+          {showTools && (
+            <div className="aip-tools" role="menu">
+              <div className="aip-tools__head">
+                <span>Tools</span>
+                <button className="aip-tools__x" onClick={() => setShowTools(false)} aria-label="Close">×</button>
+              </div>
+              <div className="aip-tools__dictate">
+                <MicButton variant="pill" label="Dictate into document" onText={(t) => { setShowTools(false); dictateIntoDocument(t); }} spokenCommands
+                  title={'Speak and the words are typed at your cursor.'} disabled={!bridge || busy} />
+                <LangPicker />
+              </div>
+              <div className="aip-tools__label">Rewrite</div>
+              <div className="aip-tools__row">
+                {QUICK.map((q) => <button key={q.label} className="aip-chip" disabled={busy} onClick={() => runTool(q.instruction)}>{q.label}</button>)}
+              </div>
+              <div className="aip-tools__label">Add a clause</div>
+              <div className="aip-tools__row">
+                {CLAUSES.map((c) => <button key={c} className="aip-chip aip-chip--ghost" disabled={busy} onClick={() => runTool('Add a standard ' + c + ' clause.')}>{c}</button>)}
+              </div>
+            </div>
+          )}
           <form className="aip-input" onSubmit={onSend}>
-            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask to edit, add a clause or rephrase…" disabled={busy} />
+            <button type="button" className={`aip-plus${showTools ? ' is-open' : ''}`} onClick={() => setShowTools((v) => !v)} title="Tools" aria-label="Tools"><Ic.Plus size={17} /></button>
+            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask to edit, add a clause or rephrase…" disabled={busy} onFocus={() => setShowTools(false)} />
             <MicButton onText={(text) => setInput((prev) => (prev ? prev + ' ' : '') + text)} spokenCommands={false} disabled={busy}
               hotkey={{ key: 'h', ctrl: true }} />
             <button type="submit" className="aip-send" disabled={busy || !input.trim()} aria-label="Send"><Ic.Arrow size={16} /></button>
           </form>
-          <div className="aip-hint">Tip: place your cursor in the document first — clauses insert there.</div>
         </div>
       ) : (
         <div className="aip-foot"><div className="aip-readonly">You have view-only access. Ask the owner for edit rights to use the assistant.</div></div>

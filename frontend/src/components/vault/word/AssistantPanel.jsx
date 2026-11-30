@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { marked } from 'marked';
-import { Sparkles, Send, Copy, CornerDownLeft, Replace, FileSearch, CalendarClock, Users, ListChecks, MessageSquareText, ShieldAlert, Wand2, Scale, Scissors, BookOpen, Loader2, X } from 'lucide-react';
+import { Sparkles, Send, Copy, CornerDownLeft, Replace, FileSearch, CalendarClock, Users, ListChecks, MessageSquareText, ShieldAlert, Wand2, Scale, Scissors, BookOpen, Loader2, X, ArrowRight } from 'lucide-react';
 import { rawTextToHtml, sanitizeHtml } from '../../../tiptap/textToHtml.js';
+import { renderRich, typesetMath } from '../../../utils/richText.js';
 import { vaultApi } from '../vaultApi.js';
+
+// Assistant reply: rich Markdown + LaTeX + tables + code, with math typeset.
+function RichMsg({ content }) {
+  const ref = useRef(null);
+  useEffect(() => { typesetMath(ref.current); }, [content]);
+  return <div className="vw-md" ref={ref} dangerouslySetInnerHTML={{ __html: renderRich(content) }} />;
+}
+
+const FOLLOWUPS = ['Summarise the key points', 'What are the risks here?', 'Draft a reply', 'List the next steps'];
 
 const UNDERSTAND = [
   { label: 'Summarise', Icon: FileSearch, prompt: 'Summarise this document for me in plain language: what it is, who is involved, and what it asks for or decides.' },
@@ -97,7 +107,7 @@ export default function AssistantPanel({ docId, ready, editor, selection, getTex
         )}
         {msgs.map((m, i) => (
           <div key={i} className={`vw-msg ${m.role}`}>
-            {m.role === 'assistant' ? <div className="vw-md" dangerouslySetInnerHTML={{ __html: mdToHtml(m.content) }} /> : m.content}
+            {m.role === 'assistant' ? <RichMsg content={m.content} /> : m.content}
             {m.role === 'assistant' && !m.failed && (
               <div className="vw-msg-actions">
                 <button type="button" onClick={() => put(m.content)}>{selection ? <Replace size={13} /> : <CornerDownLeft size={13} />}{selection ? 'Replace selection' : 'Insert at cursor'}</button>
@@ -105,6 +115,11 @@ export default function AssistantPanel({ docId, ready, editor, selection, getTex
               </div>
             )}
             {m.role === 'assistant' && m.ai === false && !m.failed && <div className="vw-warn">Plain read-out of the document — the AI service did not answer.</div>}
+            {m.role === 'assistant' && !m.failed && i === msgs.length - 1 && !busy && (
+              <div className="vw-followups">
+                {FOLLOWUPS.map((f) => <button key={f} type="button" disabled={!ready} onClick={() => ask(f)}>{f}<ArrowRight size={12} /></button>)}
+              </div>
+            )}
           </div>
         ))}
         {busy && <div className="vw-typing"><Loader2 size={14} className="vw-spin" /> Reading the document…</div>}
