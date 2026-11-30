@@ -74,7 +74,7 @@ export default function ClientDetail() {
   }
 
   if (loading) return <div className="lx-page lx-rise"><div className="lx-card lx-card--pad"><div className="lx-empty"><p>Loading…</p></div></div></div>;
-  if (err) return <div className="lx-page lx-rise"><div className="lx-card lx-card--pad"><div className="lx-empty"><div className="lx-empty__ico"><Ic.Users size={22} /></div><h4>Couldn't load this client</h4><p>{err}</p><button className="lx-btn lx-btn--sm" onClick={() => nav('/clients')}>← Back to clients</button></div></div></div>;
+  if (err) return <div className="lx-page lx-rise"><div className="lx-card lx-card--pad"><div className="lx-empty"><div className="lx-empty__ico"><Ic.Users size={22} /></div><h4>Couldn't load this client</h4><p>{err}</p><div className="lx-row" style={{ gap: 8, justifyContent: 'center' }}><button className="lx-btn lx-btn--sm" onClick={load}>Try again</button><button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => nav('/clients')}>← Back to clients</button></div></div></div></div>;
   if (!client) return null;
 
   return (

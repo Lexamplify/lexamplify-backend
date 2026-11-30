@@ -386,6 +386,17 @@ function ContractChecklistSection() {
 
   const changed = master !== initialMaster;
 
+  // Warn before browser tab/window close with unsaved checklist edits.
+  useEffect(() => {
+    const guard = (e) => {
+      if (!changed) return;
+      e.preventDefault();
+      e.returnValue = 'You have unsaved changes. Are you sure you want to leave?';
+    };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [changed]);
+
   if (loading) return <div className="lx-muted" style={{ padding: '20px 0' }}>Loading checklists…</div>;
 
   return (

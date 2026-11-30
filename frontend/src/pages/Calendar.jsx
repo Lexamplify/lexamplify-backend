@@ -296,7 +296,10 @@ export default function Calendar() {
         </div>
       ) : error ? (
         <div className="lx-card lx-card--pad">
-          <div className="lx-empty"><p>{error}</p></div>
+          <div className="lx-empty">
+            <p>{error}</p>
+            <button className="lx-btn lx-btn--sm" style={{ marginTop: 10 }} onClick={load}>Try again</button>
+          </div>
         </div>
       ) : view === 'agenda' ? (
         <div className="lx-stack" style={{ gap: 18 }}>
