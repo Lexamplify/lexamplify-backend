@@ -83,7 +83,12 @@ def reply(task_id):
     answer = ((request.get_json(silent=True) or {}).get('answer') or '').strip()
     if not answer:
         return jsonify({"error": "answer is required"}), 400
-    task = engine.resume_with_answer(_db_path(), uid, task["workspace_id"], task_id, answer)
+    # A waiting task is answering its own question; any other state is a
+    # follow-up in the same conversation thread (multi-turn chat).
+    if task.get("state") == "WAITING_FOR_USER":
+        task = engine.resume_with_answer(_db_path(), uid, task["workspace_id"], task_id, answer)
+    else:
+        task = engine.continue_task(_db_path(), uid, task["workspace_id"], task_id, answer)
     return jsonify({"task": task})
 
 

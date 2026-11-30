@@ -77,6 +77,47 @@ def resume_with_answer(db_path, user_id, workspace_id, task_id, answer):
     return _execute(ctx, task_id)
 
 
+def continue_task(db_path, user_id, workspace_id, task_id, message):
+    """A follow-up message in an existing conversation thread. Unlike a fresh
+    task, this carries the whole conversation so the assistant stays on-thread —
+    'draft a note about that', 'and the next hearing?', etc. Re-plans against the
+    conversation history, runs, and appends the answer to the same thread so the
+    chat is genuinely multi-turn."""
+    task = store.get_task(db_path, task_id)
+    if not task:
+        return None
+    store.add_message(db_path, task_id, "you", message)
+
+    convo = task.get("messages") or []
+    history = "\n".join(f"{m.get('who')}: {m.get('text')}" for m in convo if m.get("text"))
+    combined = (
+        "You are continuing an ongoing conversation. Here is the conversation so far:\n"
+        f"{history}\n\n"
+        f"The user's latest message is: {message}\n\n"
+        "Answer the latest message in the context of the whole conversation. "
+        "If it is a question or a request for information, answer it directly. "
+        "If it asks you to perform an action, plan and do it."
+    )
+    ctx = {"db_path": db_path, "user_id": user_id, "workspace_id": workspace_id, "tokens_start": _tokens()}
+    store.set_task_state(db_path, task_id, "PLANNING")
+    try:
+        ctx_note = context.fetch(db_path, user_id, workspace_id)["note"]
+        kind, payload, reply = planner.make_plan(combined, context_note=ctx_note)
+    except Exception as e:
+        store.set_task_state(db_path, task_id, "FAILED", error={"code": "VALIDATION_FAILED", "message": str(e)})
+        store.add_message(db_path, task_id, "ai", f"I couldn't process that: {e}")
+        return store.get_task(db_path, task_id)
+
+    if kind == "question":
+        store.set_task_state(db_path, task_id, "WAITING_FOR_USER")
+        store.add_message(db_path, task_id, "ai", payload)
+        return store.get_task(db_path, task_id)
+
+    store.save_plan(db_path, task_id, payload)
+    store.add_message(db_path, task_id, "ai", reply)
+    return _execute(ctx, task_id)
+
+
 def approve_step(db_path, user_id, workspace_id, task_id, step_idx, decision):
     """Resolve a WAITING_FOR_APPROVAL task: approve executes the held step,
     reject skips it and fails the task."""
