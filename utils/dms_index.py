@@ -46,14 +46,24 @@ def connect(db_path):
     # from `_sqlite3` (below the patched module attribute). This keeps the hub
     # fully functional; it is self-contained (its own case_vault + dms_* tables,
     # created by ensure_schema).
-    try:
-        from _sqlite3 import connect as _real_connect  # type: ignore
-    except Exception:
-        _real_connect = sqlite3.connect
-    conn = _real_connect(db_path, timeout=30)
+    # IMPORTANT: bypass the shim ONLY for the hub's OWN dedicated store
+    # (dms_hub.db). utils.lpms_store imports THIS same connect() as its _connect,
+    # and the Practice module must keep speaking to Postgres via the shim — using
+    # the C-level connect for it would silently route all cases/clients/members to
+    # a local SQLite file, split-braining Practice away from the rest of the app.
+    is_hub_store = bool(db_path) and "dms_hub" in str(db_path)
+    if is_hub_store:
+        try:
+            from _sqlite3 import connect as _real_connect  # type: ignore
+        except Exception:
+            _real_connect = sqlite3.connect
+        conn = _real_connect(db_path, timeout=30)
+    else:
+        conn = sqlite3.connect(db_path, timeout=30)   # shim on Postgres, real SQLite otherwise
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("PRAGMA journal_mode=WAL")
+    if is_hub_store:
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
