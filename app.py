@@ -669,8 +669,14 @@ def init_sqlite_db():
         company TEXT
     )''')
     
-    # Ensure missing schema columns are dynamically appended
-    for col, col_type in [("cnr", "TEXT"), ("title", "TEXT"), ("next_hearing_date", "DATE")]:
+    # Ensure missing schema columns are dynamically appended. owner_user_id /
+    # workspace_id are the tenancy-scoping columns: they were previously only
+    # added by utils.tenancy's lazy per-request ALTER, so a FRESH database (or a
+    # worker that never served a scoped request first) was missing them and the
+    # causelist "add tracked case" insert 500'd. Guaranteeing them at boot closes
+    # that gap. (ALTER is idempotent via the OperationalError catch.)
+    for col, col_type in [("cnr", "TEXT"), ("title", "TEXT"), ("next_hearing_date", "DATE"),
+                          ("owner_user_id", "TEXT"), ("workspace_id", "INTEGER")]:
         try:
             c.execute(f"ALTER TABLE tracked_cases ADD COLUMN {col} {col_type}")
         except sqlite3.OperationalError:
@@ -704,6 +710,13 @@ def init_sqlite_db():
         notes TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )''')
+    # Tenancy columns guaranteed at boot (were only added by the lazy per-request
+    # ALTER, so a fresh DB 500'd on generate-invoice).
+    for col, col_type in [("owner_user_id", "TEXT"), ("workspace_id", "INTEGER")]:
+        try:
+            c.execute(f"ALTER TABLE invoices ADD COLUMN {col} {col_type}")
+        except sqlite3.OperationalError:
+            pass
     c.execute('''CREATE TABLE IF NOT EXISTS ip_assets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ip_type TEXT,
@@ -1764,6 +1777,19 @@ def create_app():
     init_clerk(app)
 
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+    # B1 fix — single schema source: init_db() builds the raw-sqlite tables
+    # (clients, tracked_cases, time_entries, invoices, ip_assets, tasks,
+    # contract_analyses, user_notification_settings, case_messages, …) that the
+    # legacy raw-sqlite routes depend on. It used to run ONLY under
+    # `if __name__ == '__main__'`, so under gunicorn (app:create_app()) those
+    # tables were never guaranteed on a fresh disk, and any NEW raw table added
+    # to init_db() silently never shipped to prod. It MUST run before
+    # init_sqlite_db() (which ALTERs those tables to add columns). Idempotent
+    # (CREATE ... IF NOT EXISTS); best-effort so a failure is logged, never fatal.
+    try:
+        init_db()
+    except Exception as e:
+        app.logger.warning(f"init_db() raw-sqlite bootstrap skipped: {e}")
     init_sqlite_db()
 
     # ── Document Hub (/api/dms) ─────────────────────────────────────────
@@ -2578,6 +2604,7 @@ def create_app():
     def _security_headers(resp):
         h = resp.headers
         h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("X-Frame-Options", "SAMEORIGIN")  # clickjacking: no foreign site may frame our responses
         h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if (request.path or "").startswith("/api/") and request.path != "/api/proxy":
