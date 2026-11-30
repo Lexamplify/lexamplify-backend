@@ -43,7 +43,9 @@ export default function ForgotPassword() {
       const res = await fetch(`${API_BASE}/api/auth/forgot-password`, {
         method: 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+        // Send our own origin so the emailed link points back to the exact host
+        // the user is on (the backend still validates it against its allow-list).
+        body: JSON.stringify({ email: email.trim().toLowerCase(), frontend_origin: window.location.origin }),
       });
       if (!res.ok && res.status >= 500) throw new Error('Something went wrong on our side. Please try again.');
       setSent(true);   // backend returns a generic message either way (no account enumeration)

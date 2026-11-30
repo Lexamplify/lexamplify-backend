@@ -124,7 +124,11 @@ def _frontend_origin(requested):
     victim with frontend_origin=https://evil.example and receive the live
     reset token in the victim's inbox link (account takeover)."""
     allowed = [o.strip().rstrip("/") for o in (os.getenv("FRONTEND_ORIGINS") or "").split(",") if o.strip()]
-    default = (os.getenv("FRONTEND_URL") or "https://app.lexamplify.in").rstrip("/")
+    # The live app is app.lexamplify.com. Read FRONTEND_URL / APP_PUBLIC_URL
+    # first (the box sets APP_PUBLIC_URL=https://app.lexamplify.com), and never
+    # default to the wrong TLD — a reset email pointing at app.lexamplify.in sent
+    # users to a dead domain.
+    default = (os.getenv("FRONTEND_URL") or os.getenv("APP_PUBLIC_URL") or "https://app.lexamplify.com").rstrip("/")
     candidate = (requested or "").strip().rstrip("/")
     if candidate and (candidate == default or candidate in allowed):
         return candidate

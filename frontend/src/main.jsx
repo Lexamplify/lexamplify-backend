@@ -28,6 +28,41 @@ import './utils/authFetch.js';
 import App from './App.jsx';
 import { ClerkProvider } from '@clerk/clerk-react';
 
+// ── Stale-bundle recovery ───────────────────────────────────────────────────
+// After a deploy, an open tab's old index.html references hashed chunks that no
+// longer exist on the server; a lazy route import then fails ("Failed to fetch
+// dynamically imported module" / a text/html MIME error) and the page can't
+// render — the user sees a blank/stuck screen. Reload ONCE (rate-limited, so no
+// loop) to pull the fresh bundle.
+function _recoverFromStaleChunk(msg) {
+  const s = String(msg || '');
+  if (!/dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to fetch dynamically/i.test(s)) return;
+  try {
+    const KEY = 'lx-chunk-reload-ts';
+    const last = Number(sessionStorage.getItem(KEY) || 0);
+    if (Date.now() - last > 15000) {
+      sessionStorage.setItem(KEY, String(Date.now()));
+      window.location.reload();
+    }
+  } catch { /* storage blocked — skip */ }
+}
+window.addEventListener('vite:preloadError', (e) => { try { e.preventDefault(); } catch { /* noop */ } _recoverFromStaleChunk(e?.payload?.message || e?.message); });
+window.addEventListener('unhandledrejection', (e) => _recoverFromStaleChunk(e?.reason?.message || e?.reason));
+
+// ── Password-reset link normalization ───────────────────────────────────────
+// The reset email links to {origin}/?resetToken=... (or the older
+// /login?resetToken=...). The app uses HashRouter, so a token in the query with
+// no matching hash route lands on the dashboard/landing and the reset form never
+// opens. If a resetToken is present and we're not already on the reset route,
+// send the user to #/forgot-password (keeping the token in the query, where
+// ForgotPassword reads it from window.location.search).
+try {
+  const sp = new URLSearchParams(window.location.search);
+  if (sp.get('resetToken') && !/^#\/forgot-password/.test(window.location.hash)) {
+    window.location.hash = '#/forgot-password';
+  }
+} catch { /* ignore */ }
+
 // Clerk is optional: only wrap the app when a publishable key is provided at
 // build time (VITE_CLERK_PUBLISHABLE_KEY). Without it the app renders exactly
 // as before — the existing email/password + backend SSO login stays the default.
