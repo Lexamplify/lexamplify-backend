@@ -88,10 +88,68 @@
 .obw-note--ok { background: #e7f6ee; color: #0f6b3c; border: 1px solid #bfe6cf; }
 .obw-note--warn { background: #fff4e5; color: #8a5300; border: 1px solid #f3d9ad; }
 
+/* ── Single-page onboarding (all sections on one screen) ───────────────────── */
+.obw-body--scroll { align-items: flex-start; }
+.obw-card--wide { max-width: 820px; }
+.obw-section { margin-top: 30px; padding-top: 26px; border-top: 1px solid #e8ebf1; }
+.obw-section:first-of-type { border-top: none; padding-top: 0; margin-top: 8px; }
+.obw-section-h { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+.obw-opt { font-weight: 500; font-size: 13px; color: #94a3b8; }
+.obw-count { font-weight: 600; font-size: 12.5px; color: #2563C9; background: #eef3fe; padding: 2px 9px; border-radius: 20px; }
+.obw-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.obw-hint { font-size: 12px; color: #94a3b8; margin-top: 6px; }
+.obw-grid--3 { grid-template-columns: repeat(3, 1fr); }
+.obw-grid--4 { grid-template-columns: repeat(4, 1fr); }
+
+/* multi-select chips (practice areas) */
+.obw-chips { display: flex; flex-wrap: wrap; gap: 9px; }
+.obw-chip-sel {
+  padding: 9px 15px; border-radius: 22px; border: 1.5px solid #e2e6ee; background: #fff;
+  color: #334155; font-size: 13.5px; font-weight: 550; cursor: pointer; transition: all .13s;
+}
+.obw-chip-sel:hover { border-color: #b9c3d6; }
+.obw-chip-sel.on { background: #2563C9; border-color: #2563C9; color: #fff; }
+
+/* use-case cards with a check */
+.obw-usecard { position: relative; text-align: left; padding: 16px; border: 1.5px solid #e2e6ee; border-radius: 12px; background: #fff; cursor: pointer; transition: all .15s; }
+.obw-usecard:hover { border-color: #b9c3d6; }
+.obw-usecard.sel { border-color: #2563C9; box-shadow: 0 0 0 3px rgba(37,99,201,.12); background: #f7f9ff; }
+.obw-usecard-check { position: absolute; top: 12px; right: 12px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: #fff; background: transparent; }
+.obw-usecard.sel .obw-usecard-check { background: #2563C9; }
+
+/* reading font */
+.obw-font-row { display: grid; grid-template-columns: 1fr 1.1fr; gap: 18px; align-items: start; }
+.obw-font-opts { display: flex; flex-direction: column; gap: 10px; }
+.obw-font-preview { border: 1px solid #e2e6ee; border-radius: 12px; padding: 16px 18px; background: #fff; }
+.obw-font-sizes { display: inline-flex; border: 1px solid #d5dae3; border-radius: 9px; overflow: hidden; margin-bottom: 12px; }
+.obw-size { padding: 6px 14px; font-size: 13px; background: #fff; border: none; border-right: 1px solid #e2e6ee; cursor: pointer; color: #334155; }
+.obw-size:last-child { border-right: none; }
+.obw-size.on { background: #2563C9; color: #fff; }
+.obw-preview-text { font-family: var(--font-serif, Georgia, serif); font-size: 16px; line-height: 1.7; color: #1e293b; margin: 0 0 8px; }
+
+/* plan cards */
+.obw-plan { position: relative; text-align: left; padding: 16px; border: 1.5px solid #e2e6ee; border-radius: 12px; background: #fff; cursor: pointer; transition: all .15s; }
+.obw-plan:hover { border-color: #b9c3d6; }
+.obw-plan.sel { border-color: #2563C9; box-shadow: 0 0 0 3px rgba(37,99,201,.12); background: #f7f9ff; }
+.obw-plan-check { position: absolute; top: 12px; right: 12px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: #fff; }
+.obw-plan.sel .obw-plan-check { background: #2563C9; }
+.obw-plan-note { margin-top: 10px; font-size: 12px; font-weight: 600; color: #2563C9; }
+
+.obw-actions--sticky {
+  position: sticky; bottom: 0; margin-top: 34px; padding: 16px 0 6px;
+  background: linear-gradient(to top, #f4f6fa 70%, rgba(244,246,250,0));
+}
+
+@media (max-width: 760px) {
+  .obw-grid--3, .obw-grid--4 { grid-template-columns: 1fr 1fr; }
+  .obw-font-row { grid-template-columns: 1fr; }
+}
 @media (max-width: 640px) {
-  .obw-row2, .obw-grid { grid-template-columns: 1fr; }
+  .obw-row2, .obw-grid, .obw-two { grid-template-columns: 1fr; }
+  .obw-grid--3, .obw-grid--4 { grid-template-columns: 1fr 1fr; }
   .obw-invite-row { grid-template-columns: 1fr; }
   .obw-top { gap: 12px; padding: 14px 16px; }
   .obw-progress { display: none; }
   .obw-body { padding: 28px 16px 48px; }
+  .obw-card--wide { max-width: 100%; }
 }

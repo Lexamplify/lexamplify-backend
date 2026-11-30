@@ -445,7 +445,19 @@ def register(env):
                 raise ApiError(f"Your own address ({env.ip()}) is not on this list, and saving it would lock you out. Add it first.", 400, code="IP_SELF_LOCKOUT")
             new["ip_allow"], new["ip_enabled"] = clean, enabled
         if "onboarding" in b and isinstance(b["onboarding"], dict):
-            allowed = {"wizard_completed", "wizard_step", "tour_completed", "tours_seen"}
+            allowed = {
+                "wizard_completed", "wizard_step", "tour_completed", "tours_seen",
+                # Richer onboarding profile (lexlegis-style multi-step wizard). All of
+                # these live in the firm settings JSON blob — no schema change needed.
+                "first_name", "last_name", "country", "phone",      # about you
+                "persona",                                           # what best describes you
+                "practice_type",                                     # firm size / where you work
+                "practice_areas",                                    # up to 5 areas of law
+                "use_cases",                                         # what they'll use it for
+                "reading_type", "reading_text",                      # reading font + size
+                "first_matter",                                      # intended first matter name
+                "plan_interest",                                     # plan they leaned toward
+            }
             new["onboarding"].update({k: v for k, v in b["onboarding"].items() if k in allowed})
         name = text(b["firm_name"], 120, "Practice name", required=True) if "firm_name" in b else m["firm_name"]
         changed = [k for k in new if new[k] != cur.get(k)] + (["firm_name"] if name != m["firm_name"] else [])
