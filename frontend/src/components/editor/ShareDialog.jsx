@@ -7,7 +7,12 @@ import { initials } from '../../collab/identity.js';
 const ASSIGNABLE = ['editor', 'commenter', 'viewer'];
 
 export default function ShareDialog({ docId, myRole, onClose }) {
-  const doc = useDocStore((s) => s.docs[docId]);
+  const storeDoc = useDocStore((s) => s.docs[docId]);
+  // A draft opened directly by URL has no local collab-store entry, which used to
+  // make the whole dialog `return null` — so clicking Share appeared to do
+  // nothing. Fall back to a minimal doc so the dialog always opens (and the
+  // copy-link / co-edit path still works).
+  const doc = storeDoc || { title: 'this draft', members: [], linkRole: 'viewer' };
   const addMember = useDocStore((s) => s.addMember);
   const setMemberRole = useDocStore((s) => s.setMemberRole);
   const removeMember = useDocStore((s) => s.removeMember);
@@ -19,9 +24,9 @@ export default function ShareDialog({ docId, myRole, onClose }) {
   const [copied, setCopied] = useState(false);
   const manage = can.manage(myRole);
 
-  if (!doc) return null;
-
-  const link = `${location.origin}${location.pathname}#/draft/${docId}`;
+  // Point the shareable link at the LIVE co-edit room — that's the real,
+  // firm-scoped shared-editing surface (teammates in your firm can open it).
+  const link = `${location.origin}${location.pathname}#/draft/${docId}/collab`;
   const suggestions = directory.filter((d) => !doc.members.some((m) => m.email === d.email));
 
   function invite(e) {
@@ -94,7 +99,7 @@ export default function ShareDialog({ docId, myRole, onClose }) {
             <input readOnly value={link} onFocus={(e) => e.target.select()} />
             <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={copy}><Ic.Copy size={14} /> {copied ? 'Copied' : 'Copy link'}</button>
           </div>
-          <p className="shm-note">Changes sync across your own open tabs. Live co-editing with teammates is on the way — for now, use <strong>Export</strong> to share a copy, or invite them to the matter’s Collaboration room.</p>
+          <p className="shm-note">This link opens the live <strong>Co-edit</strong> room — teammates in your firm can edit this draft with you in real time. You can also use <strong>Export</strong> to share a standalone copy.</p>
         </div>
       </div>
     </div>,
