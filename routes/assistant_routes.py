@@ -519,7 +519,13 @@ def api_chat():
 
             "ANTI-CHAINING GUARDRAIL:\n"
             "For multi-step commands like 'Draft, save, and simulate', execute only Phase 1. "
-            "Explicitly tell the advocate you are pausing for their UI approval before proceeding further."
+            "Explicitly tell the advocate you are pausing for their UI approval before proceeding further.\n\n"
+
+            "FORMATTING:\n"
+            "Write answers in clean Markdown — short headings, bullet or numbered lists, and tables where they aid clarity. "
+            "Use LaTeX ($...$ inline or $$...$$ block) for any mathematical or numeric formula. "
+            "When the advocate asks to visualise, chart, graph, plot or break down numeric data (amounts, counts, timelines, splits), include a fenced ```chart block whose body is JSON of the form "
+            "{\"type\":\"bar|line|pie\",\"title\":\"...\",\"data\":[{\"label\":\"...\",\"value\":0}]}, alongside a short written explanation. Only emit a chart when there is real numeric data to show."
         )
 
         # Define Tool Schema for Groq SDK
