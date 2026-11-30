@@ -73,7 +73,7 @@ def _verify_clerk_token(token: str, issuer: str) -> dict:
     any failure. We validate signature + issuer + exp/nbf; Clerk session tokens
     carry `azp` (origin), not a fixed `aud`, so audience is not enforced here."""
     signing_key = _jwk_client(issuer).get_signing_key_from_jwt(token)
-    return jwt.decode(
+    claims = jwt.decode(
         token,
         signing_key.key,
         algorithms=["RS256"],
@@ -81,6 +81,15 @@ def _verify_clerk_token(token: str, issuer: str) -> dict:
         options={"verify_aud": False, "require": ["exp", "iat", "sub"]},
         leeway=10,
     )
+    # Clerk session tokens carry `azp` (the authorized origin), not a fixed aud.
+    # When CLERK_ALLOWED_ORIGINS is configured, enforce it (Clerk's own guidance)
+    # to stop a token minted for this instance being replayed from an unexpected
+    # origin. Left unset → not enforced, so existing deployments are unaffected.
+    allowed = [o.strip() for o in (os.getenv("CLERK_ALLOWED_ORIGINS") or "").split(",") if o.strip()]
+    azp = claims.get("azp")
+    if allowed and azp and azp not in allowed:
+        raise ValueError(f"azp {azp!r} not in allowed origins")
+    return claims
 
 
 def _clerk_user_email_name(sub: str):
@@ -95,13 +104,26 @@ def _clerk_user_email_name(sub: str):
     u = r.json()
     emails = u.get("email_addresses") or []
     primary_id = u.get("primary_email_address_id")
+
+    def _is_verified(e):
+        return ((e.get("verification") or {}).get("status") or "").lower() == "verified"
+
+    # ONLY trust a VERIFIED email. _find_or_create_user matches an existing
+    # native account purely by email, so accepting an unverified Clerk email
+    # would let an attacker who registers victim@firm.com in Clerk (if the
+    # instance ever permits unverified sign-up or a social provider that returns
+    # an unverified address) log straight into the victim's native account —
+    # account takeover resting entirely on Clerk-side config. Reject otherwise.
     email = None
     for e in emails:
-        if e.get("id") == primary_id:
+        if e.get("id") == primary_id and _is_verified(e):
             email = e.get("email_address")
             break
-    if not email and emails:
-        email = emails[0].get("email_address")
+    if not email:  # fall back to ANY verified email, never an unverified one
+        for e in emails:
+            if _is_verified(e):
+                email = e.get("email_address")
+                break
     name = " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x).strip() or None
     return email, name
 
@@ -165,7 +187,8 @@ def clerk_session():
         current_app.logger.warning(f"[clerk] user lookup failed for {sub}: {type(e).__name__}: {e}")
         return jsonify({"error": True, "code": "user_lookup_failed", "message": "Could not load the Clerk user."}), 502
     if not email:
-        return jsonify({"error": True, "code": "no_email", "message": "This Clerk account has no email address."}), 400
+        return jsonify({"error": True, "code": "no_verified_email",
+                        "message": "This account has no verified email address. Please verify your email, then try again."}), 400
 
     try:
         uid = _find_or_create_user(email, name)

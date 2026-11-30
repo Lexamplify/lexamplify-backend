@@ -27,6 +27,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'otp_test.db'}")
     monkeypatch.setenv("PHONE_OTP_REQUIRED", "true")
     monkeypatch.setenv("FRONTEND_URL", "https://app.lexamplify.in")
+    # Send the reset email synchronously in tests so the captured mail is readable
+    # right after the request (production sends it async to equalize timing).
+    monkeypatch.setenv("AUTH_EMAIL_ASYNC", "false")
 
     import app as app_module
     importlib.reload(app_module)

@@ -61,6 +61,11 @@ auth_bp = Blueprint("auth", __name__)
 
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
 MAX_PASSWORD_LEN = 128  # bcrypt-style hashes get slow on huge inputs - cap it (DoS guard)
+# A throwaway hash verified when the email is unknown, so /login spends the SAME
+# (deliberately slow) password-verification time whether or not the account
+# exists — closing the timing side-channel that otherwise enumerated emails
+# despite the identical 401 message. Computed once at import.
+_DUMMY_PW_HASH = generate_password_hash("timing-equalizer-not-a-real-password")
 OTP_TTL = timedelta(minutes=5)
 OTP_RESEND_COOLDOWN = timedelta(seconds=30)
 OTP_MAX_ATTEMPTS = 5
@@ -564,7 +569,13 @@ def login_user():
         # No auto-creation on login — an unrecognized email is a straight
         # 401, same message as a wrong password, so a brute-forcer can't
         # use this endpoint to enumerate which emails have accounts.
-        if not user or not check_password_hash(user.password, password):
+        if not user:
+            # Run a dummy verification so an unknown email takes the same time as
+            # a known one with a wrong password — no timing enumeration.
+            check_password_hash(_DUMMY_PW_HASH, password)
+            _practice_event("lpms_login_event", None, False, "No such user")
+            return jsonify({"error": "Invalid email or password."}), 401
+        if not check_password_hash(user.password, password):
             _practice_event("lpms_login_event", user, False, "Wrong password")
             return jsonify({"error": "Invalid email or password."}), 401
 
@@ -599,6 +610,16 @@ def login_user():
 
 @auth_bp.route('/logout', methods=['POST'])
 def logout_user():
+    # CSRF double-submit so a cross-site auto-submitting POST can't force-logout
+    # the user (a nuisance denial). When a csrf cookie is present the
+    # X-CSRF-TOKEN header must match it — a foreign origin can't read the cookie
+    # value. With no csrf cookie there's nothing to protect, so just clear
+    # whatever cookies exist (lets an already-expired session still sign out).
+    cookie_csrf = request.cookies.get('csrf_access_token')
+    header_csrf = request.headers.get('X-CSRF-TOKEN') or ''
+    if cookie_csrf and not secrets.compare_digest(cookie_csrf, header_csrf):
+        return jsonify({"error": True, "code": "CSRF",
+                        "message": "Could not sign you out. Please refresh and try again."}), 403
     _revoke_cookie_tokens()
     resp = jsonify({"message": "Logged out."})
     unset_jwt_cookies(resp)
@@ -766,30 +787,33 @@ def forgot_password():
 
         user = User.query.filter_by(email=email).first()
 
-        mail_sent = True
         if user:
             reset_token = generate_reset_token(email, user.password)
             frontend_origin = _frontend_origin(data.get('frontend_origin'))
             reset_link = f"{frontend_origin}/login?resetToken={reset_token}"
-            mail_sent = send_email(
-                email,
-                "Reset your LexAmplify password",
-                f"Click to reset your password (expires in 1 hour): {reset_link}",
-            )
+            _subject = "Reset your LexAmplify password"
+            _body = f"Click to reset your password (expires in 1 hour): {reset_link}"
 
-        # Dev-only visibility into a real operational gap (SMTP unset) —
-        # gated on `user` truthy so it can NEVER be used to distinguish a
-        # real account from a nonexistent one, only "is mail configured".
-        # Production never takes this branch: same 200 either way.
-        if user and not mail_sent and is_dev:
-            print(f"[forgot_password] SMTP not configured — reset link for {email} was only logged, not emailed.")
-            return jsonify({
-                "error": "Email delivery is not configured (SMTP_HOST unset). Reset link was logged server-side instead.",
-                "code": "MAILER_NOT_CONFIGURED",
-            }), 503
+            # PRODUCTION: send ASYNCHRONOUSLY so the handler returns in constant
+            # time whether or not the account exists — a synchronous SMTP
+            # round-trip only on the exists-path was a timing side-channel that
+            # enumerated real accounts. (send_email logs its own failures.)
+            # DEV/TEST (AUTH_EMAIL_ASYNC=false): send synchronously so we can
+            # surface the SMTP-not-configured operational gap and so tests can
+            # read the captured mail deterministically.
+            if os.getenv("AUTH_EMAIL_ASYNC", "true").lower() != "false":
+                import threading
+                threading.Thread(target=send_email, args=(email, _subject, _body), daemon=True).start()
+            else:
+                mail_sent = send_email(email, _subject, _body)
+                if not mail_sent and is_dev:
+                    print(f"[forgot_password] SMTP not configured — reset link for {email} was only logged, not emailed.")
+                    return jsonify({
+                        "error": "Email delivery is not configured (SMTP_HOST unset). Reset link was logged server-side instead.",
+                        "code": "MAILER_NOT_CONFIGURED",
+                    }), 503
 
-        # Same response, same latency profile whether or not the user
-        # exists — no branch that lets a caller distinguish the two cases.
+        # Same response, same latency profile whether or not the user exists.
         return jsonify(GENERIC_MESSAGE), 200
     except Exception as e:
         print(f"[forgot_password] internal error: {e}")
