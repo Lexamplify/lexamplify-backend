@@ -42,11 +42,19 @@ def _conn():
 
 
 def eligible_recipient_ids(case_id: int) -> set[int]:
-    """Return the set of user_ids that are allowed to see case <case_id>:
-      - the case's assigned advocate (via lpms_members.user_id),
-      - every user_id in team_memberships for the case's team,
-      - every lpms_members row in the same firm whose role includes 'senior'
-        (seniors see every non-restricted case in their firm).
+    """Return the set of user_ids that are allowed to see case <case_id>.
+
+    This MUST match the canonical visibility gates (utils/lpms_store.py
+    case_visible_sql / lpms_case_role) exactly, or the Share dialog and the
+    collab-room authorization gate disagree:
+
+      - a RESTRICTED case → the assigned (lead) advocate + all firm seniors
+        ONLY. Team membership and firm-wide access do NOT bypass restriction
+        (routes/lpms_routes.py: "a 'restricted' case is visible only to Senior
+        Advocates and its lead advocate").
+      - a non-restricted case → assigned advocate + the case team's members +
+        firm seniors, and (when it has no team) every active firm member,
+        mirroring case_visible_sql's firm-wide clause.
 
     Returns an empty set when the case doesn't exist. Does not swallow
     other errors — the caller should decide what to do with a DB failure
@@ -77,8 +85,14 @@ def eligible_recipient_ids(case_id: int) -> set[int]:
             if row and row["user_id"]:
                 out.add(int(row["user_id"]))
 
-        # 2. Team members (matter team gate).
-        if case["team_id"]:
+        restricted = bool(case["restricted"] or 0)
+
+        # 2. Team members (matter team gate) — but NOT for a restricted case.
+        # case_visible_sql makes a restricted case require being the lead
+        # advocate: team membership never bypasses restriction. Gating this on
+        # `not restricted` was the fix for a confidentiality leak where a junior
+        # on the case's team could open a restricted (confidential) case's room.
+        if case["team_id"] and not restricted:
             for row in conn.execute(
                 "SELECT user_id FROM team_memberships WHERE team_id = ?",
                 (case["team_id"],),
@@ -86,17 +100,19 @@ def eligible_recipient_ids(case_id: int) -> set[int]:
                 if row["user_id"]:
                     out.add(int(row["user_id"]))
 
-        # 3. Firm seniors — unless this is a restricted case (spec §10:
-        # case restrictions override firm-level visibility).
-        if not (case["restricted"] or 0):
-            for row in conn.execute(
-                "SELECT user_id FROM lpms_members "
-                "WHERE firm_id = ? AND active = 1 "
-                "  AND (role LIKE '%senior%' OR role LIKE '%partner%' OR role LIKE '%principal%')",
-                (case["firm_id"],),
-            ).fetchall():
-                if row["user_id"]:
-                    out.add(int(row["user_id"]))
+        # 3. Firm seniors — ALWAYS (restricted or not). The canonical gates
+        # (case_visible_sql senior branch = firm_id only; lpms_case_role allows
+        # role='senior' on restricted cases) give seniors blanket visibility,
+        # restricted cases included. Gating this on `not restricted` wrongly
+        # 404'd seniors out of the very confidential rooms they must supervise.
+        for row in conn.execute(
+            "SELECT user_id FROM lpms_members "
+            "WHERE firm_id = ? AND active = 1 "
+            "  AND (role LIKE '%senior%' OR role LIKE '%partner%' OR role LIKE '%principal%')",
+            (case["firm_id"],),
+        ).fetchall():
+            if row["user_id"]:
+                out.add(int(row["user_id"]))
 
         # 4. Un-teamed, unrestricted cases are firm-wide in the main case list
         # (lpms_store.case_visible_sql has an explicit "team_id IS NULL ->

@@ -76,14 +76,17 @@ def test_eligible_includes_advocate_team_and_seniors(app_with_db):
     assert ids == {10, 20, 30, 40}
 
 
-def test_restricted_case_excludes_seniors(app_with_db):
-    """A restricted case is visible only to the advocate + team — seniors
-    don't get the firm-wide auto-visibility they get on open cases."""
+def test_restricted_case_is_lead_plus_seniors(app_with_db):
+    """A restricted (confidential) case is visible to its LEAD advocate + firm
+    SENIORS only — team membership does NOT bypass restriction. This matches the
+    canonical gates (case_visible_sql / lpms_case_role). A junior who is merely
+    on the case's team must NOT get into a restricted case's room (that was a
+    confidentiality leak), and a firm senior MUST (they supervise it)."""
     from utils.case_access import eligible_recipient_ids
     with app_with_db.app_context():
         ids = eligible_recipient_ids(2)
-    assert ids == {10, 20, 30}
-    assert 40 not in ids
+    assert ids == {10, 40}          # lead advocate (10) + senior (40)
+    assert 20 not in ids and 30 not in ids   # team juniors are excluded by the restriction
 
 
 def test_unteamed_open_case_is_firmwide(app_with_db):
@@ -96,13 +99,16 @@ def test_unteamed_open_case_is_firmwide(app_with_db):
     assert ids == {10, 20, 30, 40, 50}   # everyone active in firm 1, incl. the former 'outsider'
 
 
-def test_unteamed_restricted_case_is_advocate_only(app_with_db):
-    """Restriction overrides the firm-wide clause: an un-teamed but restricted
-    case is visible only to its advocate (no firm-wide, no seniors)."""
+def test_unteamed_restricted_case_is_lead_plus_seniors(app_with_db):
+    """Restriction overrides the firm-wide clause (no juniors/staff), but firm
+    SENIORS still see it — matching case_visible_sql (senior = whole firm) and
+    lpms_case_role (role='senior' sees restricted). So an un-teamed restricted
+    case = its lead advocate + firm seniors, not the advocate alone."""
     from utils.case_access import eligible_recipient_ids
     with app_with_db.app_context():
         ids = eligible_recipient_ids(4)
-    assert ids == {10}
+    assert ids == {10, 40}          # lead advocate (10) + senior (40); junior/staff excluded
+    assert 20 not in ids and 30 not in ids and 50 not in ids
 
 
 def test_unknown_case_returns_empty(app_with_db):
@@ -118,4 +124,6 @@ def test_require_case_access_predicate(app_with_db):
         assert require_case_access(20, 1) is True   # team
         assert require_case_access(40, 1) is True   # senior
         assert require_case_access(50, 1) is False  # outsider
-        assert require_case_access(40, 2) is False  # senior blocked by restricted
+        assert require_case_access(40, 2) is True   # senior SEES a restricted case (firm-wide senior visibility)
+        assert require_case_access(20, 2) is False  # team junior is BLOCKED from a restricted case
+        assert require_case_access(10, 2) is True   # lead advocate sees their own restricted case
