@@ -42,6 +42,8 @@ def save_calendar_events():
     try:
         data = request.get_json(force=True, silent=True) or {}
         events = data.get('events', [])
+        if not isinstance(events, list):
+            return jsonify({'error': True, 'message': 'events must be a list.'}), 400
 
         from utils import tenancy
         conn = app_module.db
@@ -50,6 +52,8 @@ def save_calendar_events():
         me = tenancy.current_uid()
         c = conn.cursor()
         for event in events:
+            if not isinstance(event, dict):
+                continue  # skip malformed entries instead of 500-ing on .get
             event_date = event.get('event_date')
             event_type = event.get('event_type')
             title = event.get('title')

@@ -899,7 +899,7 @@ def check_conflict_entity():
         res = run_check(conn, member, entity_name, [opposing_party] if opposing_party else [])
     finally:
         conn.close()
-    status = {'conflict': 'High Conflict', 'possible': 'Potential', 'clear': 'Clear', 'no_records': 'No Records'}[res['status']]
+    status = {'conflict': 'High Conflict', 'possible': 'Potential', 'clear': 'Clear', 'no_records': 'No Records'}.get(res['status'], res['status'])
     results = []
     for f in res['findings']:
         if f['level'] == 'info':

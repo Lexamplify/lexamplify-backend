@@ -1733,8 +1733,8 @@ Rewrite it now."""
 
 @contract_bp.route("/summary", methods=["POST"])
 def contract_summary():
-    data = request.get_json()
-    raw_text = data.get("raw_text", "").strip()
+    data = request.get_json(silent=True) or {}
+    raw_text = (data.get("raw_text") or "").strip()
     if not raw_text:
         return jsonify({"error": "Missing contract text"}), 400
     
@@ -1747,8 +1747,8 @@ def contract_summary():
 
 @contract_bp.route("/recommendations", methods=["POST"])
 def contract_recommendations():
-    data = request.get_json()
-    raw_text = data.get("raw_text", "").strip()
+    data = request.get_json(silent=True) or {}
+    raw_text = (data.get("raw_text") or "").strip()
     if not raw_text:
         return jsonify({"error": "Missing contract text"}), 400
     

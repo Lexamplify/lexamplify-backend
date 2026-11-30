@@ -165,13 +165,15 @@ def update_letterhead(letterhead_id):
             return jsonify({'error': True, 'message': 'Letterhead not found.'}), 404
         current = dict(row)
         # Partial update: only overwrite fields present in payload.
-        new_name = (data.get('name') if 'name' in data else current['name'] or '').strip()
+        # NOTE: wrap the whole ternary before `or ''` — otherwise a payload with
+        # an explicit null (e.g. {"name": null}) yields None.strip() → 500.
+        new_name = ((data.get('name') if 'name' in data else current['name']) or '').strip()
         if not new_name:
             return jsonify({'error': True, 'message': 'Firm name is required.'}), 400
-        new_tagline = (data.get('tagline') if 'tagline' in data else current['tagline'] or '').strip() or None
-        new_address = (data.get('address') if 'address' in data else current['address'] or '').strip() or None
-        new_contact = (data.get('contact') if 'contact' in data else current['contact'] or '').strip() or None
-        new_footer = (data.get('footer') if 'footer' in data else current['footer'] or '').strip() or None
+        new_tagline = ((data.get('tagline') if 'tagline' in data else current['tagline']) or '').strip() or None
+        new_address = ((data.get('address') if 'address' in data else current['address']) or '').strip() or None
+        new_contact = ((data.get('contact') if 'contact' in data else current['contact']) or '').strip() or None
+        new_footer = ((data.get('footer') if 'footer' in data else current['footer']) or '').strip() or None
         extras = {k: _str_field(data, k, current.get(k)) for k in _EXTRA_FIELDS}
         set_clause = 'name = ?, tagline = ?, address = ?, contact = ?, footer = ?'
         params = [new_name, new_tagline, new_address, new_contact, new_footer]

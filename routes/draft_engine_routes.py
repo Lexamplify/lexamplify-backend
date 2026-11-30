@@ -753,9 +753,15 @@ def ai_edit():
         )
         text = (resp["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
-        return _err("LLM_FAILED", f"AI request failed: {e}", 502)
+        # Keep the raw provider error (e.g. "HTTP 429: {...rate limit...}") in the
+        # server log only — the user gets a plain sentence, never provider JSON.
+        current_app.logger.warning("ai_edit LLM call failed: %s", e)
+        busy = any(s in str(e).lower() for s in ("429", "rate limit", "overloaded", "timeout", "timed out"))
+        msg = ("The assistant is busy right now — give it a moment and try again."
+               if busy else "The assistant is temporarily unavailable. Please try again in a moment.")
+        return _err("LLM_FAILED", msg, 502)
     if not text:
-        return _err("EMPTY", "The model returned nothing.", 502)
+        return _err("EMPTY", "The assistant returned nothing. Please try again.", 502)
     if not target:
         mode = "insert"
     if requirements_mode:

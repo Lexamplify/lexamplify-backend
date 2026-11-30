@@ -2619,6 +2619,27 @@ def create_app():
         return jsonify({"error": True, "code": "DB_UNAVAILABLE", "request_id": _rid(),
                         "message": "The database is not responding. It may be waking up. Please try again in a few seconds."}), 503
 
+    import sqlite3 as _sqlite3
+
+    @app.errorhandler(_sqlite3.Error)
+    def handle_sqlite_error(e):
+        # The large family of raw-sqlite3 routes (client, billing, calendar,
+        # letterhead, contract, causelist, vault_*) raise sqlite3.Error, which
+        # the SQLAlchemyError handler above never sees — so a schema mismatch or
+        # a transient "database is locked" fell through to a flat SERVER_ERROR
+        # 500 with no retry signal. Mirror handle_db_error for them.
+        msg = str(e)
+        app.logger.error(f"[{_rid()}] SQLite Error: {e}")
+        if _SCHEMA_ERROR_RE.search(msg):
+            return jsonify({"error": True, "code": "DB_SCHEMA_MISMATCH", "request_id": _rid(),
+                            "message": "This feature needs a database update that has not been applied yet. "
+                                       "Please contact support and quote the reference below."}), 500
+        if "database is locked" in msg.lower() or "database is busy" in msg.lower():
+            return jsonify({"error": True, "code": "DB_UNAVAILABLE", "request_id": _rid(),
+                            "message": "The database is busy. Please try again in a few seconds."}), 503
+        return jsonify({"error": True, "code": "DB_ERROR", "request_id": _rid(),
+                        "message": "A database error occurred. Please try again. If it keeps happening, quote the reference below."}), 500
+
     @app.errorhandler(Exception)
     def handle_generic_exception(e):
         # Full detail goes to the server log with the request id; the person sees a plain sentence and the id to quote.
