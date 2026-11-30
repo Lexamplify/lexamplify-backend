@@ -182,3 +182,13 @@
 .aip-tools__dictate { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid var(--rule); }
 .aip-tools__label { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
 .aip-tools__row { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ── Editor toolbar: grouped view-toggles + dividers (declutter) ──────────── */
+.dez-toolgroup { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; background: var(--paper-2, #f1efe9); }
+.dez-tbtn {
+  width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--ink-soft, var(--muted)); cursor: pointer; transition: background .14s, color .14s;
+}
+.dez-tbtn:hover { background: var(--paper); color: var(--ink); }
+.dez-tbtn.is-on { background: var(--paper); color: var(--accent-ink, var(--accent)); box-shadow: 0 1px 2px rgba(26,46,34,.08); }
+.dez-div { width: 1px; height: 22px; background: var(--rule); margin: 0 2px; flex-shrink: 0; }

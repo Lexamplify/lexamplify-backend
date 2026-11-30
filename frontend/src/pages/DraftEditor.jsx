@@ -419,13 +419,21 @@ export default function DraftEditor() {
               <Ic.Draft size={14} /> {attnCount} field{attnCount === 1 ? '' : 's'}
             </button>
           )}
-          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowOutline((v) => !v)} title="Toggle outline panel"><Ic.Draft size={14} /></button>
-          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowAssistant((v) => !v)} title="Toggle AI assistant"><Ic.Sparkle size={14} /></button>
-          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={fullscreen} title="Full screen"><Ic.Draft size={14} /></button>
+          {/* View toggles — grouped and divided from the actions so the bar reads
+              as [panels] | [collaborate] | [finish] instead of one dense cluster. */}
+          <div className="dez-toolgroup" role="group" aria-label="Panels">
+            <button className={`dez-tbtn${showOutline ? ' is-on' : ''}`} onClick={() => setShowOutline((v) => !v)} title="Outline panel" aria-label="Outline panel"><Ic.List size={16} /></button>
+            <button className={`dez-tbtn${showAssistant ? ' is-on' : ''}`} onClick={() => setShowAssistant((v) => !v)} title="AI assistant" aria-label="AI assistant"><Ic.Sparkle size={16} /></button>
+            <button className="dez-tbtn" onClick={fullscreen} title="Full screen" aria-label="Full screen">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/></svg>
+            </button>
+          </div>
+          <span className="dez-div" aria-hidden="true" />
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => navigate(`/draft/${id}/collab`)} title="Open a live co-editing room — edit this document together with your team in real time"><Ic.Users size={14} /> Co-edit</button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => { setShowOutline(true); setHistoryOpen({ tab: 'history', n: Date.now() }); }} title="Version history — view and restore earlier versions"><Ic.Clock size={14} /> History</button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={exportDocx} title="Export .docx"><Ic.Upload size={14} /> Export</button>
-          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => setShowShare(true)}><Ic.Share size={14} /> Share</button>
+          <span className="dez-div" aria-hidden="true" />
+          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowShare(true)}><Ic.Share size={14} /> Share</button>
           <button className="lx-btn lx-btn--gold lx-btn--sm" onClick={finalise} disabled={finalising || finalised || !editable}>
             <Ic.Check size={14} /> {finalised ? 'Finalised' : (finalising ? 'Finalising…' : 'Finalise')}
           </button>
