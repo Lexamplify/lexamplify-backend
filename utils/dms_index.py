@@ -25,7 +25,14 @@ Search semantics (why it is built this way):
 import contextlib
 import json
 import re
-import sqlite3
+# Prefer pysqlite3 (bundles a modern SQLite WITH FTS5). The system/stdlib SQLite
+# on some hosts is built WITHOUT FTS5, which made ensure_schema() raise and the
+# whole Document Hub 404 ("This SQLite build has no usable FTS5"). pysqlite3-binary
+# ships its own libsqlite3 with FTS5; fall back to stdlib when it isn't installed.
+try:
+    import pysqlite3 as sqlite3  # noqa: F401
+except ImportError:
+    import sqlite3
 import unicodedata
 
 try:

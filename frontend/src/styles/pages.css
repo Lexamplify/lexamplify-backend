@@ -88,7 +88,20 @@ textarea.inp { height: auto; min-height: 90px; padding: 12px 14px; resize: verti
 
 /* ── Login ─────────────────────────────────────────────── */
 .auth { min-height: 100vh; display: grid; grid-template-columns: 1fr 1fr; }
-.auth__brand { background: var(--rail); color: var(--rail-ink); padding: 56px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; }
+/* The auth showcase panel is a DARK brand surface (light text, glow, motion) —
+   it must NOT follow --rail (the in-app sidebar, which is white in slate-pro),
+   or the light heading text sits on a white panel and becomes invisible. Fixed
+   deep navy, independent of the theme. */
+.auth__brand {
+  background: linear-gradient(165deg, #0e1730 0%, #0a1124 60%, #090f20 100%);
+  color: #E8EDF6;
+  /* Re-scope the rail text tokens to LIGHT values inside this dark panel, so the
+     inline `var(--rail-muted)` / `var(--rail-ink)` the auth pages use resolve to
+     visible colours (the global ones are dark, for the white sidebar). */
+  --rail-ink: #F2F5FB;
+  --rail-muted: rgba(226, 233, 246, 0.64);
+  padding: 56px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;
+}
 .auth__panel { display: flex; align-items: center; justify-content: center; padding: 40px 24px; background: var(--bg); }
 .auth__card { width: 100%; max-width: 380px; }
 .auth__glow { position: absolute; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%); top: -120px; right: -120px; }
