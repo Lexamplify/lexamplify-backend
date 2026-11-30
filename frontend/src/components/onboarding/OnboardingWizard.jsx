@@ -99,7 +99,9 @@ export default function OnboardingWizard() {
   const [done, setDone] = useState(false);
   const [inviteReport, setInviteReport] = useState(null);
 
-  if (!showWizard) return null;
+  // Stay mounted through the success screen: completeWizard() flips showWizard
+  // off, so without `|| done` the "all set" confirmation would never render.
+  if (!showWizard && !done) return null;
 
   const toggleArea = (a) => {
     setErr('');
