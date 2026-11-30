@@ -49,7 +49,3 @@ numpy
 opencv-python-headless
 reportlab
 duckduckgo-search>=6.0
-
-# Bundles a modern SQLite WITH FTS5 (system SQLite on the box lacks it, which
-# 404d the Document Hub). utils/dms_index.py imports it in preference to stdlib.
-pysqlite3-binary

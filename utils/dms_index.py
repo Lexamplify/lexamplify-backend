@@ -25,14 +25,7 @@ Search semantics (why it is built this way):
 import contextlib
 import json
 import re
-# Prefer pysqlite3 (bundles a modern SQLite WITH FTS5). The system/stdlib SQLite
-# on some hosts is built WITHOUT FTS5, which made ensure_schema() raise and the
-# whole Document Hub 404 ("This SQLite build has no usable FTS5"). pysqlite3-binary
-# ships its own libsqlite3 with FTS5; fall back to stdlib when it isn't installed.
-try:
-    import pysqlite3 as sqlite3  # noqa: F401
-except ImportError:
-    import sqlite3
+import sqlite3
 import unicodedata
 
 try:
@@ -45,7 +38,20 @@ MAX_TERMS = 12
 
 # ── connection ───────────────────────────────────────────────────────────────────────
 def connect(db_path):
-    conn = sqlite3.connect(db_path, timeout=30)
+    # The app runs on Postgres via a global sqlite3.connect monkey-patch
+    # (utils.legacy_sqlite_shim / pg_compat), which translates SQLite SQL to
+    # Postgres. The Document Hub, however, needs REAL SQLite — specifically FTS5
+    # full-text search, which Postgres can't provide — so routing it through the
+    # shim made ensure_schema's `CREATE VIRTUAL TABLE ... fts5` fail with a
+    # Postgres "syntax error at or near VIRTUAL" and the whole hub 404'd. Use the
+    # shim's saved ORIGINAL sqlite3.connect so the hub gets a genuine local SQLite
+    # file (its own self-contained store). Falls back to sqlite3.connect when the
+    # shim isn't installed (local dev on real SQLite).
+    try:
+        from utils.legacy_sqlite_shim import _original_connect as _real_connect
+    except Exception:
+        _real_connect = sqlite3.connect
+    conn = _real_connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
