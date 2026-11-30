@@ -15,18 +15,18 @@ import HeroFilm from './HeroFilm.jsx';
 const CONTACT_EMAIL = 'hello@lexamplify.in';
 
 const MODULES = [
-  { num: '01', title: 'Draft', body: 'Court-ready notices, replies, affidavits, bail applications and plaints — grounded in Indian law, correct in form.' },
-  { num: '02', title: 'Contract review', body: 'Spot risk clauses, missing protections and non-standard language in minutes. Every finding is traceable to a line in the file.' },
-  { num: '03', title: 'Virtual courtroom', body: 'Rehearse the hearing. The bench presses back on your facts. Opposing counsel is drafted automatically.' },
-  { num: '04', title: 'Case vault', body: 'Every file your chambers has ever touched — searchable inside the pages, filed by type, shareable one person at a time.' },
-  { num: '05', title: 'Conflict engine', body: 'Clear the parties before you take the matter. Scan the papers for contradictions before you sign.' },
-  { num: '06', title: 'Practice management', body: 'Clients, matters, hearings, team roles, audit trail. One screen, your whole firm.' },
+  { num: '01', title: 'Drafting', body: 'Notices, replies, affidavits, bail applications and plaints — drafted from your matter file, grounded in Indian law, and correct in the form your registry expects.' },
+  { num: '02', title: 'Contract review', body: 'Risk clauses, missing protections and non-standard terms, surfaced in minutes — with every finding traced to the exact line in the document.' },
+  { num: '03', title: 'Virtual courtroom', body: 'Rehearse the hearing before you walk in. The bench tests your facts and opposing counsel argues back, so nothing catches you cold on the day.' },
+  { num: '04', title: 'Document hub', body: 'Every document your chambers has ever handled — read and searchable inside the pages, auto-filed by type, and shared one person at a time.' },
+  { num: '05', title: 'Conflict checks', body: 'Clear the parties before you take the matter, and catch contradictions across the papers before you put your name on them.' },
+  { num: '06', title: 'Practice management', body: 'Clients, matters, hearings, team roles and a full audit trail — your whole firm on one screen.' },
 ];
 
 const STEPS = [
-  { num: '01', title: 'Open a matter', body: 'Add the client, the court, the case number. The system takes it from there.' },
-  { num: '02', title: 'Hand over the facts', body: 'Paste the brief, upload the FIR, attach the contract. We read every page.' },
-  { num: '03', title: 'Draft, review, rehearse', body: 'The tool prepares. The advocate signs. Nothing leaves your hands without you.' },
+  { num: '01', title: 'Open a matter', body: 'Add the client, the court and the case number. Lexamplify sets up the workspace and takes it from there.' },
+  { num: '02', title: 'Hand over the facts', body: 'Paste the brief, upload the FIR, attach the contract. It reads every page so you don’t have to re-key a thing.' },
+  { num: '03', title: 'Draft, review, sign', body: 'The tool prepares the work. You revise it and sign it. Nothing leaves your chambers without you.' },
 ];
 
 const FAQ = [
@@ -83,15 +83,16 @@ function Hero() {
       <AmbientMotion count={3} seed="hero" />
       <div className="lx-hero__grid">
         <div className="lx-hero__col">
-          <span className="ph__eyebrow">For Indian advocates &amp; legal teams</span>
+          <span className="ph__eyebrow">The AI practice platform for Indian advocates</span>
           <h1 className="lx-hero__title lx-hero__title--l">
-            The brief,<br />prepared.<br />
-            The signature, <em>yours</em>.
+            The brief, prepared<br />in minutes.<br />
+            The signature, <em>always yours</em>.
           </h1>
           <p className="lx-hero__sub lx-hero__sub--l">
-            Lexamplify drafts from your case file, reviews contracts against Indian law,
-            and keeps every matter in order. Built for chambers that take their work
-            seriously — and the people they represent.
+            Lexamplify turns your case file into court-ready drafts, reads a contract
+            against Indian law clause by clause, and keeps every matter, hearing and
+            document in one place. Your chambers moves faster — you stay in control of
+            every word.
           </p>
           <div className="lx-hero__cta lx-hero__cta--l">
             <Link to="/signup" className="lx-btn lx-btn--gold">
@@ -369,7 +370,7 @@ export function FinalCTA() {
           <circle cx="780" cy="36" r="4" fill="var(--accent)" />
         </svg>
         <p className="lx-finalcta__sub">
-          A free account, a real matter, your first draft on screen in under five minutes.
+          A free account, a real matter, your first court-ready draft on screen in under five minutes.
         </p>
         <div className="lx-finalcta__cta">
           <Link to="/signup" className="lx-btn lx-btn--gold">
