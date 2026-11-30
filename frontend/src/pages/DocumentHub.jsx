@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
 import Modal from '../components/Modal.jsx';
 import ShareToCaseModal from '../components/collab/ShareToCaseModal.jsx';
@@ -88,12 +89,14 @@ function metaLine(d) {
 }
 
 export default function DocumentHub() {
+  const navigate = useNavigate();
   const [config, setConfig] = useState(null);
   const [stats, setStats] = useState(null);
   const [docs, setDocs] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [unavailable, setUnavailable] = useState(false);
   const [q, setQ] = useState('');
   const [statusKey, setStatusKey] = useState('all');
   const [typeFilter, setTypeFilter] = useState('');
@@ -207,8 +210,13 @@ export default function DocumentHub() {
       p.set('sort', q.trim() ? 'relevance' : 'newest');
       p.set('per_page', '60');
       const res = await fetch(`${DMS}/docs?${p.toString()}`, { credentials: 'include', signal });
+      // The Document Hub backend isn't available on this environment yet (its
+      // full-text index needs a backing store that isn't provisioned here). Show
+      // a clear "coming soon" state rather than a transient "try again" error.
+      if (res.status === 404 || res.status === 503) { setUnavailable(true); return; }
       if (!res.ok) throw new Error(res.status === 401 ? 'Your session has expired. Please sign in again.' : 'load');
       const data = await res.json();
+      setUnavailable(false);
       setDocs(Array.isArray(data.docs) ? data.docs : []);
       setTotal(data.total ?? (data.docs?.length || 0));
     } catch (e) {
@@ -240,6 +248,26 @@ export default function DocumentHub() {
   const countLabel = loading ? 'Searching…'
     : q.trim() ? `${fmtNum(total)} ${total === 1 ? 'match' : 'matches'} for “${q.trim().slice(0, 36)}”`
     : `${fmtNum(total)} ${total === 1 ? 'document' : 'documents'}`;
+
+  if (unavailable) {
+    return (
+      <div className="lx-page lx-rise">
+        <div className="ph" style={{ marginBottom: 18 }}>
+          <span className="ph__eyebrow">Document management</span>
+          <h1 className="ph__title">Document Hub</h1>
+        </div>
+        <div className="lx-card lx-card--pad" style={{ maxWidth: 620, textAlign: 'center', padding: '48px 28px' }}>
+          <h2 style={{ fontFamily: 'var(--font-serif)', fontWeight: 500, fontSize: 22, margin: '0 0 10px' }}>Coming soon to your workspace</h2>
+          <p className="lx-muted" style={{ margin: '0 0 18px', fontSize: 14.5, lineHeight: 1.65 }}>
+            The Document Hub — bulk import, OCR and full-text search across every file —
+            is being set up for this environment. In the meantime, your documents are
+            available in the <strong>Case Vault</strong>.
+          </p>
+          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => navigate('/vault')}>Open Case Vault</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="lx-page lx-rise">
