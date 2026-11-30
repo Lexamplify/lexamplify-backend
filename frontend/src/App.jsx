@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
+import ConnectionBanner from './components/ConnectionBanner.jsx';
 
 // Shared splash that stops staring blankly after 8 seconds and offers a
 // retry — otherwise a backend-down local-dev scenario pins the UI on
@@ -87,6 +89,7 @@ const ClientDetail = lazy(() => import('./pages/ClientDetail.jsx'));
 const WarRoom = lazy(() => import('./pages/WarRoom.jsx'));
 const WorkspacesPage = lazy(() => import('./pages/WorkspacesPage.jsx'));
 const TeamActivity = lazy(() => import('./pages/TeamActivity.jsx'));
+const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
 // Gate the whole shell behind a real session. While the cookie is being verified
 // (GET /api/auth/me) we show a calm splash; a verified-logged-out user goes to /login.
@@ -109,6 +112,12 @@ export default function App() {
   return (
     <AuthProvider>
       <HashRouter>
+        {/* Offline/reconnecting indicator (navigator.onLine) and a top-level
+            crash boundary so a render error shows a calm recovery screen, never
+            a blank white page. Both components existed but were only wired into
+            the dead AppRouter — the live app had neither. */}
+        <ConnectionBanner />
+        <ErrorBoundary>
         <Routes>
           <Route path="/" element={<Root />} />
           <Route path="/login" element={<Login />} />
@@ -157,9 +166,10 @@ export default function App() {
             <Route path="/vault" element={<CaseVault />} />
             <Route path="/document-hub" element={<DocumentHub />} />
             <Route path="/workspaces" element={<WorkspacesPage />} />
-            <Route path="*" element={<Today />} />
+            <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>
+        </ErrorBoundary>
       </HashRouter>
     </AuthProvider>
   );
