@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
+import BrandMark from '../components/BrandMark.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
@@ -114,7 +115,7 @@ export default function Login() {
           <span aria-hidden="true">←</span> Back to home
         </Link>
         <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div className="rail__mono" style={{ borderColor: 'rgba(176,141,87,.55)' }}>L</div>
+          <div className="rail__mono" style={{ borderColor: 'rgba(176,141,87,.55)' }}><BrandMark size={22} /></div>
           <span style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 600 }}>Lexamplify</span>
         </div>
         <div style={{ position: 'relative' }}>

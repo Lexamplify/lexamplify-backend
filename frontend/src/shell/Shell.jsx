@@ -5,6 +5,7 @@ import ThemeStudio from '../components/ThemeStudio.jsx';
 import CommandBar from '../components/CommandBar.jsx';
 import Notifications from '../components/Notifications.jsx';
 import WorkspaceSwitcher from './WorkspaceSwitcher.jsx';
+import BrandMark from '../components/BrandMark.jsx';
 import BackgroundJobsChip from './BackgroundJobsChip.jsx';
 import UnreadMentionsChip from './UnreadMentionsChip.jsx';
 import { useCollabStream } from '../hooks/useCollabStream.js';
@@ -147,7 +148,7 @@ export default function Shell() {
     <div className="app">
       <aside className={`rail ${mini ? 'rail--mini' : ''} ${open ? 'is-open' : ''}`}>
         <div className="rail__brand">
-          <div className="rail__mono">L</div>
+          <div className="rail__mono"><BrandMark size={22} /></div>
           <div className="rail__word"><b>Lexamplify</b><span>Advocate Chambers</span></div>
           <button
             type="button"
@@ -223,7 +224,7 @@ export default function Shell() {
         <header className="topbar">
           <div className="topbar__left">
             <button className="icon-btn rail-toggle" onClick={() => setOpen((v) => !v)} aria-label="Menu"><Ic.Menu size={18} /></button>
-            <div className="rail__mono topbar__mono" style={{ width: 32, height: 32, fontSize: 16 }}>L</div>
+            <div className="rail__mono topbar__mono" style={{ width: 32, height: 32, fontSize: 16 }}><BrandMark size={20} /></div>
             <WorkspaceSwitcher firmFallback={firm} />
           </div>
 
