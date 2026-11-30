@@ -2198,7 +2198,7 @@ export default function ContractAnalyzer() {
                             {m.role === 'user' ? ICONS.user : ICONS.aiChat}
                           </div>
                           <div className="msg-bubble">
-                            <div>{m.text}</div>
+                            <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
                             {m.cites && m.cites.length > 0 && (
                               <div className="msg-cite-row">
                                 {m.cites.map((c, ci) => (
