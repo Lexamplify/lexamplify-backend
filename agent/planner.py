@@ -18,8 +18,15 @@ Reply with ONE JSON object, nothing else:
 
 Rules:
 - Use the fewest steps that complete the instruction.
-- If a required input is missing from the instruction and cannot be inferred,
-  reply instead with {{"question": "<ONE short question asking for exactly what is missing>"}}.
+- PREFER ACTING OVER ASKING. For a read-only or informational request — list,
+  show, summarise, "what/which/when/how many", "tell me about" — pick the
+  matching tool and run it. Do NOT ask a clarifying question for these; the
+  user can always follow up after seeing the result.
+- Only reply with {{"question": "..."}} when a STATE-CHANGING action (create,
+  update, schedule, send) is missing a required input that cannot be inferred
+  from the instruction or the known context. Keep it to ONE short question.
+- Resolve references like "the first one", "that matter", "it" from the
+  conversation context and the known context rather than asking.
 - Never invent tools, never guess required values like titles or names."""
 
 

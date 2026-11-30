@@ -328,6 +328,24 @@ def _summarize(results):
                 notes.append("\n".join(lines))
             else:
                 notes.append("No matters found in this workspace yet.")
+        # One matter's full detail.
+        elif "matter" in out and isinstance(out.get("matter"), dict):
+            mt = out["matter"]
+            lines = [f"**{mt.get('title', 'Matter')}**",
+                     f"- Case no: {mt.get('case_no') or '—'}",
+                     f"- Court: {mt.get('court') or '—'}",
+                     f"- Status: {mt.get('status') or '—'}"]
+            if mt.get("opposite_party"):
+                lines.append(f"- Opposite party: {mt['opposite_party']}")
+            if mt.get("next_action"):
+                lines.append(f"- Next action: {mt['next_action']}" + (f" (due {mt['next_action_due']})" if mt.get('next_action_due') else ""))
+            hr = out.get("hearings") or []
+            if hr:
+                lines += ["", "**Recent hearings**"] + [f"- {h.get('hearing_date', '')} — {h.get('purpose', '')} ({h.get('status', '')})" for h in hr[:6]]
+            nt = out.get("notes") or []
+            if nt:
+                lines += ["", "**Notes**"] + [f"- {str(n.get('body', ''))[:140]}" for n in nt[:5]]
+            notes.append("\n".join(lines))
         elif "documents" in out:
             notes.append(f"Found {out.get('count', 0)} document(s) in the vault.")
         # Clients listing.
