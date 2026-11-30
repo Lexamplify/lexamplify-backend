@@ -44,13 +44,18 @@ def connect(db_path):
     # full-text search, which Postgres can't provide — so routing it through the
     # shim made ensure_schema's `CREATE VIRTUAL TABLE ... fts5` fail with a
     # Postgres "syntax error at or near VIRTUAL" and the whole hub 404'd. Use the
-    # shim's saved ORIGINAL sqlite3.connect so the hub gets a genuine local SQLite
-    # file (its own self-contained store). Falls back to sqlite3.connect when the
-    # shim isn't installed (local dev on real SQLite).
+    # C-level connect from the `_sqlite3` extension — it lives BELOW the
+    # `sqlite3.connect` module attribute that pg_compat replaces, so it is always
+    # a genuine local SQLite connection (with FTS5) regardless of what patched the
+    # sqlite3 module. Fall back to the shim's saved original, then stdlib.
+    _real_connect = None
     try:
-        from utils.legacy_sqlite_shim import _original_connect as _real_connect
+        from _sqlite3 import connect as _real_connect  # type: ignore
     except Exception:
-        _real_connect = sqlite3.connect
+        try:
+            from utils.legacy_sqlite_shim import _original_connect as _real_connect
+        except Exception:
+            _real_connect = sqlite3.connect
     conn = _real_connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
