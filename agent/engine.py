@@ -237,9 +237,14 @@ def _confidence(verification):
 
 
 def _summarize(results):
+    """Turn the tools' structured outputs into a real, readable answer (Markdown)
+    — not just "Done, verified". The UI renders this as the assistant's reply, so
+    read-only queries (summaries, lists, calendar) must surface their content."""
     notes = []
     for idx in sorted(results):
         out = results[idx] or {}
+        if not isinstance(out, dict):
+            continue
         if out.get("duplicate"):
             notes.append(out.get("note", "Skipped a duplicate."))
         elif "matter_id" in out:
@@ -250,8 +255,45 @@ def _summarize(results):
             notes.append(out.get("note", ""))
         elif "navigate_to" in out:
             notes.append(f"Opening {out['navigate_to']} for you.")
+        # Workspace summary — the whole point is the content, so render it.
+        elif "counts" in out and ("recent_matters" in out or "upcoming_events" in out):
+            c = out.get("counts") or {}
+            lines = ["Here is a summary of this workspace:", "",
+                     f"- **Open matters:** {c.get('open_matters', 0)}",
+                     f"- **Upcoming hearings:** {c.get('upcoming_events', 0)}",
+                     f"- **Documents:** {c.get('vault_documents', 0)}"]
+            rm = out.get("recent_matters") or []
+            if rm:
+                lines += ["", "**Matters**"] + [f"- {m.get('title', '')} ({m.get('status', '')})" for m in rm[:8]]
+            ev = out.get("upcoming_events") or []
+            if ev:
+                lines += ["", "**Upcoming hearings**"] + [f"- {e.get('event_date', '')} — {e.get('title', '')}" for e in ev[:8]]
+            notes.append("\n".join(lines))
+        # Calendar events listing.
+        elif "events" in out and isinstance(out.get("events"), list):
+            ev = out["events"]
+            if ev:
+                lines = [f"You have **{len(ev)}** event(s):"]
+                lines += [f"- {e.get('event_date', '')} — {e.get('title', '')}" + (f" ({e.get('location')})" if e.get('location') else "") for e in ev[:25]]
+                notes.append("\n".join(lines))
+            else:
+                notes.append("Nothing is scheduled in that window.")
+        # Matters listing.
+        elif "matters" in out and isinstance(out.get("matters"), list):
+            ms = out["matters"]
+            if ms:
+                lines = [f"You have **{out.get('count', len(ms))}** matter(s):"]
+                lines += [f"- {m.get('title', '')}" + (f" — {m.get('case_no')}" if m.get('case_no') else "") for m in ms[:25]]
+                notes.append("\n".join(lines))
+            else:
+                notes.append("No matters found in this workspace yet.")
         elif "documents" in out:
-            notes.append(f"Found {out.get('count', 0)} documents in the vault.")
-        elif "matters" in out:
-            notes.append(f"Found {out.get('count', 0)} matters in this workspace.")
-    return " ".join(notes) or "Done. All steps completed and verified."
+            notes.append(f"Found {out.get('count', 0)} document(s) in the vault.")
+        # Clients listing.
+        elif "clients" in out and isinstance(out.get("clients"), list):
+            cs = out["clients"]
+            notes.append((f"You have **{len(cs)}** client(s):\n" + "\n".join(f"- {c.get('name', '')}" for c in cs[:25])) if cs else "No clients on record yet.")
+        # Generic text/answer field some tools return.
+        elif out.get("answer") or out.get("text") or out.get("summary"):
+            notes.append(str(out.get("answer") or out.get("text") or out.get("summary")))
+    return "\n\n".join(n for n in notes if n) or "Done. All steps completed and verified."

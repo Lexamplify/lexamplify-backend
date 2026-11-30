@@ -141,10 +141,15 @@ export default function Assistant() {
     e?.preventDefault?.();
     const v = input.trim();
     if (!v || busy) return;
+    const isReply = !!(active && active.state === 'WAITING_FOR_USER');
     setInput(''); setBusy(true); setStepsOpen(false); setError('');
+    // Show the user's message immediately — don't wait for the round-trip.
+    setActive((prev) => (isReply && prev
+      ? { ...prev, messages: [...(prev.messages || []), { who: 'you', text: v }] }
+      : { id: null, state: 'PLANNING', steps: [], messages: [{ who: 'you', text: v }] }));
     try {
       let r;
-      if (active && active.state === 'WAITING_FOR_USER') {
+      if (isReply) {
         r = await fetch(`${API_BASE}/api/agent/task/${active.id}/reply`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answer: v }) });
       } else {
         r = await fetch(`${API_BASE}/api/agent/task`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ instruction: v }) });
