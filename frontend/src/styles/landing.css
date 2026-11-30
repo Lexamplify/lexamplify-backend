@@ -28,11 +28,10 @@
   text-decoration: none; color: var(--ink);
 }
 .lx-landing-brand__mark {
-  width: 32px; height: 32px; border-radius: 8px;
-  background: var(--ink); color: var(--paper);
-  display: grid; place-items: center;
-  font-family: var(--font-serif); font-weight: 600; font-size: 17px;
+  width: 30px; height: 30px;
+  display: inline-flex; align-items: center; justify-content: center;
 }
+.lx-landing-brand__mark svg { display: block; }
 .lx-landing-brand__word {
   font-family: var(--font-serif); font-weight: 600; font-size: 17px;
   letter-spacing: -.01em;

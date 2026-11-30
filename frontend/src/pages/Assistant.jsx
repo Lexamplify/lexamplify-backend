@@ -1,8 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
+import { renderRich, typesetMath } from '../utils/richText.js';
 
 // Same split-host pattern the rest of the app uses — without it every fetch
 // here hits the frontend origin and the whole page is dead on a split deploy.
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
+// Render an assistant reply as rich Markdown + LaTeX + tables + code, then
+// typeset any math. Plain-text user messages skip this.
+function RichText({ text }) {
+  const ref = useRef(null);
+  useEffect(() => { typesetMath(ref.current); }, [text]);
+  return <div className="ea-rich" ref={ref} dangerouslySetInnerHTML={{ __html: renderRich(text) }} />;
+}
+
+// Lightweight follow-up suggestions shown under a finished reply.
+const FOLLOWUPS = [
+  'Draft a note to the client about this',
+  'What should I do next on this matter?',
+  'Add the next hearing to my calendar',
+  'Show me the related documents',
+];
 
 const STATE_COLORS = {
   COMPLETED: 'var(--accent)', VERIFYING: 'var(--accent)', EXECUTING: '#2f7d4f',
@@ -30,6 +47,8 @@ const Ic = {
   Send: (p) => (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...p}><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>),
   User: (p) => (<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>),
   Arrow: (p) => (<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" {...p}><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>),
+  Copy: (p) => (<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>),
+  Attach: (p) => (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><path d="M21.44 11.05l-9.19 9.19a5 5 0 01-7.07-7.07l9.19-9.19a3.5 3.5 0 014.95 4.95l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>),
 };
 
 function Pill({ state }) {
@@ -211,8 +230,19 @@ export default function Assistant() {
             <div className="ea-thread">
               {active.messages?.map((m, i) => (
                 <div key={i} className={`ea-msg ${m.who === 'you' ? 'ea-msg--you' : 'ea-msg--bot'}`}>
-                  <span className="ea-msg__av">{m.who === 'you' ? <Ic.User /> : <Ic.Sparkle />}</span>
-                  <div className="ea-msg__bubble">{m.text}</div>
+                  {m.who === 'you' ? (
+                    <div className="ea-msg__bubble">{m.text}</div>
+                  ) : (
+                    <div className="ea-msg__bot">
+                      <span className="ea-msg__av"><Ic.Sparkle /></span>
+                      <div className="ea-msg__content">
+                        <RichText text={m.text} />
+                        <div className="ea-msg__actions">
+                          <button className="ea-msg__act" onClick={() => navigator.clipboard?.writeText(m.text)} title="Copy"><Ic.Copy /></button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -250,6 +280,17 @@ export default function Assistant() {
                 </button>
               )}
 
+              {active.state === 'COMPLETED' && !busy && (
+                <div className="ea-followups">
+                  <span className="ea-followups__label">Follow up</span>
+                  <div className="ea-followups__row">
+                    {FOLLOWUPS.map((f) => (
+                      <button key={f} className="ea-followup" onClick={() => pickSuggestion(f)}>{f} <Ic.Arrow /></button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {pendingApproval && (
                 <div className="ea-approve">
                   <div className="ea-approve__h">⚠ Approval needed</div>
@@ -280,20 +321,21 @@ export default function Assistant() {
               <button type="button" onClick={() => setError('')} aria-label="Dismiss" style={{ background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer', fontSize: 16, lineHeight: 1 }}>×</button>
             </div>
           )}
-          <form className="ea-composer__row" onSubmit={submit}>
+          <form className="ea-composer__pill" onSubmit={submit}>
+            <button type="button" className="ea-pillbtn" title="Attach (coming soon)" aria-label="Attach" tabIndex={-1}><Ic.Attach /></button>
             <textarea
               ref={taRef} rows={1} value={input} disabled={busy}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(e); } }}
-              placeholder={active?.state === 'WAITING_FOR_USER' ? 'Answer the assistant…' : 'Message the assistant — e.g. create a matter titled Sharma vs Gupta'}
+              placeholder={active?.state === 'WAITING_FOR_USER' ? 'Answer the assistant…' : 'Ask the assistant anything about your practice…'}
             />
-            <button type="button" className={`ea-mic${recording ? ' is-rec' : ''}`} onClick={toggleVoice} disabled={busy}
+            <button type="button" className={`ea-pillbtn${recording ? ' is-rec' : ''}`} onClick={toggleVoice} disabled={busy}
               title={recording ? 'Stop recording' : 'Dictate'} aria-label="Voice input">
               {recording ? <Ic.Stop /> : <Ic.Mic />}
             </button>
-            <button type="submit" className="ea-send" disabled={busy || recording || !input.trim()} aria-label="Send"><Ic.Send /></button>
+            <button type="submit" className="ea-sendcircle" disabled={busy || recording || !input.trim()} aria-label="Send"><Ic.Send /></button>
           </form>
-          <div className="ea-hint">Voice is transcribed by an AI service; audio isn't stored. Consequential actions always ask for your approval first.</div>
+          <div className="ea-hint">The assistant plans, runs and verifies real tasks across your matters. Consequential actions always ask for your approval first.</div>
         </div>
       </main>
     </div>

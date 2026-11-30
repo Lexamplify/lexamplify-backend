@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
+import BrandMark from '../components/BrandMark.jsx';
 import FeatureShowcase from './FeatureShowcase.jsx';
 import HeroFilm from './HeroFilm.jsx';
 
@@ -60,7 +61,7 @@ export function Navbar() {
     <header className="lx-landing-nav">
       <div className="lx-landing-nav__inner">
         <Link to="/" className="lx-landing-brand">
-          <span className="lx-landing-brand__mark">L</span>
+          <span className="lx-landing-brand__mark"><BrandMark size={26} /></span>
           <span className="lx-landing-brand__word">Lexamplify</span>
         </Link>
         <nav className="lx-landing-nav__links" aria-label="Primary">
@@ -403,7 +404,7 @@ export function Footer() {
     <footer className="lx-landing-foot">
       <div className="lx-landing-foot__inner">
         <div className="lx-landing-brand">
-          <span className="lx-landing-brand__mark">L</span>
+          <span className="lx-landing-brand__mark"><BrandMark size={22} /></span>
           <span className="lx-landing-brand__word">Lexamplify</span>
         </div>
         <nav className="lx-landing-foot__links">
