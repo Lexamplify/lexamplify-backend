@@ -60,18 +60,24 @@ def make_plan(instruction, context_note=""):
         raise PlanError("model returned no usable plan")
 
     validated = []
-    for i, step in enumerate(plan):
+    for step in plan:
         name = (step or {}).get("tool")
         tool = registry.get_tool(name)
         if not tool:
-            raise PlanError(f"plan step {i} uses unknown tool '{name}'")
+            # The model sometimes emits a stray or null-tool step. Drop it and
+            # keep the valid steps rather than failing the whole task.
+            continue
         inputs = step.get("inputs") or {}
         missing = tool.validate_inputs(inputs)
         if missing:
             return ("question", f"I need {', '.join(missing)} for {tool.name.replace('_', ' ')} — what should it be?", None)
         deps = [int(d) for d in (step.get("depends_on") or []) if isinstance(d, (int, float, str)) and str(d).isdigit()]
-        if any(d >= i for d in deps):
-            raise PlanError(f"plan step {i} depends on a later/own step")
+        # Keep only dependencies on steps we've already validated (indices shift
+        # when stray steps are dropped); a stale/forward dep is simply ignored.
+        deps = [d for d in deps if 0 <= d < len(validated)]
         validated.append({"tool": name, "inputs": inputs, "depends_on": deps, "risk": tool.risk})
+
+    if not validated:
+        raise PlanError("model returned no usable plan")
 
     return ("plan", validated, str(data.get("reply") or "Working on it."))
