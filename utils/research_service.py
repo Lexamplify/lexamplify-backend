@@ -172,7 +172,7 @@ def _workspace_brief() -> str:
     try:
         from utils.workspace_context import build_workspace_context
         from utils.workspace_scope import current_workspace_id
-        return build_workspace_context(current_workspace_id())
+        return build_workspace_context(current_workspace_id(), for_research=True)
     except Exception:  # noqa: BLE001 - the brief is optional
         return ""
 

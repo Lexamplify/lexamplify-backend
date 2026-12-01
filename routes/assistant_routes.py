@@ -461,7 +461,7 @@ def api_chat():
         try:
             from utils.workspace_scope import current_workspace_id as _ws_id
             from utils.workspace_context import build_workspace_context as _ws_ctx
-            _chat_ws_block = _ws_ctx(_ws_id())
+            _chat_ws_block = _ws_ctx(_ws_id(), for_research=True)  # conversational chat: client-favouring, but no [Favors us] review tags
         except Exception:  # noqa: BLE001
             _chat_ws_block = ""
         system_instruction = (

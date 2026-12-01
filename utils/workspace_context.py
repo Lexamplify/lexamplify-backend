@@ -48,7 +48,7 @@ def _trim(s: str | None, limit: int) -> str:
     return cut.rstrip() + " …"
 
 
-def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = False) -> str:
+def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = False, for_research: bool = False) -> str:
     """Return a markdown block summarising the active workspace, or ''.
 
     Includes case metadata, free-text facts, parties, N most recent
@@ -131,6 +131,25 @@ def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = Fa
                 f"handled by careful phrasing or omission — never a confession in the "
                 f"body of the document itself.\n"
                 f"5. **Never draft, propose, or advise for the opposing side.**"
+            )
+        elif for_research:
+            # Conversational answers (legal research, the Executive Assistant) are prose for
+            # the lawyer, not a tagged analysis — keep the client-favouring framing but DROP
+            # the [Favors us] / [Harms us] impact tags, which belong to the Contract Analyzer
+            # review UI and read as noise at the end of a summary or a research answer.
+            parts.append(
+                f"**You are {client_name}'s own counsel. You represent {client_name}.**\n\n"
+                f"**How to answer:**\n"
+                f"1. **Answer for {client_name}'s benefit.** Lead with what the law, precedent "
+                f"or facts mean for {client_name} specifically, and recommend the move that "
+                f"favours {client_name}.\n"
+                f"2. **Write for the lawyer** — explain the reasoning in plain prose (first "
+                f"person 'we' / 'our client' where natural) and cite the authorities by name.\n"
+                f"3. **Do NOT append impact tags** such as `[Favors us]` / `[Harms us]` / "
+                f"`[Neutral]`. Those are for the review tool, never for a research answer, a "
+                f"matter summary, a letter or any conversational reply.\n"
+                f"4. **Be candid about a genuine weakness** and say how to meet it.\n"
+                f"5. **Never advise for the opposing side.**"
             )
         else:
             parts.append(
