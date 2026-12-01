@@ -191,7 +191,7 @@ CLASSES = {
         "rules": [
             (r"^\s*(?:annexure|annexures|exhibit|ex\.)\s*[-:.]?\s*[a-z]{0,2}[-\s]?\d+\b", 3, H), (r"\bmarked\s+(?:as\s+)?ex(?:hibit|\.)\b", 3, A),
             (r"\bex\.?\s*[pdrc][-\s]?\d+\b", 2, A), (r"^\s*list\s+of\s+(?:documents|annexures|exhibits)\b", 3, H),
-            (r"^\s*index\s+of\s+(?:documents|annexures|exhibits)\b|\bindex\s+of\s+documents\b", 3, H), (r"^\s*annexure\b", 2, H),
+            (r"^\s*index\s+of\s+(?:documents|annexures|exhibits)\b|\bindex\s+of\s+documents\b", 6, H), (r"^\s*annexure\b", 2, H),
         ],
     },
     "Legal Opinion / Research Note": {
