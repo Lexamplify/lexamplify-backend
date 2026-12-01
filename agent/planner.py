@@ -25,6 +25,11 @@ Rules:
 - Only reply with {{"question": "..."}} when a STATE-CHANGING action (create,
   update, schedule, send) is missing a required input that cannot be inferred
   from the instruction or the known context. Keep it to ONE short question.
+- For DRAFTING/WRITING tools (e.g. save_draft), YOU compose the full text
+  yourself from the instruction, the conversation and the known context, and
+  pass it in the tool inputs. NEVER ask the user "what should it say?" — write a
+  complete, professional draft and leave only genuinely unknown specifics (a
+  figure, a date, a name you were not given) as [bracketed placeholders].
 - Resolve references like "the first one", "that matter", "it" from the
   conversation context and the known context rather than asking.
 - Never invent tools, never guess required values like titles or names."""
