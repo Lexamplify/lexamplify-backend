@@ -21,13 +21,23 @@ def fetch(db_path, user_id, workspace_id):
     the planner prompt; workspace holds raw fields for tools to pre-fill."""
     if not workspace_id:
         return {"note": "", "workspace": None}
-    out = {"workspace": None, "matters": [], "events": [], "recent_actions": []}
+    out = {"workspace": None, "matters": [], "events": [], "recent_actions": [], "author": None}
     with sqlite3.connect(db_path, timeout=15) as c:
         c.row_factory = sqlite3.Row
         ws = _rows(c, "SELECT id, name, case_no, court, case_type, parties, client_type "
                       "FROM workspaces WHERE id=?", (workspace_id,))
         if ws:
             out["workspace"] = dict(ws[0])
+        # Who the signed-in advocate is + their firm, so drafts are signed with
+        # real details instead of [Your Name] / [Your Firm Name] placeholders.
+        adv = _rows(c, "SELECT m.name AS nm, m.role AS role, m.firm_id AS fid, "
+                       "u.email AS email, u.phone AS phone "
+                       "FROM lpms_members m LEFT JOIN users u ON u.id = m.user_id "
+                       "WHERE m.user_id=? AND m.active=1 LIMIT 1", (user_id,))
+        if adv:
+            out["author"] = dict(adv[0])
+            frm = _rows(c, "SELECT name FROM lpms_firms WHERE id=?", (out["author"].get("fid"),))
+            out["author"]["firm_name"] = frm[0]["name"] if frm else None
         out["matters"] = [dict(r) for r in _rows(
             c, "SELECT id, title, status FROM lpms_cases WHERE workspace_id=? AND archived_at IS NULL "
                "ORDER BY id DESC LIMIT 5", (workspace_id,))]
@@ -54,6 +64,21 @@ def fetch(db_path, user_id, workspace_id):
                 pass
 
     lines = []
+    a = out.get("author")
+    if a and a.get("nm"):
+        _RL = {"senior": "Senior Advocate", "junior": "Junior Advocate",
+               "paralegal": "Paralegal", "clerk": "Clerk", "admin": "Administrator"}
+        role = _RL.get(a.get("role"), str(a.get("role") or "").title())
+        sig = f"You (the author / signatory) are {a['nm']}" + (f", {role}" if role else "")
+        if a.get("firm_name"):
+            sig += f", of {a['firm_name']}"
+        contact = [x for x in (a.get("email"), a.get("phone")) if x]
+        if contact:
+            sig += f" ({'; '.join(contact)})"
+        sig += (". When you draft a letter, notice, email or pleading, sign it with THESE real "
+                "details — never leave [Your Name], [Your Position], [Your Firm Name] or "
+                "[Your Contact Information] placeholders for yourself or the firm.")
+        lines.append(sig)
     w = out["workspace"]
     if w:
         bits = [f"client workspace: {w['name']}"]

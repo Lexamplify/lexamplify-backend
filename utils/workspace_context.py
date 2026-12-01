@@ -158,6 +158,40 @@ def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = Fa
                 f"and say what it means for {client_name} specifically."
             )
 
+        # ── Authoring advocate & firm (the SENDER / signatory) ──────────────
+        # Without this block the model leaves [Your Name] / [Your Firm Name]
+        # placeholders in the sign-off even though we know exactly who the
+        # author is. The firm + the signed-in advocate ARE known — fill them.
+        try:
+            _ROLE_LABEL = {"senior": "Senior Advocate", "junior": "Junior Advocate",
+                           "paralegal": "Paralegal", "clerk": "Clerk", "admin": "Administrator"}
+            adv = conn.execute(
+                "SELECT m.name AS nm, m.role AS role, u.email AS email, u.phone AS phone "
+                "FROM lpms_members m LEFT JOIN users u ON u.id = m.user_id "
+                "WHERE m.user_id = ? AND m.firm_id = ? AND m.active = 1 LIMIT 1",
+                (uid, firm["firm_id"]),
+            ).fetchone()
+            frm = conn.execute("SELECT name FROM lpms_firms WHERE id = ?", (firm["firm_id"],)).fetchone()
+            if adv and adv["nm"]:
+                sig_bits = [f"**Advocate (signatory):** {adv['nm']}"
+                            + (f", {_ROLE_LABEL.get(adv['role'], str(adv['role']).title())}" if adv["role"] else "")]
+                if frm and frm["name"]:
+                    sig_bits.append(f"**Firm:** {frm['name']}")
+                contact = [x for x in (adv["email"], adv["phone"]) if x]
+                if contact:
+                    sig_bits.append("**Contact:** " + "  ·  ".join(contact))
+                block = "## Authoring advocate & firm (the sender / signatory)\n" + "\n".join(sig_bits)
+                if for_drafting:
+                    block += (
+                        "\n\n**When the document has a signature, sign-off, 'from', or author "
+                        "block, FILL IT with these real details.** Never leave `[Your Name]`, "
+                        "`[Your Position]`, `[Your Firm Name]` or `[Your Contact Information]` "
+                        "placeholders for the advocate or the firm — those are known. Use a "
+                        "placeholder only for a fact that is genuinely unknown.")
+                parts.append(block)
+        except Exception:
+            pass
+
         client_bits: list[str] = []
         if ws["client_type"]: client_bits.append(f"**Client type** {ws['client_type']}")
         if ws["client_contact_email"]: client_bits.append(f"**Email** {ws['client_contact_email']}")
