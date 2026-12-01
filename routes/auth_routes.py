@@ -67,6 +67,17 @@ MAX_PASSWORD_LEN = 128  # bcrypt-style hashes get slow on huge inputs - cap it (
 # exists — closing the timing side-channel that otherwise enumerated emails
 # despite the identical 401 message. Computed once at import.
 _DUMMY_PW_HASH = generate_password_hash("timing-equalizer-not-a-real-password")
+# Registration rejects a duplicate without saying WHICH identifier (email or
+# phone) already exists, so the response body no longer confirms a specific
+# email->account or phone->account link (the phone wording in particular
+# directly confirmed a number was registered). It stays a 409 because the
+# sign-up form (Signup.jsx / LoginPage.jsx) reads this to tell the person to
+# sign in instead; fully hiding existence would require a deferred
+# email-verification signup that breaks the current create-then-auto-login flow.
+_DUPLICATE_ACCOUNT_ERROR = {
+    "error": "An account with these details already exists. Try signing in instead.",
+    "code": "ACCOUNT_EXISTS",
+}
 OTP_TTL = timedelta(minutes=5)
 OTP_RESEND_COOLDOWN = timedelta(seconds=30)
 OTP_MAX_ATTEMPTS = 5
@@ -500,12 +511,15 @@ def register_user():
                 return jsonify({"error": "Please verify your mobile number with the code we send you.", "code": "PHONE_NOT_VERIFIED"}), 400
 
         if User.query.filter_by(email=email).first():
-            return jsonify({"error": "An account with this email already exists. Try signing in instead."}), 409
+            # Generic + field-agnostic: does not reveal it was the email that collided.
+            return jsonify(_DUPLICATE_ACCOUNT_ERROR), 409
         # Only a number somebody has already proved blocks a new claim. Anyone who
         # proves a number now takes it over from unverified entries (typos, squatting).
         phone_proved = bool(phone) and _phone_otp_required()
         if phone and _user_by_phone(phone):
-            return jsonify({"error": "An account with this mobile number already exists. Try signing in instead."}), 409
+            # Same generic response as the email collision above, so register
+            # does not separately confirm a phone->account link.
+            return jsonify(_DUPLICATE_ACCOUNT_ERROR), 409
 
         user = User(
             email=email,
