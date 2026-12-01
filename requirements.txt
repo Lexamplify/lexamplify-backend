@@ -44,6 +44,14 @@ indra-ocr
 rapidocr-onnxruntime
 openpyxl
 cryptography
+# Async-worker support — ONLY consulted when GUNICORN_WORKER_CLASS=gevent
+# (gunicorn.conf.py post_fork). Installed but completely inert under the
+# default gthread worker: nothing imports them unless gevent is selected.
+# Read deploy/aws/GEVENT_ROLLOUT.md (GO/NO-GO audit) before flipping the flag.
+# psycogreen makes psycopg2 cooperate with gevent's loop; without it every
+# DB query blocks the whole event loop.
+gevent==24.11.1
+psycogreen==1.0.2
 segno
 numpy
 opencv-python-headless

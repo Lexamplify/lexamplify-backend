@@ -69,7 +69,10 @@ infrastructure and two targeted refactors. In priority order:
    streaming endpoints on `gevent`/`eventlet` or an ASGI (uvicorn) tier, or
    replace poll-the-DB SSE with **Redis pub/sub** + a small async gateway. Until
    this is done, more instances only move the ~6-streams-per-process wall, they
-   don't remove it.
+   don't remove it. The gevent path is pre-wired (inert, flag-gated) in
+   `gunicorn.conf.py` + `requirements.txt`; **read `GEVENT_ROLLOUT.md` first** —
+   it is **NO-GO today** because the in-process analysis threads would freeze
+   the event loop, so step 3 (below) is a hard prerequisite.
 
 3. **Push all heavy work to Celery** (blocker #2). The Celery/Redis path already
    exists; remove the in-process `threading.Thread` fallbacks so the web tier

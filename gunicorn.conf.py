@@ -25,3 +25,47 @@ timeout = int(os.getenv("GUNICORN_TIMEOUT", "120"))
 graceful_timeout = int(os.getenv("GUNICORN_GRACEFUL_TIMEOUT", "30"))
 keepalive = int(os.getenv("GUNICORN_KEEPALIVE", "5"))
 accesslog = None
+
+
+# ── gevent async-worker support (INERT unless GUNICORN_WORKER_CLASS=gevent) ───
+# Everything below is a NO-OP when the default gthread worker is selected: the
+# gevent/psycogreen imports live INSIDE the hook body, so with gthread nothing
+# imports gevent at config-load time and the gthread path is byte-for-byte
+# unchanged. See deploy/aws/GEVENT_ROLLOUT.md for the safety audit and the
+# GO/NO-GO verdict BEFORE enabling this — in particular, gevent is NOT safe
+# while the in-process contract-analysis threads run on this process.
+def _async_worker_selected():
+    """True only when an async (gevent) worker class is explicitly requested."""
+    return worker_class.strip().lower() in ("gevent", "egg:gunicorn#gevent")
+
+
+def post_fork(server, worker):
+    """Runs in each worker right after fork, BEFORE the worker loads the WSGI
+    app (so the patch precedes `import app`) — PROVIDED gunicorn is NOT started
+    with --preload (with --preload the app is imported in the master before any
+    fork, which is too late; do not combine --preload with the gevent worker).
+
+    Two patches, applied ONLY for the gevent worker:
+      1. gevent.monkey.patch_all() — cooperative sockets/threading/time.sleep so
+         SSE streams and `requests`-based LLM calls yield instead of pinning a
+         thread. (gunicorn's own GeventWorker also calls this; re-calling is
+         idempotent and makes the psycopg patch's dependency explicit.)
+      2. psycogreen.gevent.patch_psycopg() — WITHOUT this, every psycopg2 query
+         blocks the entire event loop (all greenlets, all other requests) for
+         the query's duration, silently destroying the concurrency gevent is
+         meant to provide. This is mandatory, not optional, for this app.
+
+    A missing dependency here is a hard, loud failure on purpose: running the
+    gevent worker with blocking psycopg2 is a silent performance catastrophe, so
+    fail fast instead of degrading quietly.
+    """
+    if not _async_worker_selected():
+        return  # gthread (default): nothing imported, nothing patched.
+    from gevent import monkey
+    monkey.patch_all()
+    from psycogreen.gevent import patch_psycopg
+    patch_psycopg()
+    try:
+        server.log.info("gevent worker: monkey.patch_all + psycogreen applied (pid %s)", worker.pid)
+    except Exception:
+        pass
