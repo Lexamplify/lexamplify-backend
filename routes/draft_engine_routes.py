@@ -587,8 +587,13 @@ def ai_edit():
     # version. Only triggered on insert mode (no existing content) and
     # when the instruction matches a draft-request pattern.
     # Skip if we already have conversation context (user answered the questions).
+    # Draft directly by default — the editor highlights the [placeholders] it
+    # leaves and the Fields panel fills them, so a full draft lands immediately
+    # instead of first asking a round of questions. The ask-first requirements
+    # pass is now opt-in (client sends ask_first:true) for anyone who wants it.
     requirements_mode = (
-        not has_conversation_context
+        bool((data or {}).get("ask_first"))
+        and not has_conversation_context
         and mode == "insert"
         and bool(_DRAFT_INTENT_RE.search(instruction))
         and not _BYPASS_RE.search(instruction)
