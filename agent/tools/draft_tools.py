@@ -52,9 +52,20 @@ def _save_draft(ctx, inputs):
     import json as _json
     from database import db
     from models.draft_session import DraftSession, DraftVersion
+    _ws = ctx.get("workspace_id")
+    if _ws in (None, ""):
+        try:
+            from utils.workspace_scope import current_workspace_id
+            _ws = current_workspace_id()
+        except Exception:
+            _ws = None
+    try:
+        _ws = int(_ws) if _ws not in (None, "") else None
+    except (TypeError, ValueError):
+        _ws = None
     s = DraftSession(user_id=ctx["user_id"], doc_type="general_notice",
                      title=str(inputs["title"])[:200], facts_json="{}", status="done",
-                     workspace_id=ctx.get("workspace_id"))
+                     workspace_id=_ws)
     db.session.add(s)
     db.session.flush()
     db.session.add(DraftVersion(session_id=s.id, user_id=ctx["user_id"], facts_hash="",
