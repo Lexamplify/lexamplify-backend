@@ -77,7 +77,8 @@ def fetch(db_path, user_id, workspace_id):
             sig += f" ({'; '.join(contact)})"
         sig += (". When you draft a letter, notice, email or pleading, sign it with THESE real "
                 "details — never leave [Your Name], [Your Position], [Your Firm Name] or "
-                "[Your Contact Information] placeholders for yourself or the firm.")
+                "[Your Contact Information] placeholders for yourself or the firm. Use only the "
+                "details given here; if one (e.g. phone) is not given, omit it — never invent one.")
         lines.append(sig)
     w = out["workspace"]
     if w:

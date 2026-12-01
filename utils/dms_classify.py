@@ -49,6 +49,14 @@ CLASSES = {
             (r"\bin\s+the\s+result\b", 1, A), (r"\bequivalent\s+citation", 2, H), (r"\bheadnote\b", 2, H),
             (r"\bcivil\s+appeal\s+no", 1, H), (r"\bcriminal\s+appeal\s+no", 1, H), (r"\b(?:insc|scc|air\s+\d{4}\s+sc)\b", 1, A),
             (r"\bfor\s+the\s+(?:reasons|foregoing\s+reasons)\s+(?:stated|recorded)\s+above\b", 1, A),
+            # Early, first-page signals so long judgments (whose operative "appeal allowed" line sits past the
+            # 20k-char scan window) still classify as Judgment, not Unclassified/Order/Petition.
+            (r"\b(?:civil|criminal)\s+appellate\s+jurisdiction\b", 3, A),
+            (r"\breportable\b", 2, H), (r"\bnon[\s-]?reportable\b", 2, H),
+            (r"\bdelivered\s+the\s+(?:following\s+)?judg(?:e)?ment\b|\bjudg(?:e)?ment\s+of\s+the\s+court\s+was\s+delivered\b", 3, A),
+            (r"\bleave\s+granted\b", 2, A),
+            (r"\breserved\s+on\b[^\n]{0,60}\bpronounced\s+on\b", 2, A),
+            (r"\bthis\s+appeal\s+(?:arises\s+out\s+of|is\s+directed\s+against|has\s+been\s+preferred)\b", 2, A),
             (r"^\s*(?:निर्णय|फैसला|निर्णय-पत्र)\s*:?\s*$", 3, H), (r"निर्णय\s+(?:सुनाया|पारित|घोषित)", 3, A), (r"(?:याचिका|अपील|वाद)\s+(?:स्वीकार|निरस्त|खारिज|डिक्री)", 3, A),
         ],
     },

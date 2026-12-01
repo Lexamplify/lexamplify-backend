@@ -186,8 +186,10 @@ def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = Fa
                         "\n\n**When the document has a signature, sign-off, 'from', or author "
                         "block, FILL IT with these real details.** Never leave `[Your Name]`, "
                         "`[Your Position]`, `[Your Firm Name]` or `[Your Contact Information]` "
-                        "placeholders for the advocate or the firm — those are known. Use a "
-                        "placeholder only for a fact that is genuinely unknown.")
+                        "placeholders for the advocate or the firm — those are known. Include ONLY the "
+                        "contact details listed above; if a detail is not listed (phone, address, bar "
+                        "enrolment number), OMIT that line entirely — never invent a phone number, "
+                        "address, enrolment number or any other detail that is not in this brief.")
                 parts.append(block)
         except Exception:
             pass
