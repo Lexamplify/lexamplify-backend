@@ -173,3 +173,74 @@ def mark_not_revoked(jti: str, ttl: int = 45) -> None:
 def available() -> bool:
     """True if a real shared (Redis) cache is in use — for diagnostics/health."""
     return _client() is not None
+
+
+# ── live background-job registry (shared across gunicorn workers) ────────────
+# Tracks which long jobs (contract analysis) are actively running. With more
+# than one worker, a status poll can land on a DIFFERENT worker than the one
+# running the job; without shared state that worker would wrongly call the job
+# "restarted". Redis-backed; falls back to this process's memory (single-worker
+# behaviour) when Redis is down.
+_LIVE_PREFIX = "lx:livejob:"
+
+
+def live_job_add(job_id, owner_id, ttl: int = 1800) -> None:
+    key = _LIVE_PREFIX + str(job_id)
+    c = _client()
+    if c is not None:
+        try:
+            c.set(key, str(owner_id), ex=ttl)
+            return
+        except Exception:
+            pass
+    _mem_set(key, str(owner_id), ttl)
+
+
+def live_job_remove(job_id) -> None:
+    key = _LIVE_PREFIX + str(job_id)
+    c = _client()
+    if c is not None:
+        try:
+            c.delete(key)
+            return
+        except Exception:
+            pass
+    with _LOCK:
+        _MEM.pop(key, None)
+
+
+def live_job_owner(job_id):
+    key = _LIVE_PREFIX + str(job_id)
+    c = _client()
+    if c is not None:
+        try:
+            return c.get(key)
+        except Exception:
+            pass
+    return _mem_get(key)
+
+
+def live_job_running(job_id) -> bool:
+    return live_job_owner(job_id) is not None
+
+
+def live_job_ids(owner_id) -> list:
+    owner = str(owner_id)
+    c = _client()
+    if c is not None:
+        try:
+            out = []
+            for k in c.scan_iter(match=_LIVE_PREFIX + "*", count=200):
+                if c.get(k) == owner:
+                    out.append(k[len(_LIVE_PREFIX):])
+            return out
+        except Exception:
+            pass
+    now = time.time()
+    with _LOCK:
+        return [k[len(_LIVE_PREFIX):] for k, (exp, v) in list(_MEM.items())
+                if k.startswith(_LIVE_PREFIX) and v == owner and exp > now]
+
+
+def live_job_count(owner_id) -> int:
+    return len(live_job_ids(owner_id))

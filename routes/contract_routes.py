@@ -30,8 +30,7 @@ JOB_HARD_LIMIT_SECONDS = int(os.getenv("ANALYSIS_HARD_LIMIT_SECONDS", "1200"))
 MAX_RSS_MB = int(os.getenv("ANALYSIS_MAX_RSS_MB", "2000"))                    # 2 GB default; was 430 MB for Render free tier but that trips locally (fitz + RapidOCR models + Flask routinely sit above 430 MB without even running). Override via env in production.
 MAX_ACTIVE_PER_USER = int(os.getenv("ANALYSIS_MAX_ACTIVE_PER_USER", "2"))
 STREAM_MAX_SECONDS = int(os.getenv("ANALYSIS_STREAM_MAX_SECONDS", "20"))     # a live stream holds a server thread; never for long
-_LIVE_JOBS = {}                                                            # job_id -> owner, for jobs running in THIS process
-_LIVE_LOCK = threading.Lock()
+from utils import scale_cache as _lj                                       # live-job registry shared across gunicorn workers (Redis-backed, memory fallback)
 
 _JOB_MESSAGES = {
     "restarted": "The server restarted while your contract was being analysed, so nothing was checked. Please run it again. Your document is still on this screen.",
@@ -81,6 +80,7 @@ def _fail_job(job_id, reason_key=None, message=None):
     job = update_job(job_id, status="failed", progress=0, stage="Failed", results=None, result=None,
                      error=message or _JOB_MESSAGES[reason_key])
     LOCAL_JOBS[job_id] = job
+    _lj.live_job_remove(job_id)        # free the cross-worker concurrency slot even when a worker died mid-job (stale registry entry)
     return job
 
 
@@ -93,8 +93,7 @@ def _load_job(job_id):
     now = time.time()
     created = job.get("created_at") or now
     beat = job.get("updated_at") or created
-    with _LIVE_LOCK:
-        live_here = job_id in _LIVE_JOBS
+    live_here = _lj.live_job_running(job_id)           # shared across workers (Redis); heartbeat/stale checks below are the robust fallback
     if job.get("worker_pid") == os.getpid() and not live_here:
         return _fail_job(job_id, "restarted")
     if now - created > JOB_HARD_LIMIT_SECONDS:
@@ -718,13 +717,12 @@ def analyze():
                 print(f"[analyze] refusing a new analysis: the server is using {used} MB (limit {MAX_RSS_MB})")
                 return jsonify({"error": True, "code": "SERVER_BUSY",
                                 "message": "The server is busy with other work right now. Please try again in a minute. Your document is still here."}), 503
-        with _LIVE_LOCK:
-            running = sum(1 for o in _LIVE_JOBS.values() if o == owner_id)
-            if running >= MAX_ACTIVE_PER_USER:
-                return jsonify({"error": True, "code": "TOO_MANY_ANALYSES",
-                                "message": "You already have analyses running. Please wait for one to finish, or cancel it, then start another."}), 429
-            job_id = f"local_{uuid.uuid4()}"
-            _LIVE_JOBS[job_id] = owner_id                      # registered before the first save, so a poll never sees an unregistered job
+        running = _lj.live_job_count(owner_id)                 # across all workers (Redis)
+        if running >= MAX_ACTIVE_PER_USER:
+            return jsonify({"error": True, "code": "TOO_MANY_ANALYSES",
+                            "message": "You already have analyses running. Please wait for one to finish, or cancel it, then start another."}), 429
+        job_id = f"local_{uuid.uuid4()}"
+        _lj.live_job_add(job_id, owner_id)                     # registered before the first save, so a poll never sees an unregistered job
         delete_old_jobs()
         created_at = time.time()
         initial_job = {
@@ -785,8 +783,7 @@ def analyze():
                 _fail_job(job_id, message=msg)
             finally:
                 LOCAL_JOBS.pop(job_id, None)                   # the file holds the result; do not keep contracts in memory
-                with _LIVE_LOCK:
-                    _LIVE_JOBS.pop(job_id, None)
+                _lj.live_job_remove(job_id)
 
         print(f"[analyze] job {job_id[:14]} started, server memory {used} MB")
         threading.Thread(target=_run_local_job, daemon=True, name=f"analysis-{job_id[:14]}").start()
@@ -901,15 +898,14 @@ def analyze_file():
     # A user with 3 in-flight jobs must finish one before starting another;
     # the UI shows a friendly "You already have analyses running" message
     # that doesn't look like a crash.
-    with _LIVE_LOCK:
-        running = sum(1 for o in _LIVE_JOBS.values() if o == owner_id)
-        if running >= MAX_ACTIVE_PER_USER:
-            return jsonify({
-                "error": True, "code": "TOO_MANY_ANALYSES",
-                "message": "You already have analyses running. Please wait for one to finish, or cancel it, then start another.",
-            }), 429
-        job_id = f"local_{uuid.uuid4()}"
-        _LIVE_JOBS[job_id] = owner_id
+    running = _lj.live_job_count(owner_id)                 # across all workers (Redis)
+    if running >= MAX_ACTIVE_PER_USER:
+        return jsonify({
+            "error": True, "code": "TOO_MANY_ANALYSES",
+            "message": "You already have analyses running. Please wait for one to finish, or cancel it, then start another.",
+        }), 429
+    job_id = f"local_{uuid.uuid4()}"
+    _lj.live_job_add(job_id, owner_id)
 
     delete_old_jobs()
     created_at = time.time()
@@ -1060,8 +1056,7 @@ def analyze_file():
         finally:
             _hb_done.set()           # stop the heartbeat
             LOCAL_JOBS.pop(job_id, None)
-            with _LIVE_LOCK:
-                _LIVE_JOBS.pop(job_id, None)
+            _lj.live_job_remove(job_id)
 
     print(f"[analyze-file] job {job_id[:14]} queued ({filename}, {len(data)/1e6:.1f} MB)")
     threading.Thread(target=_run, daemon=True, name=f"analyze-file-{job_id[:14]}").start()
@@ -1095,16 +1090,15 @@ def list_active_analyses():
     except Exception:
         return jsonify({"active": []}), 200
     out = []
-    with _LIVE_LOCK:
-        live_ids = [jid for jid, owner in _LIVE_JOBS.items() if owner == uid]
+    live_ids = _lj.live_job_ids(uid)                   # across all workers (Redis)
     try:
         from utils.workspace_scope import current_workspace_id
         active_ws = current_workspace_id()
     except Exception:
         active_ws = None
 
-    # Pass 1: everything in _LIVE_JOBS right now (actively running on
-    # this process). Snapshot a fresh copy of each job.
+    # Pass 1: everything in the shared live registry right now (actively
+    # running on ANY worker — Redis-backed). Snapshot a fresh copy of each job.
     def _row(jid, job):
         return {
             "job_id": jid,
@@ -1136,7 +1130,7 @@ def list_active_analyses():
         out.append(_row(jid, job))
         seen.add(jid)
 
-    # Pass 2: recently-FAILED jobs that are no longer in _LIVE_JOBS (the
+    # Pass 2: recently-FAILED jobs that are no longer in the live registry (the
     # thread's `finally` already popped them). Without this pass, a user
     # whose job fails sees the inline panel vanish silently with no idea
     # whether the server restarted, OCR timed out, or the LLM key was
@@ -1165,15 +1159,17 @@ def list_active_analyses():
                 continue
             status = job.get("status")
 
-            # A job still marked 'processing' but NOT in this process's
-            # _LIVE_JOBS is an ORPHAN — its background thread died with
+            # A job still marked 'processing' but absent from the shared
+            # live registry is an ORPHAN. The registry entry is written
+            # BEFORE the on-disk record and cleared only on a terminal
+            # state, so a processing-on-disk job that is not in the
+            # registry is not running on ANY worker — its thread died with
             # the process that ran it (a restart, a crash, or the Flask
-            # reloader firing on a file save). Because every analysis
-            # runs as an in-process thread, a processing job whose
-            # worker_pid isn't us cannot be running anywhere. Flip it to
-            # 'failed' NOW via _load_job (which writes the 'restarted'
-            # message) so it shows as a real failed row instead of a
-            # ghost stuck at 2% forever, or vanishing entirely.
+            # reloader firing on a file save). (A job genuinely running on
+            # another worker is in the registry, so it was already handled
+            # in Pass 1 and added to `seen`, and never reaches here.) Flip
+            # it to 'failed' NOW so it shows as a real failed row instead
+            # of a ghost stuck at 2% forever, or vanishing entirely.
             if status == "processing":
                 if job.get("worker_pid") == _os.getpid():
                     # Belongs to this process but isn't live — _load_job
