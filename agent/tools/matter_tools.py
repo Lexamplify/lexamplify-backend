@@ -222,7 +222,7 @@ def _add_note(ctx, inputs):
         m, row = _own_case(c, ctx, inputs["matter_id"])
         cur = c.execute("INSERT INTO lpms_notes (firm_id, case_id, author_id, body, created_at) VALUES (?,?,?,?,?)",
                         (m["firm_id"], row["id"], m["id"], inputs["text"], _now()))
-        return {"note_id": cur.lastrowid, "case_id": row["id"]}
+        return {"note_id": cur.lastrowid, "case_id": row["id"], "note_text": inputs["text"], "matter_title": row["title"]}
 
 
 def _verify_note(ctx, i, out):
@@ -234,7 +234,10 @@ def _verify_note(ctx, i, out):
 
 register(Tool(
     name="add_matter_note",
-    description="Add a note to a matter/case. Requires matter_id and text.",
+    description="Log a short INTERNAL note on a matter's own timeline, for the firm's record only. "
+                "Use this only to 'log', 'record' or 'add a note to the file'. Do NOT use it when the user "
+                "asks to DRAFT or WRITE something (a note/letter/email to a client, a document) — use save_draft "
+                "for that. Requires matter_id and text.",
     required_inputs=["matter_id", "text"], risk="B",
     run=_add_note, verify=_verify_note,
 ))

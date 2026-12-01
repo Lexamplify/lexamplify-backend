@@ -40,7 +40,7 @@ def _save_draft(ctx, inputs):
                   "VALUES (?,?,?,?,?,?)",
                   (did, ctx["user_id"], inputs["title"], inputs["text"], "[]",
                    inputs.get("summary") or inputs["title"]))
-    return {"draft_id": did, "title": inputs["title"]}
+    return {"draft_id": did, "title": inputs["title"], "draft_text": inputs["text"], "navigate_to": "/auto-draft"}
 
 
 def _verify_save(ctx, i, out):
@@ -53,8 +53,10 @@ def _verify_save(ctx, i, out):
 
 register(Tool(
     name="save_draft",
-    description="Save a piece of drafted text as a named draft the user can open in Auto-Draft Studio. "
-                "Requires title and text.",
+    description="Draft a document, note, letter or email and save it as a named draft the user can open, "
+                "edit, print and share in Auto-Draft Studio. Use this whenever the user asks to DRAFT or WRITE "
+                "something — e.g. 'draft a note to the client', 'write a letter', 'draft an email'. Compose the "
+                "full text yourself and pass it. Requires title and text.",
     required_inputs=["title", "text"], optional_inputs=["summary"], risk="B",
     run=_save_draft, verify=_verify_save,
 ))

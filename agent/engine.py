@@ -294,6 +294,16 @@ def _summarize(results):
             notes.append(f"Added “{out.get('title', '')}” to the calendar for {out.get('event_date', '')}.")
         elif "conflict" in out:
             notes.append(out.get("note", ""))
+        # A drafted document — SHOW it (and where to open it) so the user can find it.
+        elif "draft_text" in out or ("draft_id" in out and out.get("title")):
+            title = out.get("title", "your draft")
+            body = (out.get("draft_text") or "").strip()
+            notes.append(f"I've drafted **{title}**:\n\n{body}\n\n_Saved — open it in **Auto-Draft Studio** to edit, print or share._")
+        # A matter note — show the note text so it isn't filed invisibly.
+        elif "note_text" in out:
+            body = (out.get("note_text") or "").strip()
+            mt = out.get("matter_title", "the matter")
+            notes.append(f"I've added this note to **{mt}**:\n\n> " + body.replace("\n", "\n> "))
         elif "navigate_to" in out:
             notes.append(f"Opening {out['navigate_to']} for you.")
         # Workspace summary — the whole point is the content, so render it.
