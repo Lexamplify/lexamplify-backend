@@ -33,21 +33,43 @@ register(Tool(
 ))
 
 
+def _draft_html(text):
+    """Turn the assistant's drafted text into simple HTML for the editor."""
+    import html as _html, re as _re
+    blocks = []
+    for p in str(text or "").split("\n\n"):
+        esc = _re.sub(r"^\s*#{1,6}\s*", "", p)
+        esc = _html.escape(esc).replace("\n", "<br/>")
+        esc = _re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", esc)
+        if esc.strip():
+            blocks.append(f"<p>{esc}</p>")
+    return "<div>" + "".join(blocks) + "</div>"
+
+
 def _save_draft(ctx, inputs):
-    did = uuid.uuid4().hex
-    with _conn(ctx["db_path"]) as c:
-        c.execute("INSERT INTO saved_drafts (id, owner_user_id, title, raw_text, clauses_json, summary) "
-                  "VALUES (?,?,?,?,?,?)",
-                  (did, ctx["user_id"], inputs["title"], inputs["text"], "[]",
-                   inputs.get("summary") or inputs["title"]))
-    return {"draft_id": did, "title": inputs["title"], "draft_text": inputs["text"], "navigate_to": "/auto-draft"}
+    """Create a real draft in the Auto-Draft Studio (draft_sessions) so it shows
+    in Recent Drafts and opens in the editor — not the legacy saved_drafts store."""
+    import json as _json
+    from database import db
+    from models.draft_session import DraftSession, DraftVersion
+    s = DraftSession(user_id=ctx["user_id"], doc_type="general_notice",
+                     title=str(inputs["title"])[:200], facts_json="{}", status="done",
+                     workspace_id=ctx.get("workspace_id"))
+    db.session.add(s)
+    db.session.flush()
+    db.session.add(DraftVersion(session_id=s.id, user_id=ctx["user_id"], facts_hash="",
+                                document_json=_json.dumps({"html": _draft_html(inputs["text"])}),
+                                note="Drafted by the assistant"))
+    db.session.commit()
+    return {"draft_id": s.id, "title": inputs["title"], "draft_text": inputs["text"],
+            "navigate_to": f"/draft/{s.id}"}
 
 
 def _verify_save(ctx, i, out):
-    with _conn(ctx["db_path"]) as c:
-        row = c.execute("SELECT id FROM saved_drafts WHERE id=? AND owner_user_id=?",
-                        ((out or {}).get("draft_id"), ctx["user_id"])).fetchone()
-    return ((VERIFIED_SUCCESS, f"saved_drafts row {out['draft_id'][:8]}… exists") if row
+    from models.draft_session import DraftSession
+    did = (out or {}).get("draft_id")
+    row = DraftSession.query.filter_by(id=did, user_id=ctx["user_id"]).first() if did else None
+    return ((VERIFIED_SUCCESS, f"draft_session {did} created in Auto-Draft Studio") if row
             else (VERIFIED_FAILURE, "draft not found after save"))
 
 
