@@ -1730,7 +1730,7 @@ Rewrite it now."""
 @contract_bp.route("/summary", methods=["POST"])
 def contract_summary():
     data = request.get_json(silent=True) or {}
-    raw_text = (data.get("raw_text") or "").strip()
+    raw_text = str(data.get("raw_text") or "").strip()
     if not raw_text:
         return jsonify({"error": "Missing contract text"}), 400
     
@@ -1744,7 +1744,7 @@ def contract_summary():
 @contract_bp.route("/recommendations", methods=["POST"])
 def contract_recommendations():
     data = request.get_json(silent=True) or {}
-    raw_text = (data.get("raw_text") or "").strip()
+    raw_text = str(data.get("raw_text") or "").strip()
     if not raw_text:
         return jsonify({"error": "Missing contract text"}), 400
     
@@ -1841,7 +1841,7 @@ def autofill_template():
     and the LLM's JSON is never trusted blindly — only keys that are
     actually part of the submitted schema are ever returned."""
     data = request.get_json(silent=True) or {}
-    facts = (data.get("facts") or "").strip()
+    facts = str(data.get("facts") or "").strip()
     schema = data.get("schema") or []
 
     if not facts:
@@ -2048,7 +2048,7 @@ def extract_letterhead():
     hardcoded firm profiles — every field is whatever the LLM actually
     found in the given text, or None."""
     data = request.get_json(silent=True) or {}
-    text = (data.get("text") or "").strip()
+    text = str(data.get("text") or "").strip()
     if not text:
         return jsonify({"error": True, "message": "No document text provided."}), 400
 
@@ -2375,7 +2375,7 @@ def export_contract_review():
     risks = data.get("risks") or []
     missing = data.get("missing") or data.get("missing_clauses") or []
     warnings = data.get("warnings") or []
-    summary_text = str(data.get("summary") or "").strip()
+    summary_text = strstr(data.get("summary") or "").strip()
 
     # --- Color system (match the UI badges exactly) ---
     ACCENT = HexColor("#b24a2e")           # primary accent (ochre)
@@ -2710,9 +2710,9 @@ def export_contract():
 @contract_bp.route("/cross-check", methods=["POST"])
 def cross_check_contracts():
     data = request.get_json(silent=True) or {}
-    primary_text = (data.get("primary_text") or "").strip()
-    secondary_text = (data.get("secondary_text") or "").strip()
-    ref_doc_name = (data.get("ref_doc_name") or "Reference Document").strip()
+    primary_text = str(data.get("primary_text") or "").strip()
+    secondary_text = str(data.get("secondary_text") or "").strip()
+    ref_doc_name = str(data.get("ref_doc_name") or "Reference Document").strip()
 
     if not primary_text or not secondary_text:
         return jsonify({"conflicts": []}), 200
@@ -2943,7 +2943,7 @@ def rename_contract_analysis(job_id):
     except Exception:
         return jsonify({"error": True, "message": "Sign in to continue."}), 401
     data = request.get_json(silent=True) or {}
-    new_name = str(data.get("document_name") or "").strip()
+    new_name = strstr(data.get("document_name") or "").strip()
     if not new_name:
         return jsonify({"error": True, "message": "A name is required."}), 400
     new_name = new_name[:200]
@@ -2980,7 +2980,7 @@ def save_contract_as_draft():
         return jsonify({"error": True, "message": "Sign in to continue."}), 401
     data = request.get_json(silent=True) or {}
     title = str(data.get("title") or "Reviewed contract")[:200]
-    body_text = str(data.get("text") or "").strip()
+    body_text = strstr(data.get("text") or "").strip()
     if not body_text:
         return jsonify({"error": True, "message": "Nothing to save — the contract text is empty."}), 400
     # Save as a general_notice session with the composed text in facts.notes

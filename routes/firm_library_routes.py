@@ -102,9 +102,9 @@ def create_firm_library_entry():
     uid = app_module._current_vault_user_id()
     try:
         data = request.get_json(silent=True) or {}
-        title = (data.get('title') or '').strip()
+        title = str(data.get('title') or '').strip()
         html = data.get('html') or ''
-        category = (data.get('category') or 'Draft').strip()
+        category = str(data.get('category') or 'Draft').strip()
 
         if not title:
             return jsonify({'error': True, 'message': 'Title is required.'}), 400

@@ -102,7 +102,7 @@ def summarize_document():
 def general_chat():
     try:
         data = request.get_json() or {}
-        message = data.get("message", "").strip()
+        message = str(data.get("message", "")).strip()
 
         if not message:
             return jsonify({"error": "Message is empty"}), 400
@@ -260,12 +260,12 @@ def rag_chat():
         user_id = int(user_identity)
         
         data = request.get_json(silent=True) or {}
-        query = data.get("query", "").strip()
+        query = str(data.get("query", "")).strip()
         current_path = data.get("currentPath", "")
         params = data.get("params", {})
 
         # Draft iteration context — present when lawyer has an active draft open
-        current_draft_context  = data.get("current_draft_context", "").strip()
+        current_draft_context  = str(data.get("current_draft_context", "")).strip()
         current_draft_title    = data.get("current_draft_title", "")
         current_draft_type     = data.get("current_draft_type", "")
         current_draft_case_id  = data.get("current_draft_case_id", "")
@@ -377,8 +377,8 @@ def run_simulation():
     """
     try:
         data = request.get_json(silent=True) or {}
-        document_content = data.get("document_content", "").strip()
-        document_reference = data.get("document_reference", "").strip()
+        document_content = str(data.get("document_content", "")).strip()
+        document_reference = str(data.get("document_reference", "")).strip()
         client_side = data.get("client_side", "Appellant")
 
         # Vault lookup — runs whenever file_content is absent, regardless of whether
@@ -682,7 +682,7 @@ def verify_citations_v2():
     """
     from utils.citation_verify import extract_citations, verify_citation
     data = request.get_json(silent=True) or {}
-    text = (data.get("text") or "").strip()
+    text = str(data.get("text") or "").strip()
     given = data.get("citations")
     if not text and not given:
         return jsonify({"error": "No text or citations provided."}), 400

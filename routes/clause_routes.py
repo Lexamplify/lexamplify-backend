@@ -68,12 +68,12 @@ def list_clauses():
 def create_clause():
     uid = _uid()
     data = request.get_json(silent=True) or {}
-    title = (data.get('title') or '').strip()
-    content = (data.get('content') or '').strip()
+    title = str(data.get('title') or '').strip()
+    content = str(data.get('content') or '').strip()
     if not title or not content:
         return jsonify({'message': 'Title and content are required.'}), 400
-    category = (data.get('category') or 'general').strip()
-    tags = (data.get('tags') or '').strip()
+    category = str(data.get('category') or 'general').strip()
+    tags = str(data.get('tags') or '').strip()
 
     from utils.workspace_scope import current_workspace_id as _wsid
     _ws = _wsid()
@@ -100,10 +100,10 @@ def update_clause(clause_id):
         existing = conn.execute('SELECT * FROM clauses WHERE id = ? AND owner_user_id = ?', (clause_id, uid)).fetchone()
         if not existing:
             return jsonify({'message': 'Clause not found.'}), 404
-        title = (data.get('title') or existing['title']).strip()
-        content = (data.get('content') or existing['content']).strip()
-        category = (data.get('category') or existing['category']).strip()
-        tags = (data.get('tags') or existing['tags'] or '').strip()
+        title = str(data.get('title') or existing['title']).strip()
+        content = str(data.get('content') or existing['content']).strip()
+        category = str(data.get('category') or existing['category']).strip()
+        tags = str(data.get('tags') or existing['tags'] or '').strip()
         conn.execute('UPDATE clauses SET title=?, category=?, content=?, tags=? WHERE id=? AND owner_user_id=?',
                      (title, category, content, tags, clause_id, uid))
         conn.commit()

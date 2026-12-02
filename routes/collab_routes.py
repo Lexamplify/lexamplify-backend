@@ -328,7 +328,7 @@ def post_message(case_id):
     if err:
         return err
     data = request.get_json(force=True, silent=True) or {}
-    body = (data.get("body") or "").strip()
+    body = str(data.get("body") or "").strip()
     resources = data.get("resources") or []
     mentions_raw = data.get("mentions") or []
     parent_id = data.get("parent_message_id")
@@ -352,7 +352,7 @@ def post_message(case_id):
     body_lower = (body or "").lower()
     broadcast_tokens = ("@all", "@everyone", "@channel")
     has_broadcast_token = any(tok in body_lower for tok in broadcast_tokens)
-    explicit_vis = (data.get("visibility") or "").strip().lower()
+    explicit_vis = str(data.get("visibility") or "").strip().lower()
     if explicit_vis in ("public", "private"):
         visibility = explicit_vis
     elif has_broadcast_token:
@@ -420,7 +420,7 @@ def edit_message(message_id):
     if row["kind"] != "message":
         return jsonify({"error": True, "message": "Only user messages can be edited."}), 400
     data = request.get_json(force=True, silent=True) or {}
-    body = (data.get("body") or "").strip()
+    body = str(data.get("body") or "").strip()
     if not body:
         return jsonify({"error": True, "message": "Message body cannot be empty — delete it instead."}), 400
     if len(body) > 5000:
