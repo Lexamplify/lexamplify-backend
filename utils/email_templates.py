@@ -51,6 +51,7 @@ def inline_images() -> dict:
 FOOTER_ADDRESS   = "LexAmplify, India"
 INSTAGRAM_URL    = "https://instagram.com/lexamplify"   # TODO:brand
 LINKEDIN_URL     = "https://www.linkedin.com/company/lexamplify"  # TODO:brand
+UNSUBSCRIBE_URL  = "https://app.lexamplify.com/settings/notifications"  # TODO:brand real unsub
 
 _SERIF = "Georgia, 'Times New Roman', Times, serif"
 _SANS  = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
@@ -71,8 +72,23 @@ def _button(label: str, url: str) -> str:
     )
 
 
-def _wrap(preheader: str, content_html: str) -> str:
-    """Wrap inner content in the full branded document shell."""
+def _wrap(preheader: str, content_html: str, *, marketing: bool = False) -> str:
+    """Wrap inner content in the full branded document shell. `marketing=True`
+    swaps the transactional footer note for a subscription/unsubscribe note
+    (required for newsletters and promotional email)."""
+    if marketing:
+        _footer_note = (
+            f'You&rsquo;re receiving this because you subscribed to {BRAND_NAME} '
+            f'updates. &nbsp;<a href="{UNSUBSCRIBE_URL}" style="color:{MUTED};'
+            f'text-decoration:underline;">Unsubscribe</a> &nbsp;&middot;&nbsp; '
+            f'{FOOTER_ADDRESS}'
+        )
+    else:
+        _footer_note = (
+            f'You received this email because an action was taken on your '
+            f'{BRAND_NAME} account. If this wasn&rsquo;t you, you can safely '
+            f'ignore it.'
+        )
     return f"""\
 <!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
@@ -127,8 +143,7 @@ def _wrap(preheader: str, content_html: str) -> str:
                     <a href="mailto:{SUPPORT_EMAIL}" style="color:{GOLD};text-decoration:none;">{SUPPORT_EMAIL}</a>
                   </div>
                   <div style="margin-top:16px;color:#9A917F;font-size:11px;line-height:1.6;">
-                    You received this email because an action was taken on your {BRAND_NAME} account.
-                    If this wasn&rsquo;t you, you can safely ignore it.
+                    {_footer_note}
                   </div>
                 </td>
               </tr>
@@ -250,3 +265,330 @@ def verify_email(verify_link: str, *, name: str | None = None, code: str | None 
         "text": text,
         "html": _wrap("Confirm your email to activate your LexAmplify account.", content),
     }
+
+
+# ── Shared content components ────────────────────────────────────────────────
+
+def _kicker(text: str) -> str:
+    return (f'<div style="font-family:{_SANS};font-size:12px;font-weight:700;'
+            f'letter-spacing:.12em;text-transform:uppercase;color:{NAVY};'
+            f'margin:0 0 10px;">{text}</div>')
+
+
+def _secondary_button(label: str, url: str) -> str:
+    return (
+        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+        f'style="margin:24px 0 6px"><tr><td align="center" '
+        f'style="border:1.5px solid {RULE};border-radius:8px;">'
+        f'<a href="{url}" target="_blank" style="display:inline-block;padding:12px 26px;'
+        f'font-family:{_SANS};font-size:14px;font-weight:600;color:{INK};'
+        f'text-decoration:none;border-radius:8px">{label}</a></td></tr></table>'
+    )
+
+
+def _detail_card(rows: list, *, accent: bool = False) -> str:
+    """rows = [(label, value), ...] rendered as a bordered label/value card."""
+    bar = (f'border-left:3px solid {NAVY};' if accent else '')
+    trs = ''.join(
+        f'<tr>'
+        f'<td style="padding:10px 0;font-family:{_SANS};font-size:13px;color:{MUTED};'
+        f'width:40%;vertical-align:top;border-bottom:1px solid {RULE};">{l}</td>'
+        f'<td style="padding:10px 0;font-family:{_SANS};font-size:14.5px;color:{INK};'
+        f'font-weight:600;vertical-align:top;border-bottom:1px solid {RULE};">{v}</td>'
+        f'</tr>'
+        for l, v in rows
+    )
+    # strip the last border via a wrapper that hides overflow bottom line visually
+    return (
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        f'border="0" style="margin:20px 0 8px;border:1px solid {RULE};{bar}'
+        f'border-radius:10px;background:{PAPER};">'
+        f'<tr><td style="padding:4px 18px;">'
+        f'<table width="100%" cellpadding="0" cellspacing="0" border="0">{trs}</table>'
+        f'</td></tr></table>'
+    )
+
+
+def _article(kicker: str, title: str, excerpt: str, url: str) -> str:
+    return (
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        f'border="0" style="margin:0 0 22px;"><tr><td '
+        f'style="padding:20px;border:1px solid {RULE};border-radius:12px;">'
+        f'<div style="font-family:{_SANS};font-size:11px;font-weight:700;'
+        f'letter-spacing:.1em;text-transform:uppercase;color:{NAVY};margin:0 0 8px;">{kicker}</div>'
+        f'<a href="{url}" target="_blank" style="font-family:{_SERIF};font-size:19px;'
+        f'line-height:1.3;color:{INK};font-weight:700;text-decoration:none;">{title}</a>'
+        f'<p style="margin:8px 0 12px;font-family:{_SANS};font-size:14px;line-height:1.6;'
+        f'color:{MUTED};">{excerpt}</p>'
+        f'<a href="{url}" target="_blank" style="font-family:{_SANS};font-size:13px;'
+        f'font-weight:600;color:{NAVY};text-decoration:none;">Read more &rarr;</a>'
+        f'</td></tr></table>'
+    )
+
+
+def _stat_row(stats: list) -> str:
+    """stats = [(value, label), ...] — compact metric strip."""
+    tds = ''.join(
+        f'<td align="center" style="padding:6px 8px;">'
+        f'<div style="font-family:{_SERIF};font-size:26px;font-weight:700;color:{NAVY};line-height:1;">{v}</div>'
+        f'<div style="font-family:{_SANS};font-size:12px;color:{MUTED};margin-top:6px;">{l}</div></td>'
+        for v, l in stats
+    )
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'border="0" style="margin:22px 0 10px;border:1px solid {RULE};border-radius:12px;'
+            f'background:{PAPER};"><tr><td style="padding:18px 10px;">'
+            f'<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{tds}</tr></table>'
+            f'</td></tr></table>')
+
+
+# ── Case / practice notifications ────────────────────────────────────────────
+
+def case_assigned(*, matter: str, assigned_by: str, role: str = "Lead advocate",
+                  client: str | None = None, cta_url: str = APP_URL, name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    rows = [("Matter", matter)]
+    if client:
+        rows.append(("Client", client))
+    rows += [("Your role", role), ("Assigned by", assigned_by)]
+    content = (
+        _kicker("Matter assigned")
+        + _heading("You&rsquo;ve been assigned a matter")
+        + _p(hello)
+        + _p(f"<strong>{assigned_by}</strong> has assigned you to a matter in "
+             f"{BRAND_NAME}. The details are below.")
+        + _detail_card(rows, accent=True)
+        + _button("Open the matter", cta_url)
+    )
+    text = (f"{hello}\n\n{assigned_by} assigned you to a matter in {BRAND_NAME}.\n"
+            f"Matter: {matter}\n" + (f"Client: {client}\n" if client else "")
+            + f"Your role: {role}\n\nOpen it: {cta_url}\n\n— {BRAND_NAME}")
+    return {"subject": f"You’ve been assigned: {matter}",
+            "text": text,
+            "html": _wrap(f"{assigned_by} assigned you to {matter}.", content)}
+
+
+def hearing_reminder(*, matter: str, court: str, date: str, time: str,
+                     purpose: str | None = None, before: str = "Tomorrow",
+                     cta_url: str = APP_URL, name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    rows = [("Matter", matter), ("Court", court), ("Date", date), ("Time", time)]
+    if purpose:
+        rows.append(("Purpose", purpose))
+    content = (
+        _kicker(f"Hearing &middot; {before}")
+        + _heading("Upcoming hearing")
+        + _p(hello)
+        + _p(f"A reminder that you have a hearing <strong>{before.lower()}</strong>. "
+             "Everything you need is in the matter &mdash; cause list, filings and your drafts.")
+        + _detail_card(rows, accent=True)
+        + _button("Open the matter", cta_url)
+        + _p("Tip: open the matter the night before to review the latest filings "
+             "and your prepared notes.")
+    )
+    text = (f"{hello}\n\nReminder — hearing {before.lower()}.\n"
+            f"Matter: {matter}\nCourt: {court}\nDate: {date}\nTime: {time}\n"
+            + (f"Purpose: {purpose}\n" if purpose else "")
+            + f"\nOpen it: {cta_url}\n\n— {BRAND_NAME}")
+    return {"subject": f"Hearing {before.lower()}: {matter}",
+            "text": text,
+            "html": _wrap(f"{before}: {matter} at {court}, {time}.", content)}
+
+
+def document_ready(*, doc_title: str, matter: str | None = None, kind: str = "draft",
+                   cta_url: str = APP_URL, name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    rows = [("Document", doc_title)]
+    if matter:
+        rows.append(("Matter", matter))
+    rows.append(("Status", "Ready for your review"))
+    content = (
+        _kicker(f"{kind.capitalize()} ready")
+        + _heading(f"Your {kind} is ready")
+        + _p(hello)
+        + _p(f"{BRAND_NAME} has finished preparing your {kind}. Review it, make any "
+             "edits, and it&rsquo;s ready to sign &mdash; every word stays yours.")
+        + _detail_card(rows)
+        + _button(f"Review the {kind}", cta_url)
+    )
+    text = (f"{hello}\n\nYour {kind} is ready in {BRAND_NAME}.\n"
+            f"Document: {doc_title}\n" + (f"Matter: {matter}\n" if matter else "")
+            + f"\nReview it: {cta_url}\n\n— {BRAND_NAME}")
+    return {"subject": f"Your {kind} is ready: {doc_title}",
+            "text": text,
+            "html": _wrap(f"Your {kind} “{doc_title}” is ready to review.", content)}
+
+
+def team_invite(*, firm: str, inviter: str, accept_url: str, name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    content = (
+        _kicker("Invitation")
+        + _heading(f"Join {firm} on {BRAND_NAME}")
+        + _p(hello)
+        + _p(f"<strong>{inviter}</strong> has invited you to join <strong>{firm}</strong> "
+             f"on {BRAND_NAME} &mdash; the AI practice platform for Indian advocates. "
+             "Accept to start collaborating on matters, drafts and hearings.")
+        + _button("Accept invitation", accept_url)
+        + _p("This invitation is personal to you. If you weren&rsquo;t expecting it, "
+             "you can ignore this email.")
+        + _link_fallback(accept_url)
+    )
+    text = (f"{hello}\n\n{inviter} invited you to join {firm} on {BRAND_NAME}.\n"
+            f"Accept: {accept_url}\n\n— {BRAND_NAME}\n{TAGLINE}")
+    return {"subject": f"{inviter} invited you to {firm} on {BRAND_NAME}",
+            "text": text,
+            "html": _wrap(f"{inviter} invited you to join {firm} on LexAmplify.", content)}
+
+
+def weekly_digest(*, week_of: str, stats: list, upcoming: list,
+                  cta_url: str = APP_URL, name: str | None = None) -> dict:
+    """stats = [(value,label),...]; upcoming = [(matter, when_court), ...]."""
+    hello = f"Hi {name}," if name else "Hi there,"
+    up = ''.join(
+        f'<tr><td style="padding:10px 0;border-bottom:1px solid {RULE};">'
+        f'<div style="font-family:{_SANS};font-size:14.5px;color:{INK};font-weight:600;">{m}</div>'
+        f'<div style="font-family:{_SANS};font-size:13px;color:{MUTED};margin-top:2px;">{w}</div>'
+        f'</td></tr>' for m, w in upcoming)
+    content = (
+        _kicker(f"Week of {week_of}")
+        + _heading("Your week in chambers")
+        + _p(hello)
+        + _p("Here&rsquo;s where your practice stands this week.")
+        + _stat_row(stats)
+        + (f'<div style="font-family:{_SERIF};font-size:16px;color:{INK};font-weight:700;'
+           f'margin:26px 0 6px;">Hearings ahead</div>'
+           f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{up}</table>'
+           if upcoming else "")
+        + _button("Open your dashboard", cta_url)
+    )
+    lines = "\n".join(f"- {m}: {w}" for m, w in upcoming)
+    text = (f"{hello}\n\nYour week in chambers (week of {week_of}).\n"
+            + "\n".join(f"{v} {l}" for v, l in stats)
+            + (f"\n\nHearings ahead:\n{lines}" if upcoming else "")
+            + f"\n\nDashboard: {cta_url}\n\n— {BRAND_NAME}")
+    return {"subject": f"Your week in chambers — {week_of}",
+            "text": text,
+            "html": _wrap(f"Your {BRAND_NAME} week: matters, drafts and hearings ahead.", content)}
+
+
+# ── Account / billing ────────────────────────────────────────────────────────
+
+def password_changed(*, name: str | None = None, when: str | None = None,
+                     support_url: str = f"mailto:{SUPPORT_EMAIL}") -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    content = (
+        _kicker("Security")
+        + _heading("Your password was changed")
+        + _p(hello)
+        + _p(f"This is a confirmation that the password on your {BRAND_NAME} account "
+             f"was just changed{(' on ' + when) if when else ''}.")
+        + _p("If this was you, no action is needed. If it <strong>wasn&rsquo;t</strong>, "
+             f"secure your account now and contact us.")
+        + _secondary_button("This wasn&rsquo;t me", support_url)
+    )
+    text = (f"{hello}\n\nYour {BRAND_NAME} password was just changed"
+            + (f" on {when}" if when else "") + ".\n"
+            "If this wasn't you, contact us immediately: " + SUPPORT_EMAIL
+            + f"\n\n— {BRAND_NAME}")
+    return {"subject": f"Your {BRAND_NAME} password was changed",
+            "text": text,
+            "html": _wrap("Confirmation: your LexAmplify password was changed.", content)}
+
+
+def payment_receipt(*, amount: str, plan: str, invoice_no: str, paid_on: str,
+                    period: str | None = None, cta_url: str = f"{APP_URL}/settings/billing",
+                    name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    rows = [("Plan", plan), ("Amount", amount), ("Invoice", invoice_no), ("Paid on", paid_on)]
+    if period:
+        rows.append(("Billing period", period))
+    content = (
+        _kicker("Payment received")
+        + _heading("Thanks &mdash; your payment is confirmed")
+        + _p(hello)
+        + _p(f"We&rsquo;ve received your payment for {BRAND_NAME}. Here&rsquo;s your receipt.")
+        + _detail_card(rows, accent=True)
+        + _secondary_button("View billing", cta_url)
+    )
+    text = (f"{hello}\n\nPayment received for {BRAND_NAME}.\n"
+            f"Plan: {plan}\nAmount: {amount}\nInvoice: {invoice_no}\nPaid on: {paid_on}\n"
+            + (f"Period: {period}\n" if period else "")
+            + f"\nBilling: {cta_url}\n\n— {BRAND_NAME}")
+    return {"subject": f"Payment received — {BRAND_NAME} ({invoice_no})",
+            "text": text,
+            "html": _wrap(f"Receipt: {amount} for {plan}.", content)}
+
+
+def trial_ending(*, days_left: int, plan: str = "Pro", cta_url: str = f"{APP_URL}/settings/billing",
+                 name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    content = (
+        _kicker(f"{days_left} day{'s' if days_left != 1 else ''} left")
+        + _heading(f"Your trial ends in {days_left} day{'s' if days_left != 1 else ''}")
+        + _p(hello)
+        + _p(f"Your {BRAND_NAME} trial is almost up. Add a plan to keep your matters, "
+             "drafts and hearings running without interruption.")
+        + _button(f"Continue on {plan}", cta_url)
+        + _p("Questions about which plan fits your practice? Just reply &mdash; we&rsquo;re happy to help.")
+    )
+    text = (f"{hello}\n\nYour {BRAND_NAME} trial ends in {days_left} day(s).\n"
+            f"Keep going: {cta_url}\n\n— {BRAND_NAME}")
+    return {"subject": f"Your {BRAND_NAME} trial ends in {days_left} day"
+                       f"{'s' if days_left != 1 else ''}",
+            "text": text,
+            "html": _wrap(f"Your trial ends in {days_left} day(s) — keep your chambers running.", content)}
+
+
+# ── Marketing (newsletter + promotions) ──────────────────────────────────────
+
+def newsletter(*, edition: str, intro: str, articles: list,
+               cta_url: str = APP_URL, name: str | None = None) -> dict:
+    """articles = [(kicker, title, excerpt, url), ...]"""
+    hello = f"Hi {name}," if name else "Hi there,"
+    arts = ''.join(_article(k, t, e, u) for k, t, e, u in articles)
+    content = (
+        _kicker(f"The Docket &middot; {edition}")
+        + _heading("The Docket")
+        + _p(hello)
+        + _p(intro)
+        + f'<div style="height:8px;"></div>'
+        + arts
+        + _secondary_button("Read all updates", cta_url)
+    )
+    tlines = "\n".join(f"- {t}: {u}" for _, t, _, u in articles)
+    text = (f"{hello}\n\nThe Docket — {edition}\n\n{intro}\n\n{tlines}\n\n"
+            f"More: {cta_url}\n\n— {BRAND_NAME}\n{TAGLINE}")
+    return {"subject": f"The Docket — {edition}",
+            "text": text,
+            "html": _wrap(intro[:90], content, marketing=True)}
+
+
+def promotion(*, headline: str, body: str, offer: str | None = None,
+              cta_label: str = "Claim offer", cta_url: str = APP_URL,
+              name: str | None = None) -> dict:
+    hello = f"Hi {name}," if name else "Hi there,"
+    offer_block = ""
+    if offer:
+        offer_block = (
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'border="0" style="margin:18px 0 8px;"><tr>'
+            f'<td align="center" style="padding:22px;border:1.5px dashed {NAVY};'
+            f'border-radius:12px;background:{PAPER};">'
+            f'<div style="font-family:{_SERIF};font-size:24px;font-weight:700;color:{NAVY};">{offer}</div>'
+            f'</td></tr></table>'
+        )
+    content = (
+        _kicker("LexAmplify update")
+        + _heading(headline)
+        + _p(hello)
+        + _p(body)
+        + offer_block
+        + _button(cta_label, cta_url)
+        + _p("Prefer fewer emails like this? You can update your preferences any time "
+             "using the link below.")
+    )
+    text = (f"{hello}\n\n{headline}\n\n{body}\n"
+            + (f"\n{offer}\n" if offer else "")
+            + f"\n{cta_label}: {cta_url}\n\n— {BRAND_NAME}\n{TAGLINE}")
+    return {"subject": headline,
+            "text": text,
+            "html": _wrap(body[:90], content, marketing=True)}
