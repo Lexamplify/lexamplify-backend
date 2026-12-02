@@ -13,6 +13,7 @@ Brand details (address, socials, logo) are placeholders flagged TODO:brand —
 swap them when the founder sends the real assets.
 """
 from __future__ import annotations
+import os
 
 # ── Brand tokens (match the /v1 "Chambers" landing) ──────────────────────────
 BRAND_NAME = "LexAmplify"
@@ -33,6 +34,18 @@ SITE_URL      = "https://lexamplify.com"
 SUPPORT_EMAIL = "hello@lexamplify.in"            # TODO:brand confirm support inbox
 # Hosted brand logo (deployed with the frontend to app.lexamplify.com).
 LOGO_URL      = "https://app.lexamplify.com/brand/lexamplify-logo.png"
+# The logo is embedded INLINE (CID) so it renders in Gmail/Outlook without any
+# remote fetch or image-proxy caching. The file ships with the repo (force-
+# tracked under frontend/public/brand), so it is on the box after deploy.
+LOGO_CID      = "lexamplifylogo"
+LOGO_PATH     = os.path.normpath(os.path.join(
+    os.path.dirname(__file__), "..", "frontend", "public", "brand", "lexamplify-logo.png"))
+
+
+def inline_images() -> dict:
+    """{cid: filepath} for images the HTML references as cid:... — passed to
+    utils.mailer.send_email so they attach as inline (multipart/related)."""
+    return {LOGO_CID: LOGO_PATH} if os.path.exists(LOGO_PATH) else {}
 
 # TODO:brand — real registered address + handles when the founder sends them
 FOOTER_ADDRESS   = "LexAmplify, India"
@@ -83,7 +96,7 @@ def _wrap(preheader: str, content_html: str) -> str:
         <tr>
           <td style="padding:4px 8px 22px;">
             <a href="{SITE_URL}" target="_blank" style="text-decoration:none;border:0;outline:none;">
-              <img src="{LOGO_URL}" alt="{BRAND_NAME}" width="188" height="37"
+              <img src="cid:{LOGO_CID}" alt="{BRAND_NAME}" width="188" height="37"
                    style="display:block;width:188px;height:auto;max-width:188px;border:0;outline:none;" />
             </a>
           </td>

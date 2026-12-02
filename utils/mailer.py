@@ -13,6 +13,7 @@ import os
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
 
 SMTP_HOST = os.getenv("SMTP_HOST")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
@@ -27,21 +28,39 @@ def _from_header() -> str:
     return f"{MAIL_FROM_NAME} <{MAIL_FROM}>" if MAIL_FROM_NAME else MAIL_FROM
 
 
-def send_email(to_email: str, subject: str, body: str, html: str | None = None) -> bool:
+def send_email(to_email: str, subject: str, body: str, html: str | None = None,
+               inline_images: dict | None = None) -> bool:
     """Send an email. If `html` is given, sends multipart/alternative with the
-    plain-text `body` as fallback. Returns True on success, False otherwise."""
+    plain-text `body` as fallback. If `inline_images` ({cid: filepath}) is
+    given, the HTML part is wrapped in multipart/related and each image is
+    attached inline (referenced in the HTML as src="cid:<cid>"). Returns True
+    on success, False otherwise."""
     if not SMTP_HOST or not SMTP_USER or not SMTP_PASSWORD:
         print(f"[mailer] SMTP not configured — would send to {to_email}: {subject}\n{body}")
         return False
     try:
         if html:
-            msg = MIMEMultipart("alternative")
+            alt = MIMEMultipart("alternative")
+            # Order matters: last part is the preferred one for the client.
+            alt.attach(MIMEText(body, "plain", "utf-8"))
+            alt.attach(MIMEText(html, "html", "utf-8"))
+            if inline_images:
+                msg = MIMEMultipart("related")
+                msg.attach(alt)
+                for cid, path in inline_images.items():
+                    try:
+                        with open(path, "rb") as fh:
+                            img = MIMEImage(fh.read())
+                        img.add_header("Content-ID", f"<{cid}>")
+                        img.add_header("Content-Disposition", "inline", filename=os.path.basename(path))
+                        msg.attach(img)
+                    except Exception as ie:
+                        print(f"[mailer] inline image '{cid}' skipped: {ie}")
+            else:
+                msg = alt
             msg["Subject"] = subject
             msg["From"] = _from_header()
             msg["To"] = to_email
-            # Order matters: last part is the preferred one for the client.
-            msg.attach(MIMEText(body, "plain", "utf-8"))
-            msg.attach(MIMEText(html, "html", "utf-8"))
         else:
             msg = MIMEText(body, "plain", "utf-8")
             msg["Subject"] = subject

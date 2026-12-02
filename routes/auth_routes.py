@@ -820,6 +820,7 @@ def forgot_password():
             _subject = _mail["subject"]
             _body = _mail["text"]       # plain-text fallback
             _html = _mail["html"]       # branded HTML
+            _inline = _mail_tpl.inline_images()   # inline logo (CID)
 
             # PRODUCTION: send ASYNCHRONOUSLY so the handler returns in constant
             # time whether or not the account exists — a synchronous SMTP
@@ -830,9 +831,9 @@ def forgot_password():
             # read the captured mail deterministically.
             if os.getenv("AUTH_EMAIL_ASYNC", "true").lower() != "false":
                 import threading
-                threading.Thread(target=send_email, args=(email, _subject, _body, _html), daemon=True).start()
+                threading.Thread(target=send_email, args=(email, _subject, _body, _html, _inline), daemon=True).start()
             else:
-                mail_sent = send_email(email, _subject, _body, _html)
+                mail_sent = send_email(email, _subject, _body, _html, _inline)
                 if not mail_sent and is_dev:
                     print(f"[forgot_password] SMTP not configured — reset link for {email} was only logged, not emailed.")
                     return jsonify({
@@ -851,6 +852,48 @@ def forgot_password():
         # must not become a third distinguishable response an enumeration
         # attack could key off.
         return jsonify(GENERIC_MESSAGE), 200
+
+
+# ── Email template preview (temporary, for the founder demo) ─────────────────
+# Sends the branded transactional templates with demo data to a SMALL fixed
+# allowlist of addresses. Token-gated AND allowlisted, so even if the token
+# leaks it can only ever email these known inboxes (no spam vector). Remove
+# once the founder demo is done.
+_EMAIL_PREVIEW_TOKEN = "lexamplify-founder-demo"
+_EMAIL_PREVIEW_ALLOWLIST = {
+    "sharan1114411@gmail.com",
+    "saurabhbishnoi9@gmail.com",
+}
+
+
+@auth_bp.route('/email-preview', methods=['POST'])
+@limiter.limit("20/hour")
+def email_preview():
+    data = request.get_json(silent=True) or {}
+    if (data.get('token') or '') != _EMAIL_PREVIEW_TOKEN:
+        return jsonify({"error": "forbidden"}), 403
+    email = (data.get('email') or '').strip().lower()
+    if email not in _EMAIL_PREVIEW_ALLOWLIST:
+        return jsonify({"error": "email not allowlisted for preview"}), 403
+
+    name = (data.get('name') or 'Counsel').strip()
+    which = data.get('templates') or ['reset', 'welcome', 'verify']
+    inline = _mail_tpl.inline_images()
+    demo_reset = "https://app.lexamplify.com/login?resetToken=DEMO.PREVIEW.TOKEN"
+    demo_verify = "https://app.lexamplify.com/verify?token=DEMO.PREVIEW.TOKEN"
+    builders = {
+        'reset':   lambda: _mail_tpl.password_reset(demo_reset, name=name),
+        'welcome': lambda: _mail_tpl.welcome(name=name),
+        'verify':  lambda: _mail_tpl.verify_email(demo_verify, name=name, code="482 139"),
+    }
+    sent = {}
+    for key in which:
+        b = builders.get(key)
+        if not b:
+            continue
+        m = b()
+        sent[key] = bool(send_email(email, m['subject'], m['text'], m['html'], inline))
+    return jsonify({"sent": sent, "to": email}), 200
 
 
 @auth_bp.route('/reset-password', methods=['POST'])
