@@ -15,9 +15,14 @@
   --ink:        #1C1813;
   --ink-soft:   #4A4238;
   --ink-faint:  #7A7063;
-  --gold:       #B0894B;
-  --gold-deep:  #8A6A34;
-  --gold-wash:  #EFE3CB;
+  /* Brand navy is the primary accent (from the LexAmplify logo). The gold
+     tokens are repointed to navy so existing usages become navy; a warm
+     --gold-touch is kept for a single emphasis accent. */
+  --gold:       #03185D;
+  --gold-deep:  #0A2A78;
+  --gold-wash:  #E7EAF4;
+  --gold-touch:      #B0894B;
+  --gold-touch-deep: #8A6A34;
   --rule:       #DED4C2;
   --night:      #1C1813;
   --font-serif: 'Fraunces', Georgia, 'Times New Roman', serif;
@@ -86,7 +91,7 @@
   font-family: var(--font-serif); font-weight: 500; letter-spacing: -.02em;
   font-size: clamp(38px, 5vw, 62px); line-height: 1.04; margin: 0 0 24px; color: var(--ink);
 }
-.v1l-hero__title em { font-style: italic; color: var(--gold-deep); }
+.v1l-hero__title em { font-style: italic; color: var(--gold-touch-deep); }
 .v1l-hero__sub { font-size: 18px; line-height: 1.62; color: var(--ink-soft); max-width: 30em; margin: 0 0 32px; }
 .v1l-hero__cta { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 30px; }
 .v1l-hero__trust { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--ink-faint); }

@@ -17,9 +17,15 @@
   --muted:     #6F6C60;
   --night:     #141310;
   --night-2:   #1E1C17;
-  --gold:      #C99A3E;
-  --gold-br:   #E0B457;
-  --gold-soft: #F3E7C8;
+  /* Brand navy is the primary accent (from the LexAmplify logo). --gold is
+     repointed to navy so the bulk of accents become navy; --gold-br keeps a
+     warm gold for the few dark-background "touch" moments (hero headline,
+     nav mark, mock tag). See the brand-override block at the end of the file. */
+  --gold:      #03185D;
+  --gold-deep: #02103F;
+  --gold-br:   #CF9F42;
+  --gold-soft: #E7EAF4;
+  --navy:      #03185D;
   --line:      #E8E6DE;
   --line-d:    #312E26;
   --radius:    16px;
@@ -251,3 +257,15 @@
   .v2l-foot__grid { grid-template-columns: 1fr; gap: 26px; }
   .v2l-final__box { padding: 52px 24px; }
 }
+
+/* ── Brand overrides: navy primary + gold touch ──────────────────────────────
+   --gold is now navy. These rules (a) keep text legible where navy became a
+   fill behind dark text, and (b) preserve a warm gold accent on the dark-band
+   "touch" moments where navy wouldn't read. */
+.v2l__btn--gold { color: #fff; }
+.v2l__btn--gold:hover { background: var(--gold-deep); box-shadow: 0 12px 28px -14px rgba(3,24,93,.55); }
+.v2l-plan__badge { color: #fff; }
+/* Hero headline stays warm gold — the signature touch, readable on the dark band */
+.v2l-hero__title .g { background: linear-gradient(100deg, #E7C77A, var(--gold-br)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+/* Footer social hover + nav mark keep gold so they read on the dark footer */
+.v2l-foot__socials a:hover { border-color: var(--gold-br); color: var(--gold-br); }
