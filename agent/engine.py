@@ -374,5 +374,18 @@ def _summarize(results):
             notes.append((f"You have **{len(cs)}** client(s):\n" + "\n".join(f"- {c.get('name', '')}" for c in cs[:25])) if cs else "No clients on record yet.")
         # Generic text/answer field some tools return.
         elif out.get("answer") or out.get("text") or out.get("summary"):
-            notes.append(str(out.get("answer") or out.get("text") or out.get("summary")))
+            body = str(out.get("answer") or out.get("text") or out.get("summary") or "").strip()
+            # Legal research cites sources by [S1], [S2]… which only resolve on the Research
+            # page's source cards. In chat those markers are orphaned, so append a Sources
+            # list mapping each ref to its case — surfacing the grounding instead of noise.
+            srcs = out.get("sources") or []
+            if body and srcs:
+                src_lines = ["", "**Sources**"]
+                for s in srcs:
+                    ref = s.get("ref") or ""
+                    title = s.get("title") or s.get("case_id") or "source"
+                    yr = f" ({s['year']})" if s.get("year") else ""
+                    src_lines.append(f"- {('[' + ref + '] ') if ref else ''}{title}{yr}")
+                body = body + "\n" + "\n".join(src_lines)
+            notes.append(body)
     return "\n\n".join(n for n in notes if n) or "Done. All steps completed and verified."
