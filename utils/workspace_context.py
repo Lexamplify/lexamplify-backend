@@ -208,7 +208,14 @@ def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = Fa
                         "placeholders for the advocate or the firm — those are known. Include ONLY the "
                         "contact details listed above; if a detail is not listed (phone, address, bar "
                         "enrolment number), OMIT that line entirely — never invent a phone number, "
-                        "address, enrolment number or any other detail that is not in this brief.")
+                        "address, enrolment number or any other detail that is not in this brief.\n\n"
+                        "**Also fill the document's caption, addressee and party names from the matter "
+                        "details in this brief** — the case title, case number, court and the opposing "
+                        "party are given under 'Cases on file for this client' and 'Parties'. Do NOT "
+                        "placeholder a party name, case number or court that this brief provides (e.g. "
+                        "use the named opposing party, not `[Opposite Party's Name]`). Leave a "
+                        "placeholder only for a fact genuinely absent from the brief, such as the "
+                        "opposing party's postal address.")
                 parts.append(block)
         except Exception:
             pass
@@ -235,7 +242,7 @@ def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = Fa
         # Pipeline item 1: list all open cases for this client.
         try:
             cases = conn.execute(
-                "SELECT title, case_no, court, case_type, status "
+                "SELECT title, case_no, court, case_type, status, opposite_party, next_action, next_action_due "
                 "FROM lpms_cases WHERE workspace_id = ? AND archived_at IS NULL "
                 "ORDER BY updated_at DESC LIMIT 10",
                 (wid,),
@@ -246,6 +253,12 @@ def build_workspace_context(workspace_id: int | None, *, for_drafting: bool = Fa
                     bits = [cs["title"] or "(untitled)"]
                     if cs["case_no"]: bits.append(f"({cs['case_no']})")
                     if cs["court"]: bits.append(f"— {cs['court']}")
+                    # Surface the opposing party + next step so a draft fills the caption,
+                    # addressee and party names from the matter instead of placeholdering them.
+                    if cs["opposite_party"]: bits.append(f"· opposing party: {cs['opposite_party']}")
+                    if cs["next_action"]:
+                        due = f" (due {cs['next_action_due']})" if cs["next_action_due"] else ""
+                        bits.append(f"· next: {_trim(cs['next_action'], 120)}{due}")
                     lines.append("  - " + " ".join(bits))
                 parts.append("**Cases on file for this client:**\n" + "\n".join(lines))
         except Exception:
