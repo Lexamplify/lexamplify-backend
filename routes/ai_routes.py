@@ -592,6 +592,10 @@ def run_simulation():
             "may be cited directly by section number — these are reliable.\n"
             "6. Format every case citation as 'Party A v. Party B (year) reporter citation' "
             "so it can be auto-verified downstream.\n"
+            "7. NEVER cite the INSTANT case (the matter now before this court — the parties in "
+            "the brief above) as a precedent or authority. It is the case being argued, not a "
+            "prior judgment; citing it as authority is a logical error. Only cite OTHER, earlier "
+            "decisions.\n"
         )
 
         verified_cases_json = json.dumps(tavily_results, indent=2) if tavily_results else "(none — rely on doctrine and statute only)"
