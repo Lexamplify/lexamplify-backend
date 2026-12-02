@@ -314,6 +314,33 @@ export default function CourtResources() {
       || String(b.kind || '').toLowerCase().includes(q));
   }, [bars, barQ]);
 
+  // Official-portal links for the selected High Court, in display order.
+  // Only links the backend actually set (non-empty http URLs) are shown.
+  const hcLinks = useMemo(() => {
+    const hc = hcDetail?.hc || {};
+    const defs = [
+      { k: 'url', label: 'Official website', meta: 'Court portal', Icon: Ic.Shield },
+      { k: 'causelist', label: 'Cause lists', meta: 'Daily cause list', Icon: Ic.Calendar },
+      { k: 'casestatus', label: 'Case status', meta: 'Track a matter', Icon: Ic.Search },
+      { k: 'efiling', label: 'e-Filing', meta: 'File online', Icon: Ic.Doc },
+      { k: 'orders', label: 'Orders', meta: 'Recent orders', Icon: Ic.Doc },
+      { k: 'judgments', label: 'Judgments', meta: 'Reported judgments', Icon: Ic.Scale },
+      { k: 'epass', label: 'Entry e-Pass', meta: 'Court entry pass', Icon: Ic.Link },
+      { k: 'displayboard', label: 'Display board', meta: 'Live court board', Icon: Ic.Link },
+      { k: 'ecourts', label: 'eCourts services', meta: 'National portal', Icon: Ic.Link },
+    ];
+    return defs
+      .map((d) => ({ ...d, url: hc[d.k] }))
+      .filter((d) => typeof d.url === 'string' && d.url.startsWith('http'));
+  }, [hcDetail]);
+
+  // Forms are a shared bundle; show a court's own forms plus the universal
+  // ones (Supreme Court / eCourts / District Courts), not another court's.
+  const shownForms = useMemo(() => {
+    const generic = (c) => /supreme|district|ecourt/i.test(String(c || ''));
+    return (hcDetail?.forms || []).filter((f) => generic(f.court) || sameCourt(f.court, selectedHc?.name));
+  }, [hcDetail, selectedHc]);
+
   const errMsg = (s) => (s.startsWith('error:') ? s.slice(6) : '');
 
   // ── District Courts ────────────────────────────────────────────────────
@@ -489,12 +516,33 @@ export default function CourtResources() {
                   </Empty>
                 ) : (
                   <div className="lx-stack" style={{ gap: 26 }}>
+                    {hcLinks.length > 0 && (
+                      <section>
+                        <div className="lx-section-head" style={{ marginBottom: 12 }}>
+                          <h3 style={{ fontSize: 15 }}>Official resources</h3>
+                          {hcDetail.hc?.jurisdiction && <span className="lx-item__meta">{hcDetail.hc.jurisdiction}</span>}
+                        </div>
+                        <div className="lx-list">
+                          {hcLinks.map((l) => (
+                            <div className="lx-item" key={l.k} onClick={() => openExternal(l.url)} style={{ cursor: 'pointer' }}>
+                              <div className="lx-item__ico"><l.Icon size={18} /></div>
+                              <div className="lx-item__body">
+                                <div className="lx-item__title">{l.label}</div>
+                                <div className="lx-item__meta">{l.meta}</div>
+                              </div>
+                              <Ic.Arrow size={15} />
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
                     <section>
                       <div className="lx-section-head" style={{ marginBottom: 12 }}>
                         <h3 style={{ fontSize: 15 }}>Judges roster</h3>
                         <span className="lx-item__meta">{hcDetail.judges.length} sitting</span>
                       </div>
-                      {hcDetail.judges.length === 0 ? <Empty icon={Ic.Users} title="No roster loaded">This court’s sitting roster isn’t available yet.</Empty> : (
+                      {hcDetail.judges.length === 0 ? <Empty icon={Ic.Users} title="Roster on the official court site">The live Supreme Court and Delhi High Court rosters are on the Judges tab. For this court, the current sitting roster is published on its official website and the eCourts portal linked above.</Empty> : (
                         <div className="lx-list">
                           {hcDetail.judges.map((j, i) => {
                             const hasVc = typeof j.vc === 'string' && j.vc.startsWith('http');
@@ -516,11 +564,11 @@ export default function CourtResources() {
                       )}
                     </section>
 
-                    {hcDetail.forms.length > 0 && (
+                    {shownForms.length > 0 && (
                       <section>
                         <div className="lx-section-head" style={{ marginBottom: 12 }}><h3 style={{ fontSize: 15 }}>Forms &amp; templates</h3></div>
                         <div className="lx-list">
-                          {hcDetail.forms.map((f, i) => (
+                          {shownForms.map((f, i) => (
                             <div className="lx-item" key={i} onClick={() => openDoc(f.url, f.name)} style={{ cursor: f.url ? 'pointer' : 'default' }}>
                               <div className="lx-item__ico"><Ic.Doc size={18} /></div>
                               <div className="lx-item__body">
