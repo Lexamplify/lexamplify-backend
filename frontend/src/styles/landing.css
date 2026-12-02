@@ -217,13 +217,18 @@
   background: linear-gradient(180deg, var(--lx-gold-tint) 0%, var(--paper) 60%);
   box-shadow: var(--lx-shadow-2);
   transform: translateY(-6px);
+  /* the badge now sits inside the card top (the card is overflow:hidden to
+     contain the shimmer sweep, which clipped a top:-12px badge on every
+     breakpoint) — reserve room so it clears the plan name. */
+  padding-top: 46px;
 }
-@media (max-width: 900px) { .lx-plan--featured { transform: none; } }
+@media (max-width: 900px) { .lx-plan--featured { transform: none; margin-top: 12px; } }
 .lx-plan__badge {
-  position: absolute; top: -12px; left: 50%; transform: translateX(-50%);
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
   background: var(--accent); color: var(--on-accent);
   font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
   padding: 6px 12px; border-radius: 999px; font-weight: 700;
+  white-space: nowrap;
 }
 .lx-plan__name {
   font-family: var(--font-mono); font-size: 11px;

@@ -268,3 +268,119 @@
   90%  { opacity: .4; }
   100% { opacity: 0; transform: translate(30px, -110vh) scale(1.4); }
 }
+
+/* ============================================================
+   §02 FOURTEEN TOOLS — showcase motion enhancements
+   Loaded last, so these win over feature-showcase.css /
+   landing-polish.css. Desktop-only in effect: the pinned device
+   and meter are display:none below 980px (see showcase-rich.css),
+   so these only animate on the pinned-scroll desktop experience.
+   ============================================================ */
+
+/* ── Cinematic scene crossfade ─────────────────────────────
+   Incoming scene lifts up out of a soft blur; outgoing settles
+   back. Scoped to .fshow__scene so the mobile card grid is
+   untouched. */
+.fshow__scene .fsc {
+  transform: scale(.965) translateY(14px);
+  filter: blur(6px);
+  transition:
+    opacity .62s cubic-bezier(.33,.08,.1,1),
+    transform .74s cubic-bezier(.33,.08,.1,1),
+    filter .55s ease;
+  will-change: opacity, transform, filter;
+}
+.fshow__scene .fsc.is-on {
+  transform: scale(1) translateY(0);
+  filter: blur(0);
+}
+
+/* ── Chrome title crossfade (re-mounts on active change) ──── */
+.fshow__chrome-title {
+  animation: fshowTitleIn .5s cubic-bezier(.33,.08,.1,1) both;
+}
+@keyframes fshowTitleIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Progress meter under the device ───────────────────────
+   Replaces landing-polish's decorative hanging line with a real
+   "N / 14" progress bar that fills as you scroll. */
+.fshow__pin::after { display: none; }
+.fshow__meter {
+  margin-top: 26px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "count track" "count label";
+  align-items: center;
+  column-gap: 16px; row-gap: 6px;
+}
+.fshow__meter-count {
+  grid-area: count;
+  font-family: var(--font-serif); line-height: 1;
+  display: flex; align-items: baseline; gap: 3px;
+}
+.fshow__meter-cur {
+  font-size: 30px; font-weight: 600; color: var(--accent-ink);
+  display: inline-block;
+  animation: fshowCountPop .5s cubic-bezier(.3,.9,.3,1) both;
+}
+.fshow__meter-tot {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: .14em;
+  color: var(--muted);
+}
+.fshow__meter-track {
+  grid-area: track;
+  position: relative; height: 3px; border-radius: 3px;
+  background: color-mix(in srgb, var(--rule) 85%, transparent);
+  overflow: hidden;
+}
+.fshow__meter-fill {
+  position: absolute; inset: 0; transform-origin: left;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-ink));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
+  transition: transform .62s cubic-bezier(.4,.1,.1,1);
+}
+.fshow__meter-label {
+  grid-area: label;
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: fshowTitleIn .5s ease both;
+}
+@keyframes fshowCountPop {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Active row emphasis (desktop pinned-scroll only) ──────── */
+@media (min-width: 981px) {
+  .fshow__num {
+    transition: letter-spacing .45s ease, color .45s ease;
+  }
+  .fshow__row.is-on .fshow__num {
+    letter-spacing: .36em; color: var(--accent-ink);
+  }
+  .fshow__t { transition: transform .5s cubic-bezier(.4,.1,.1,1); }
+  .fshow__row.is-on .fshow__t { transform: translateX(3px); }
+  /* smoother dim/undim than the base opacity-only step */
+  .fshow__row {
+    transition: opacity .55s ease, padding-left .4s ease, transform .55s cubic-bezier(.4,.1,.1,1);
+  }
+}
+
+/* ── Respect reduced-motion ───────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .fshow__scene .fsc {
+    filter: none !important;
+    transform: none !important;
+    transition: opacity .3s ease !important;
+  }
+  .fshow__chrome-title,
+  .fshow__meter-cur,
+  .fshow__meter-label { animation: none !important; }
+  .fshow__meter-fill { transition: none !important; }
+  .fshow__row.is-on .fshow__t { transform: none !important; }
+}

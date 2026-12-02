@@ -28,6 +28,44 @@ const FEATURES = [
 export default function FeatureShowcase() {
   const [active, setActive] = useState(0);
   const rowRefs = useRef([]);
+  const stageRef = useRef(null);
+  const deviceRef = useRef(null);
+
+  // On phones/tablets the device can't fit at its native size, so we scale it
+  // to the column width inside a clipping "stage". The device is designed at
+  // 440px wide; we measure its natural height (aspect-ratio ~5/4.1) and set the
+  // stage height to the scaled height so the layout collapses cleanly. Desktop
+  // (>980px) clears the inline styles and keeps the native pinned-scroll layout.
+  useEffect(() => {
+    const DESIGN_W = 600; // the scenes' native width (>= the widest scene, the
+                          // Vault doc grid) — scaled down so nothing crops.
+    const mq = window.matchMedia('(max-width: 980px)');
+    const stage = stageRef.current;
+    const dev = deviceRef.current;
+    if (!stage || !dev) return undefined;
+    const apply = () => {
+      if (!mq.matches) {
+        dev.style.transform = '';
+        stage.style.height = '';
+        return;
+      }
+      const w = stage.clientWidth;
+      const s = Math.min(1, w / DESIGN_W);
+      const scaledW = DESIGN_W * s;
+      const offsetX = Math.max(0, (w - scaledW) / 2);
+      const natH = dev.offsetHeight; // unscaled; transform doesn't affect layout
+      dev.style.transform = `translateX(${offsetX}px) scale(${s})`;
+      stage.style.height = `${natH * s}px`;
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(stage);
+    mq.addEventListener?.('change', apply);
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener?.('change', apply);
+    };
+  }, []);
 
   useEffect(() => {
     const io = new IntersectionObserver((entries) => {
@@ -54,18 +92,34 @@ export default function FeatureShowcase() {
         <div className="fshow__grid">
           {/* Left: pinned device mock showing the active feature's animation */}
           <aside className="fshow__pin">
-            <div className="fshow__device">
-              <div className="fshow__chrome">
-                <span /><span /><span />
-                <div className="fshow__chrome-title">{FEATURES[active].n} · {FEATURES[active].t}</div>
+            <div className="fshow__stage" ref={stageRef}>
+              <div className="fshow__device" ref={deviceRef}>
+                <div className="fshow__chrome">
+                  <span /><span /><span />
+                  <div className="fshow__chrome-title" key={active}>{FEATURES[active].n} · {FEATURES[active].t}</div>
+                </div>
+                <div className="fshow__scene">
+                  {FEATURES.map((f, i) => (
+                    <div key={f.k} className={`fsc fsc--${f.k} ${active === i ? 'is-on' : ''}`} aria-hidden={active !== i}>
+                      <FeatureAnim k={f.k} on={active === i} />
+                    </div>
+                  ))}
+                </div>
               </div>
-              <div className="fshow__scene">
-                {FEATURES.map((f, i) => (
-                  <div key={f.k} className={`fsc fsc--${f.k} ${active === i ? 'is-on' : ''}`} aria-hidden={active !== i}>
-                    <FeatureAnim k={f.k} on={active === i} />
-                  </div>
-                ))}
+            </div>
+            {/* Progress meter — fills as you scroll through the 14 tools */}
+            <div className="fshow__meter" aria-hidden="true">
+              <div className="fshow__meter-count">
+                <span className="fshow__meter-cur" key={active}>{FEATURES[active].n}</span>
+                <span className="fshow__meter-tot">/ 14</span>
               </div>
+              <div className="fshow__meter-track">
+                <div
+                  className="fshow__meter-fill"
+                  style={{ transform: `scaleX(${(active + 1) / FEATURES.length})` }}
+                />
+              </div>
+              <div className="fshow__meter-label">{FEATURES[active].t}</div>
             </div>
           </aside>
 
