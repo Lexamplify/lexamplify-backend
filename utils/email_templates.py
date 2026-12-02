@@ -560,7 +560,8 @@ def newsletter(*, edition: str, intro: str, articles: list,
             f"More: {cta_url}\n\n— {BRAND_NAME}\n{TAGLINE}")
     return {"subject": f"The Docket — {edition}",
             "text": text,
-            "html": _wrap(intro[:90], content, marketing=True)}
+            "html": _wrap(intro[:90], content, marketing=True),
+            "list_unsubscribe": UNSUBSCRIBE_URL}
 
 
 def promotion(*, headline: str, body: str, offer: str | None = None,
@@ -592,4 +593,5 @@ def promotion(*, headline: str, body: str, offer: str | None = None,
             + f"\n{cta_label}: {cta_url}\n\n— {BRAND_NAME}\n{TAGLINE}")
     return {"subject": headline,
             "text": text,
-            "html": _wrap(body[:90], content, marketing=True)}
+            "html": _wrap(body[:90], content, marketing=True),
+            "list_unsubscribe": UNSUBSCRIBE_URL}

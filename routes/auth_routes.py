@@ -940,7 +940,8 @@ def email_preview():
         if not b:
             continue
         m = b()
-        sent[key] = bool(send_email(email, m['subject'], m['text'], m['html'], inline))
+        sent[key] = bool(send_email(email, m['subject'], m['text'], m['html'], inline,
+                                    list_unsubscribe=m.get('list_unsubscribe')))
     return jsonify({"sent": sent, "count": len(sent), "to": email}), 200
 
 
