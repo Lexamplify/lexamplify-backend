@@ -18,17 +18,21 @@ from __future__ import annotations
 BRAND_NAME = "LexAmplify"
 TAGLINE    = "The AI practice platform for Indian advocates"
 
-INK   = "#1C1813"   # near-black ink
-GOLD  = "#B0894B"   # single accent
-PAPER = "#F6F1E8"   # warm paper (page bg)
+INK   = "#1C1B17"   # near-black ink (brand wordmark)
+NAVY  = "#03185D"   # brand navy — single accent (from the logo mark)
+GOLD  = NAVY        # back-compat alias: accent is now brand navy, not gold
+GREY  = "#8C8C8C"   # brand grey (from the logo mark)
+PAPER = "#F6F2EA"   # warm paper (page bg)
 CARD  = "#FFFFFF"   # content card
-MUTED = "#6B6459"   # secondary text
-RULE  = "#E7DDCB"   # hairlines
-DARK  = "#1C1813"   # dark footer band
+MUTED = "#5F5A52"   # secondary text
+RULE  = "#E7DECF"   # hairlines
+DARK  = "#1C1B17"   # dark footer band
 
 APP_URL       = "https://app.lexamplify.com"
 SITE_URL      = "https://lexamplify.com"
 SUPPORT_EMAIL = "hello@lexamplify.in"            # TODO:brand confirm support inbox
+# Hosted brand logo (deployed with the frontend to app.lexamplify.com).
+LOGO_URL      = "https://app.lexamplify.com/brand/lexamplify-logo.png"
 
 # TODO:brand — real registered address + handles when the founder sends them
 FOOTER_ADDRESS   = "LexAmplify, India"
@@ -44,11 +48,11 @@ def _button(label: str, url: str) -> str:
     return (
         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
         f'style="margin:28px 0 8px">'
-        f'<tr><td align="center" bgcolor="{INK}" '
-        f'style="border-radius:8px;background:{INK}">'
+        f'<tr><td align="center" bgcolor="{NAVY}" '
+        f'style="border-radius:8px;background:{NAVY}">'
         f'<a href="{url}" target="_blank" '
         f'style="display:inline-block;padding:14px 30px;font-family:{_SANS};'
-        f'font-size:15px;font-weight:600;color:#F6F1E8;text-decoration:none;'
+        f'font-size:15px;font-weight:600;color:#FFFFFF;text-decoration:none;'
         f'letter-spacing:.2px;border-radius:8px">{label} &nbsp;&rarr;</a>'
         f'</td></tr></table>'
     )
@@ -78,21 +82,10 @@ def _wrap(preheader: str, content_html: str) -> str:
         <!-- Header -->
         <tr>
           <td style="padding:4px 8px 22px;">
-            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-              <tr>
-                <td style="vertical-align:middle;">
-                  <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                    <tr>
-                      <td width="38" height="38" align="center" valign="middle"
-                          style="width:38px;height:38px;border:1.5px solid {GOLD};border-radius:50%;
-                                 font-family:{_SERIF};font-size:18px;color:{GOLD};font-weight:700;">L</td>
-                      <td style="padding-left:12px;font-family:{_SERIF};font-size:21px;
-                                 color:{INK};font-weight:700;letter-spacing:.3px;">{BRAND_NAME}</td>
-                    </tr>
-                  </table>
-                </td>
-              </tr>
-            </table>
+            <a href="{SITE_URL}" target="_blank" style="text-decoration:none;border:0;outline:none;">
+              <img src="{LOGO_URL}" alt="{BRAND_NAME}" width="188" height="37"
+                   style="display:block;width:188px;height:auto;max-width:188px;border:0;outline:none;" />
+            </a>
           </td>
         </tr>
 

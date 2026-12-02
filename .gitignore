@@ -111,3 +111,7 @@ Claude outputs/
 # The WordCraft editor bundle is a real source asset the build needs (public/ is otherwise ignored).
 !frontend/public/wordcraft/
 !frontend/public/wordcraft/**
+
+# Brand assets (logo) served statically for transactional emails + the app.
+!frontend/public/brand/
+!frontend/public/brand/**
