@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { sanitizeHtml } from '../utils/richText';
 import * as Ic from '../icons.jsx';
 import Modal from '../components/Modal.jsx';
 import ShareToCaseModal from '../components/collab/ShareToCaseModal.jsx';
@@ -501,7 +502,7 @@ function PreviewModal({ id, fallbackTitle, onClose }) {
           ) : (
             <div style={{ background: 'var(--bg-card)', border: '1px solid var(--rule)', borderRadius: 12, padding: '28px 32px', fontFamily: 'var(--font-serif)', lineHeight: 1.85, fontSize: 14, color: 'var(--ink)', maxHeight: '48vh', overflowY: 'auto' }}>
               {data?.html ? (
-                <div dangerouslySetInnerHTML={{ __html: data.html }} />
+                <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(data.html) }} />
               ) : data?.text ? (
                 <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{data.text}</p>
               ) : (

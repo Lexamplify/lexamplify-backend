@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { sanitizeHtml } from '../../utils/richText';
 import { getSession, getVersion, restoreVersion } from '../../services/draftApi.js';
 import DocCompare from './DocCompare.jsx';
 
@@ -107,7 +108,7 @@ function VersionHistory({ docId, bridge }) {
               </div>
             </div>
             <div className="ads-vh__preview-body"
-              dangerouslySetInnerHTML={{ __html: preview.document?.html || '<p>No content</p>' }}
+              dangerouslySetInnerHTML={{ __html: sanitizeHtml(preview.document?.html) || '<p>No content</p>' }}
             />
           </div>
         </div>

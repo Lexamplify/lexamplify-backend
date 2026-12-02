@@ -48,6 +48,19 @@ export function renderRich(text) {
   return DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'data-tex', 'data-display'] });
 }
 
+// Sanitise ALREADY-rendered HTML (editor/draft/document/preview content) without
+// the Markdown pass. Strips <script>, inline event handlers (onerror/onclick…)
+// and javascript: URLs while preserving rich formatting — tags, inline styles,
+// tables, images, data-attributes. Use for any dangerouslySetInnerHTML whose
+// source is user-authored HTML (draft versions, document previews, shared
+// library, conflict context) so one user's content can't XSS another.
+export function sanitizeHtml(html) {
+  return DOMPurify.sanitize(String(html == null ? '' : html), {
+    ADD_ATTR: ['target'],
+    ALLOW_DATA_ATTR: true,
+  });
+}
+
 // ── KaTeX from CDN, loaded once ────────────────────────────────────────────
 let katexPromise = null;
 function loadKatex() {

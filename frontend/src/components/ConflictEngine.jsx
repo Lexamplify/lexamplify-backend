@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { sanitizeHtml } from '../utils/richText';
 import { runConflictCheck, analyzeConflicts, saveClearanceMemo, exportScheduleOfDiscrepanciesDocx } from '../services/api';
 import { getSharedFiles, subscribeSharedFiles } from '../utils/sharedWorkspaceStore';
 import { useModuleHandoff } from '../utils/moduleHandoff';
@@ -2463,14 +2464,14 @@ to accept the matter.
                               <span>{(activeConflict.docA.name || activeConflict.docA.file).toUpperCase()}</span>
                               {activeConflict.docA.page && <span>{activeConflict.docA.page}</span>}
                             </div>
-                            <div className="source-ctx-text" dangerouslySetInnerHTML={{ __html: activeConflict.docA.context || activeConflict.docA.quote }} />
+                            <div className="source-ctx-text" dangerouslySetInnerHTML={{ __html: sanitizeHtml(activeConflict.docA.context || activeConflict.docA.quote) }} />
                           </div>
                           <div className="source-ctx">
                             <div className="source-ctx-head">
                               <span>{(activeConflict.docB.name || activeConflict.docB.file).toUpperCase()}</span>
                               {activeConflict.docB.page && <span>{activeConflict.docB.page}</span>}
                             </div>
-                            <div className="source-ctx-text" dangerouslySetInnerHTML={{ __html: activeConflict.docB.context || activeConflict.docB.quote }} />
+                            <div className="source-ctx-text" dangerouslySetInnerHTML={{ __html: sanitizeHtml(activeConflict.docB.context || activeConflict.docB.quote) }} />
                           </div>
                         </div>
                       )}

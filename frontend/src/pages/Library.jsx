@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { sanitizeHtml } from '../utils/richText';
 import { useNavigate } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
 import Modal from '../components/Modal.jsx';
@@ -281,7 +282,7 @@ export default function Library() {
             {preview.text ? (
               <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{preview.text}</p>
             ) : preview.html ? (
-              <div dangerouslySetInnerHTML={{ __html: preview.html }} />
+              <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(preview.html) }} />
             ) : (
               <p className="lx-muted" style={{ margin: 0 }}>No preview is available for this document.</p>
             )}
