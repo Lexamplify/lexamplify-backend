@@ -2319,8 +2319,8 @@ def export_form_docx():
 @contract_bp.route("/chat", methods=["POST"])
 def contract_chat():
     data = request.get_json(silent=True) or {}
-    raw_text = (data.get("raw_text") or data.get("contract_text") or "").strip()
-    query = (data.get("query") or data.get("message") or "").strip()
+    raw_text = str(data.get("raw_text") or data.get("contract_text") or "").strip()
+    query = str(data.get("query") or data.get("message") or "").strip()
     
     if not raw_text or not query:
         return jsonify({"error": "Missing contract text or query."}), 400
