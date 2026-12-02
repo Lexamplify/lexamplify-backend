@@ -53,6 +53,7 @@ export default function Home() {
   const [ask, setAsk] = useState('');
   const [cases, setCases] = useState([]);
   const [draftCount, setDraftCount] = useState(null);
+  const [insights, setInsights] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState(false);
   const [guideDismissed, setGuideDismissed] = useState(() => {
@@ -86,6 +87,17 @@ export default function Home() {
         if (alive) setLoading(false);
       }
     })();
+    return () => { alive = false; };
+  }, []);
+
+  // AI insights — fetched on its own so the dashboard paints immediately and the
+  // insights panel fills in a moment later (the summary is model-written + cached).
+  useEffect(() => {
+    let alive = true;
+    fetch(`${API_BASE}/api/practice/insights`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (alive && j) setInsights(j); })
+      .catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -168,6 +180,36 @@ export default function Home() {
           </button>
         ))}
       </section>
+
+      {/* AI insights — model-written overview + the matters that need attention first */}
+      {insights && (insights.summary || (insights.insights || []).length > 0) && (
+        <section className="lx-card lx-card--pad lx-mt-l" style={{ borderLeft: '3px solid var(--accent)' }}>
+          <div className="hub-group-label" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
+            <Ic.Sparkle size={15} /> AI insights
+          </div>
+          {insights.summary && (
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.6, margin: '8px 0 14px', maxWidth: 720 }}>{insights.summary}</p>
+          )}
+          {(insights.insights || []).length > 0 && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              {insights.insights.map((it, i) => (
+                <button type="button" key={i} onClick={() => navigate(it.to || '/matters')}
+                  style={{ display: 'flex', gap: 10, alignItems: 'flex-start', textAlign: 'left', width: '100%',
+                    background: 'var(--rail-2, #f6f7f9)', border: '1px solid var(--border, #e9eaee)', borderRadius: 10,
+                    padding: '10px 12px', cursor: 'pointer', fontFamily: 'inherit' }}>
+                  <span aria-hidden style={{ width: 8, height: 8, borderRadius: '50%', marginTop: 6, flex: '0 0 auto',
+                    background: it.severity === 'high' ? '#d64545' : it.severity === 'medium' ? '#d99a00' : 'var(--accent)' }} />
+                  <span style={{ minWidth: 0 }}>
+                    <span style={{ display: 'block', fontWeight: 600, fontSize: 13.5, color: 'var(--ink)' }}>{it.title}</span>
+                    <span style={{ display: 'block', fontSize: 13, color: 'var(--ink-soft)', lineHeight: 1.5 }}>{it.detail}</span>
+                  </span>
+                  <Ic.Arrow size={14} style={{ marginLeft: 'auto', marginTop: 4, color: 'var(--muted)', flex: '0 0 auto' }} />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* App launcher */}
       {GROUPS.map((g) => (

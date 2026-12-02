@@ -3,13 +3,50 @@ routes/lpms_cases.py - Practice: cases, parties, hearings & the cause list, dail
 internal notes, client communication (WhatsApp link / e-mail) and follow-ups.
 """
 import uuid
-from datetime import timedelta
+from datetime import timedelta, date
 
 from flask import jsonify, request
 
 from routes.lpms_common import ApiError, as_int, choice, date_of, email_of, like, phone_of, text, time_of, truthy
 from utils import lpms_reports as R
 from utils import lpms_store as L
+
+def _insights_ai_summary(firm_id, stats, insights):
+    """One-to-two sentence AI overview of the practice's current state, cached
+    per firm by the stat signature (so it only regenerates when the caseload
+    actually changes). Falls back to a plain sentence if the model is down."""
+    fallback = (f"You have {stats['open']} active matter(s), {stats['hearings_7d']} hearing(s) "
+                f"in the next week and {stats['deadlines_14d']} deadline(s) within a fortnight.")
+    try:
+        from utils.scale_cache import cache_get, cache_set
+        key = f"insights_sum:{firm_id}:{stats['open']}:{stats['hearings_7d']}:{stats['deadlines_14d']}"
+        hit = cache_get(key)
+        if hit:
+            return hit
+    except Exception:
+        cache_get = cache_set = None
+        key = None
+    summary = fallback
+    try:
+        from utils.ai_helper import ask_groq
+        brief = (f"Active matters: {stats['open']}. Hearings in next 7 days: {stats['hearings_7d']}. "
+                 f"Deadlines in next 14 days: {stats['deadlines_14d']}.\nMost pressing items:\n"
+                 + "\n".join(f"- {i['title']}: {i['detail']}" for i in insights[:4]))
+        sys = ("You are a senior Indian advocate's practice assistant. In ONE or TWO sentences, give a crisp, "
+               "plain-English overview of where this practice stands right now and what to prioritise first. "
+               "No preamble, no lists, no markdown, under 45 words.")
+        out = (ask_groq(sys, brief) or "").strip()
+        if out:
+            summary = out
+    except Exception:
+        summary = fallback
+    try:
+        if key:
+            cache_set(key, summary, ttl=600)
+    except Exception:
+        pass
+    return summary
+
 
 CASE_FIELDS_LABEL = {"case_no": "case number", "court": "court", "title": "title", "category": "category", "case_type": "type", "filing_date": "filing date",
                      "reg_no": "registration number", "hall_no": "court hall", "judge": "judge", "opposite_party": "opposite party", "client_id": "client",
@@ -166,6 +203,59 @@ def register(env):
             "categories": [r[0] for r in c.execute(f"SELECT DISTINCT c.category FROM lpms_cases c WHERE {vis} AND c.category IS NOT NULL AND c.category != '' ORDER BY c.category COLLATE NOCASE LIMIT 100", vp)],
         }
         return jsonify({"cases": [case_dict(r) for r in rows_], "total": total, "page": page, "per_page": per, "facets": facets})
+
+    @env.api("/insights")
+    def practice_insights():
+        """Dashboard AI insights: deterministic, linked action items (imminent
+        hearings + approaching/overdue deadlines) plus an AI-written overview.
+        Firm-wide and visibility-scoped — the same cases the Matters list shows."""
+        c, m = env.conn(), env.m
+        vis, vp = L.case_visible_sql(m, "c")
+        today = L.today_ist()
+        rows = L.rows(
+            c,
+            "SELECT c.id, c.title, c.case_no, c.court, c.status, c.next_action, c.next_action_due, "
+            "(SELECT MIN(h.hearing_date) FROM lpms_hearings h WHERE h.case_id = c.id "
+            " AND h.status = 'scheduled' AND h.hearing_date >= :today) AS next_hearing "
+            f"FROM lpms_cases c WHERE {vis} AND c.archived_at IS NULL "
+            "AND (c.status IS NULL OR c.status NOT IN ('Disposed', 'Withdrawn', 'Settled')) "
+            "ORDER BY c.updated_at DESC LIMIT 80",
+            {**vp, "today": today.isoformat()},
+        )
+
+        def _days(iso):
+            if not iso:
+                return None
+            try:
+                return (date.fromisoformat(str(iso)[:10]) - today).days
+            except (ValueError, TypeError):
+                return None
+
+        items = []  # (sort_key, insight)
+        for r in rows:
+            nh = _days(r["next_hearing"])
+            if nh is not None and 0 <= nh <= 14:
+                when = "today" if nh == 0 else ("tomorrow" if nh == 1 else f"in {nh} days")
+                items.append((nh - 100, {
+                    "title": f"Hearing {when}", "severity": "high" if nh <= 2 else "medium",
+                    "detail": f"{r['title']} ({r['case_no']}) is listed on {r['next_hearing']}" + (f" at {r['court']}." if r['court'] else "."),
+                    "to": f"/matters/{r['id']}"}))
+            nd = _days(r["next_action_due"])
+            if nd is not None and nd <= 14 and (r["next_action"] or "").strip():
+                when = (f"{abs(nd)} day(s) overdue" if nd < 0 else "due today" if nd == 0 else f"due in {nd} days")
+                items.append((nd, {
+                    "title": f"Action {when}", "severity": "high" if nd <= 2 else "medium",
+                    "detail": f"{r['title']}: {str(r['next_action'])[:140]}", "to": f"/matters/{r['id']}"}))
+        items.sort(key=lambda x: x[0])
+        insights = [it for _k, it in items[:4]]
+
+        stats = {
+            "open": len(rows),
+            "hearings_7d": sum(1 for r in rows if (_days(r["next_hearing"]) is not None and 0 <= _days(r["next_hearing"]) <= 7)),
+            "deadlines_14d": sum(1 for r in rows if (r["next_action"] or "").strip() and _days(r["next_action_due"]) is not None and _days(r["next_action_due"]) <= 14),
+        }
+        summary = _insights_ai_summary(m["firm_id"], stats, insights)
+        return jsonify({"summary": summary, "insights": insights, "stats": stats, "as_of": today.isoformat()})
 
     @env.api("/cases", methods=("POST",), perm="create_case")
     def create_case():
