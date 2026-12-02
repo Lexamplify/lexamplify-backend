@@ -43,7 +43,7 @@ function OpeningSplash() {
     </div>
   );
 }
-import { lazy } from 'react';
+import { lazy, Suspense } from 'react';
 // Eager: the layout, the hub (first logged-in paint), and the logged-out
 // landing/auth pages — these must never flash a Suspense fallback.
 import Shell from './shell/Shell.jsx';
@@ -58,6 +58,9 @@ import Signup from './pages/Signup.jsx';
 import FeaturesPage from './pages/FeaturesPage.jsx';
 import HowPage from './pages/HowPage.jsx';
 import FaqPage from './pages/FaqPage.jsx';
+// Brand-new GTM landing variations, served standalone at /v1 and /v2.
+const V1Landing = lazy(() => import('./pages/v1/V1Landing.jsx'));
+const V2Landing = lazy(() => import('./pages/v2/V2Landing.jsx'));
 
 // Lazy: heavy, behind-auth screens — each its own chunk, fetched on first
 // navigation (Shell's <Suspense> shows a brief "Loading…"), so the initial
@@ -127,6 +130,8 @@ export default function App() {
           <Route path="/features" element={<FeaturesPage />} />
           <Route path="/how" element={<HowPage />} />
           <Route path="/faq" element={<FaqPage />} />
+          <Route path="/v1" element={<Suspense fallback={null}><V1Landing /></Suspense>} />
+          <Route path="/v2" element={<Suspense fallback={null}><V2Landing /></Suspense>} />
           <Route element={<Protected><Shell /></Protected>}>
             {/* Built from scratch in the luxury design */}
             <Route path="/assistant" element={<Assistant />} />
