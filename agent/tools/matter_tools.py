@@ -172,6 +172,10 @@ def _details(ctx, inputs):
             "hearings": _q(c, "SELECT hearing_date, hearing_time, purpose, status FROM lpms_hearings "
                               "WHERE case_id=? ORDER BY hearing_date DESC LIMIT 10", (cid,)),
             "notes": _q(c, "SELECT body, created_at FROM lpms_notes WHERE case_id=? ORDER BY id DESC LIMIT 10", (cid,)),
+            # Documents attached to THIS matter (case_vault keys them as 'lpms:<id>'), so the
+            # assistant can surface the authorities and papers already on the matter.
+            "documents": _q(c, "SELECT COALESCE(smart_title, title) AS title, file_format FROM case_vault "
+                               "WHERE case_id=? ORDER BY created_at DESC, id DESC LIMIT 10", (f"lpms:{cid}",)),
         }
 
 

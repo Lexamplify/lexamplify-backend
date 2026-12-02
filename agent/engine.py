@@ -365,6 +365,9 @@ def _summarize(results):
             nt = out.get("notes") or []
             if nt:
                 lines += ["", "**Notes**"] + [f"- {_clip(n.get('body', ''), 400)}" for n in nt[:5]]
+            dc = out.get("documents") or []
+            if dc:
+                lines += ["", "**Documents on this matter**"] + [f"- {d.get('title', 'Untitled')}" for d in dc[:8]]
             notes.append("\n".join(lines))
         elif "documents" in out:
             notes.append(f"Found {out.get('count', 0)} document(s) in the vault.")
