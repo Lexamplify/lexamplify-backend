@@ -54,9 +54,17 @@ CLASSES = {
             (r"\b(?:civil|criminal)\s+appellate\s+jurisdiction\b", 3, A),
             (r"\breportable\b", 2, H), (r"\bnon[\s-]?reportable\b", 2, H),
             (r"\bdelivered\s+the\s+(?:following\s+)?judg(?:e)?ment\b|\bjudg(?:e)?ment\s+of\s+the\s+court\s+was\s+delivered\b", 3, A),
-            (r"\bleave\s+granted\b", 2, A),
+            (r"\bleave\s+granted\b", 3, A),
             (r"\breserved\s+on\b[^\n]{0,60}\bpronounced\s+on\b", 2, A),
             (r"\bthis\s+appeal\s+(?:arises\s+out\s+of|is\s+directed\s+against|has\s+been\s+preferred)\b", 2, A),
+            # A decided judgment records appearances for BOTH sides and narrates the bench's
+            # reasoning — a fresh petition does neither. These separate a judgment that quotes
+            # the pleadings from the pleading itself (which fires Petition/Order signals).
+            (r"\bfor\s+the\s+respondent[\(s\)]*\s*[:.]", 2, A), (r"\bfor\s+the\s+appellant[\(s\)]*\s*[:.]", 2, A),
+            (r"\bwe\s+have\s+heard\b|\bheard\s+(?:the\s+)?learned\s+(?:senior\s+)?counsel\s+(?:for|appearing)\b", 2, A),
+            (r"\bthe\s+(?:present|instant)\s+(?:appeal|petition|appeals)\b", 1, A),
+            (r"\b(?:appeal|petition|appeals|petitions)\s+(?:is|are|stands?)\s+(?:accordingly\s+)?(?:allowed|dismissed|disposed)\b", 2, A),
+            (r"\barising\s+out\s+of\s+(?:slp|special\s+leave)\b", 2, A),
             (r"^\s*(?:निर्णय|फैसला|निर्णय-पत्र)\s*:?\s*$", 3, H), (r"निर्णय\s+(?:सुनाया|पारित|घोषित)", 3, A), (r"(?:याचिका|अपील|वाद)\s+(?:स्वीकार|निरस्त|खारिज|डिक्री)", 3, A),
         ],
     },
