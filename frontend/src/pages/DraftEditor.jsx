@@ -375,6 +375,46 @@ export default function DraftEditor() {
     }
   }
 
+  // PDF export always goes through the server (WordCraft's native bytes are
+  // .docx only). Carries the selected letterhead when one is on, so the PDF
+  // gets the firm header/footer; otherwise a clean plain PDF.
+  async function exportPdf() {
+    if (!bridge) return;
+    const text = (bridge.text() || '').trim();
+    if (!text) {
+      alert('Nothing to export — type or paste some text into the draft first.');
+      return;
+    }
+    try {
+      const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+      const blocks = text.split(/\n{2,}/).map((p) => ({ type: 'para', text: p }));
+      const res = await fetch(`${API_BASE}/api/drafts/export`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify({
+          format: 'pdf',
+          title: doc.title || 'draft',
+          blocks,
+          letterhead_id: (letterheadOn && letterheadId) ? letterheadId : undefined,
+          confidential,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || `PDF export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = (doc.title || 'draft').replace(/[^\w.-]+/g, '_') + '.pdf';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 8000);
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
   return (
     <div className="dez" ref={wsRef}>
       <header className="dez-head">
@@ -431,7 +471,8 @@ export default function DraftEditor() {
           <span className="dez-div" aria-hidden="true" />
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => navigate(`/draft/${id}/collab`)} title="Open a live co-editing room — edit this document together with your team in real time"><Ic.Users size={14} /> Co-edit</button>
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => { setShowOutline(true); setHistoryOpen({ tab: 'history', n: Date.now() }); }} title="Version history — view and restore earlier versions"><Ic.Clock size={14} /> History</button>
-          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={exportDocx} title="Export .docx"><Ic.Upload size={14} /> Export</button>
+          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={exportDocx} title="Download as Word (.docx)"><Ic.Upload size={14} /> Word</button>
+          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={exportPdf} title="Download as PDF"><Ic.Doc size={14} /> PDF</button>
           <span className="dez-div" aria-hidden="true" />
           <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowShare(true)}><Ic.Share size={14} /> Share</button>
           <button className="lx-btn lx-btn--gold lx-btn--sm" onClick={finalise} disabled={finalising || finalised || !editable}>
