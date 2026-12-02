@@ -37,7 +37,7 @@ def create_task():
     uid, ws, err = _ctx()
     if err:
         return err
-    instruction = ((request.get_json(silent=True) or {}).get('instruction') or '').strip()
+    instruction = str((request.get_json(silent=True) or {}).get('instruction') or '').strip()
     if not instruction:
         return jsonify({"error": "instruction is required"}), 400
     if len(instruction) > 4000:
@@ -80,7 +80,7 @@ def reply(task_id):
     task = store.get_task(_db_path(), task_id)
     if not task or task["user_id"] != uid:
         return jsonify({"error": "not found"}), 404
-    answer = ((request.get_json(silent=True) or {}).get('answer') or '').strip()
+    answer = str((request.get_json(silent=True) or {}).get('answer') or '').strip()
     if not answer:
         return jsonify({"error": "answer is required"}), 400
     # A waiting task is answering its own question; any other state is a
