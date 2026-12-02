@@ -11,6 +11,16 @@ from agent.tools.registry import VERIFIED_SUCCESS, PARTIALLY_VERIFIED
 MAX_ATTEMPTS_PER_STEP = 2
 
 
+def _clip(s, n=400):
+    """Trim to <= n chars on a word boundary with an ellipsis — never mid-word."""
+    s = str(s or "").strip()
+    if len(s) <= n:
+        return s
+    cut = s[:n]
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > n * 0.6 else cut).rstrip() + "…"
+
+
 def _tokens():
     from agent import providers as _p
     return getattr(_p.get_provider(), "total_tokens", 0)
@@ -354,7 +364,7 @@ def _summarize(results):
                 lines += ["", "**Recent hearings**"] + [f"- {h.get('hearing_date', '')} — {h.get('purpose', '')} ({h.get('status', '')})" for h in hr[:6]]
             nt = out.get("notes") or []
             if nt:
-                lines += ["", "**Notes**"] + [f"- {str(n.get('body', ''))[:140]}" for n in nt[:5]]
+                lines += ["", "**Notes**"] + [f"- {_clip(n.get('body', ''), 400)}" for n in nt[:5]]
             notes.append("\n".join(lines))
         elif "documents" in out:
             notes.append(f"Found {out.get('count', 0)} document(s) in the vault.")
