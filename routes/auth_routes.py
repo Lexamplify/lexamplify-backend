@@ -51,6 +51,7 @@ from models.user import User
 from models.phone_otp import PhoneOtp
 from utils.limiter import limiter
 from utils.mailer import send_email
+from utils import email_templates as _mail_tpl
 from utils.sms import send_otp_sms, sms_configured, widget_mode, widget_public_config, verify_widget_token
 from utils.tokens import (
     generate_login_step_token, verify_login_step_token,
@@ -814,8 +815,11 @@ def forgot_password():
             reset_token = generate_reset_token(email, user.password)
             frontend_origin = _frontend_origin(data.get('frontend_origin'))
             reset_link = f"{frontend_origin}/login?resetToken={reset_token}"
-            _subject = "Reset your LexAmplify password"
-            _body = f"Click to reset your password (expires in 1 hour): {reset_link}"
+            _name = (getattr(user, 'full_name', None) or getattr(user, 'name', None) or '').strip() or None
+            _mail = _mail_tpl.password_reset(reset_link, name=_name)
+            _subject = _mail["subject"]
+            _body = _mail["text"]       # plain-text fallback
+            _html = _mail["html"]       # branded HTML
 
             # PRODUCTION: send ASYNCHRONOUSLY so the handler returns in constant
             # time whether or not the account exists — a synchronous SMTP
@@ -826,9 +830,9 @@ def forgot_password():
             # read the captured mail deterministically.
             if os.getenv("AUTH_EMAIL_ASYNC", "true").lower() != "false":
                 import threading
-                threading.Thread(target=send_email, args=(email, _subject, _body), daemon=True).start()
+                threading.Thread(target=send_email, args=(email, _subject, _body, _html), daemon=True).start()
             else:
-                mail_sent = send_email(email, _subject, _body)
+                mail_sent = send_email(email, _subject, _body, _html)
                 if not mail_sent and is_dev:
                     print(f"[forgot_password] SMTP not configured — reset link for {email} was only logged, not emailed.")
                     return jsonify({
