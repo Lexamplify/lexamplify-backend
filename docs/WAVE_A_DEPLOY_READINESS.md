@@ -29,7 +29,7 @@ ssh -i ~/Downloads/sociovia-key.pem ubuntu@13.204.142.68
 sudo cp /opt/lexamplify/requirements.txt /opt/lexamplify/requirements.txt.bak
 /opt/lexamplify/venv/bin/pip freeze > /tmp/freeze.before.txt   # rollback snapshot of the venv
 ```
-Decide: either pin `requirements.txt` to that freeze, or accept that `pip install` is a near-no-op for already-satisfied `>=` pins (lower risk than it sounds, but unverified).
+**Recommendation (so this isn't an open decision at deploy time):** take the freeze snapshot above and **deploy as-is — do not pre-pin.** The only dependency drift known to have bitten us is `sentry-sdk` jumping to 3.x (dropped `profiles_sample_rate`), and `utils/observability.py` is already hardened to tolerate that (pop-and-retry), so a fresh `pip install` has no known break left to hit. Pre-pinning the whole freeze blind carries its *own* drift risk (a `pip install` against a full freeze can downgrade a transitive dep). If the post-deploy smoke (`/api/ping` + a signed-in page load) is clean, you're done; only if something misbehaves, roll the venv back with `pip install -r /tmp/freeze.before.txt` (in Rollback below).
 
 **Ship (one wave, ~6s restart):**
 ```bash
