@@ -10,7 +10,7 @@ import { useEffect, useRef } from 'react';
  * the backend; deploy the frontend first so real users are already sending a
  * token before the backend starts requiring one.
  */
-export const TURNSTILE_SITEKEY = ''; // <-- paste Cloudflare Turnstile SITE key; '' = disabled
+export const TURNSTILE_SITEKEY = '0x4AAAAAAGd35S4e6hMe9pRm'; // Cloudflare Turnstile SITE key (public); '' = disabled
 
 let _scriptPromise = null;
 function loadTurnstile() {
