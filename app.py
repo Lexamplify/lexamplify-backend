@@ -1589,6 +1589,8 @@ def create_app():
     app.register_blueprint(health_bp)  # /api/ping, /api/status
     from routes.demo_routes import demo_bp
     app.register_blueprint(demo_bp)  # /api/demo-requests (public "Book a demo" form)
+    from routes.admin_routes import admin_bp
+    app.register_blueprint(admin_bp)  # /api/admin/* (operator console; each route @admin_required)
     from routes.calendar_routes import calendar_bp
     app.register_blueprint(calendar_bp)  # /api/calendar/*, /api/ecourts/sync, /api/districts
     from routes.cases_routes import cases_bp
@@ -1682,6 +1684,30 @@ def create_app():
                 conn.commit()
         except Exception as e:
             app.logger.warning(f"users.password_changed_at column check passed or not needed: {e}")
+
+        # Admin-portal columns on `users` (status / plan / sign-in telemetry).
+        # Same idempotent ALTER pattern as phone_verified above — Postgres gets
+        # ADD COLUMN IF NOT EXISTS, SQLite the plain form guarded by try/except.
+        for _col, _type_pg, _type_sqlite in [
+            ("status",          "VARCHAR(20) NOT NULL DEFAULT 'active'", "VARCHAR(20) NOT NULL DEFAULT 'active'"),
+            ("status_reason",   "VARCHAR(300)", "VARCHAR(300)"),
+            ("plan",            "VARCHAR(30) NOT NULL DEFAULT 'free'", "VARCHAR(30) NOT NULL DEFAULT 'free'"),
+            ("plan_status",     "VARCHAR(20) NOT NULL DEFAULT 'none'", "VARCHAR(20) NOT NULL DEFAULT 'none'"),
+            ("trial_ends_at",   "TIMESTAMP", "DATETIME"),
+            ("plan_updated_at", "TIMESTAMP", "DATETIME"),
+            ("plan_updated_by", "INTEGER", "INTEGER"),
+            ("last_login_at",   "TIMESTAMP", "DATETIME"),
+            ("last_login_ip",   "VARCHAR(64)", "VARCHAR(64)"),
+        ]:
+            try:
+                with sqlalchemy_db.engine.connect() as conn:
+                    if _is_postgres:
+                        conn.execute(sqlalchemy_db.text(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {_col} {_type_pg};"))
+                    else:
+                        conn.execute(sqlalchemy_db.text(f"ALTER TABLE users ADD COLUMN {_col} {_type_sqlite};"))
+                    conn.commit()
+            except Exception as e:
+                app.logger.warning(f"users.{_col} column check passed or not needed: {e}")
 
         # Collaboration plan B6: audit_events gets structured target_type /
         # target_id so "shared contract 42 with user 7" is filterable

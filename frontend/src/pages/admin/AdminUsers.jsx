@@ -1,0 +1,94 @@
+import { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { listUsers } from '../../services/adminApi.js';
+
+const fmtDate = (s) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+
+export default function AdminUsers() {
+  const nav = useNavigate();
+  const [q, setQ] = useState('');
+  const [status, setStatus] = useState('');
+  const [plan, setPlan] = useState('');
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    listUsers({ q, status, plan, page, per_page: 25 })
+      .then((d) => { setData(d); setErr(''); })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoading(false));
+  }, [q, status, plan, page]);
+
+  // Debounce the search; reset to page 1 when filters change.
+  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
+  useEffect(() => { setPage(1); }, [q, status, plan]);
+
+  return (
+    <>
+      <div className="adm-head">
+        <h1>Users</h1>
+        <p>{data ? `${data.total} account${data.total === 1 ? '' : 's'}` : 'Loading…'}</p>
+      </div>
+
+      <div className="adm-toolbar">
+        <div className="adm-search">
+          <input placeholder="Search name, email or phone…" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <select className="adm-select" value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">All statuses</option>
+          <option value="active">Active</option>
+          <option value="suspended">Suspended</option>
+          <option value="blocked">Blocked</option>
+        </select>
+        <select className="adm-select" value={plan} onChange={(e) => setPlan(e.target.value)}>
+          <option value="">All plans</option>
+          <option value="free">Free</option>
+          <option value="pro">Pro</option>
+          <option value="firm">Firm</option>
+        </select>
+      </div>
+
+      {err && <div className="adm-err">{err}</div>}
+
+      <table className="adm-table">
+        <thead>
+          <tr>
+            <th>User</th><th>Status</th><th>Plan</th><th>Firm</th><th>Joined</th><th>Last login</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data?.users?.map((u) => (
+            <tr key={u.id} onClick={() => nav(`/admin/users/${u.id}`)}>
+              <td>
+                <div className="u-name">{u.name} {u.is_admin && <span className="adm-pill adm-pill--admin" style={{ marginLeft: 6 }}>admin</span>}</div>
+                <div className="u-email">{u.email}</div>
+              </td>
+              <td><span className={`adm-pill adm-pill--${u.status}`}>{u.status}</span></td>
+              <td><span className={`adm-pill adm-pill--${u.plan}`}>{u.plan}</span>{u.plan_status !== 'none' && <small style={{ color: 'var(--muted)', marginLeft: 6 }}>{u.plan_status}</small>}</td>
+              <td style={{ color: 'var(--muted)' }}>{u.firm_name || '—'}</td>
+              <td style={{ color: 'var(--muted)' }}>{fmtDate(u.created_at)}</td>
+              <td style={{ color: 'var(--muted)' }}>{fmtDate(u.last_login_at)}</td>
+            </tr>
+          ))}
+          {!loading && data?.users?.length === 0 && (
+            <tr><td colSpan={6}><div className="adm-empty">No users match your filters.</div></td></tr>
+          )}
+          {loading && !data && (
+            <tr><td colSpan={6}><div className="adm-loading">Loading users…</div></td></tr>
+          )}
+        </tbody>
+      </table>
+
+      {data && data.pages > 1 && (
+        <div className="adm-pager">
+          <button className="adm-btn adm-btn--sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>← Prev</button>
+          <span>Page {data.page} of {data.pages}</span>
+          <button className="adm-btn adm-btn--sm" disabled={page >= data.pages} onClick={() => setPage((p) => p + 1)}>Next →</button>
+        </div>
+      )}
+    </>
+  );
+}

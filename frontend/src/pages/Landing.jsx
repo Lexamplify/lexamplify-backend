@@ -412,6 +412,10 @@ export function Footer() {
           <Link to="/how">How it works</Link>
           <Link to="/faq">FAQ</Link>
           <a href={`mailto:${CONTACT_EMAIL}`}>Contact</a>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/terms">Terms</Link>
+          <Link to="/data-handling">Data handling</Link>
+          <Link to="/refunds">Refunds</Link>
         </nav>
         <div className="lx-landing-foot__meta">© {new Date().getFullYear()} Lexamplify · Hosted in India</div>
       </div>

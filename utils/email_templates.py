@@ -144,6 +144,13 @@ def _wrap(preheader: str, content_html: str, *, marketing: bool = False) -> str:
                     &nbsp;&middot;&nbsp;
                     <a href="mailto:{SUPPORT_EMAIL}" style="color:{GOLD};text-decoration:none;">{SUPPORT_EMAIL}</a>
                   </div>
+                  <div style="margin-top:10px;">
+                    <a href="{SITE_URL}/#/privacy" style="color:{GOLD};text-decoration:none;">Privacy</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="{SITE_URL}/#/terms" style="color:{GOLD};text-decoration:none;">Terms</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="{SITE_URL}/#/data-handling" style="color:{GOLD};text-decoration:none;">Data&nbsp;handling</a>
+                  </div>
                   <div style="margin-top:16px;color:#9A917F;font-size:11px;line-height:1.6;">
                     {_footer_note}
                   </div>

@@ -61,6 +61,8 @@ import FaqPage from './pages/FaqPage.jsx';
 // Brand-new GTM landing variations, served standalone at /v1 and /v2.
 const V1Landing = lazy(() => import('./pages/v1/V1Landing.jsx'));
 const V2Landing = lazy(() => import('./pages/v2/V2Landing.jsx'));
+// Legal pages — public, one component renders all four docs from content data.
+const LegalPage = lazy(() => import('./pages/legal/LegalPage.jsx'));
 
 // Lazy: heavy, behind-auth screens — each its own chunk, fetched on first
 // navigation (Shell's <Suspense> shows a brief "Loading…"), so the initial
@@ -94,12 +96,32 @@ const WorkspacesPage = lazy(() => import('./pages/WorkspacesPage.jsx'));
 const TeamActivity = lazy(() => import('./pages/TeamActivity.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
+// Operator console — own guarded layout (AdminShell), never inside the advocate Shell.
+const AdminShell = lazy(() => import('./pages/admin/AdminShell.jsx'));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard.jsx'));
+const AdminUsers = lazy(() => import('./pages/admin/AdminUsers.jsx'));
+const AdminUserDetail = lazy(() => import('./pages/admin/AdminUserDetail.jsx'));
+const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics.jsx'));
+const AdminSystem = lazy(() => import('./pages/admin/AdminSystem.jsx'));
+const AdminAudit = lazy(() => import('./pages/admin/AdminAudit.jsx'));
+
 // Gate the whole shell behind a real session. While the cookie is being verified
 // (GET /api/auth/me) we show a calm splash; a verified-logged-out user goes to /login.
 function Protected({ children }) {
   const { user, isInitializing } = useAuth();
   if (isInitializing) return <OpeningSplash />;
   if (!user) return <Navigate to="/login" replace />;
+  return children;
+}
+
+// Gate the admin console: a real session AND an allowlisted account (user.is_admin
+// comes from GET /api/auth/me). A signed-in non-admin is bounced to the app, not
+// shown a login page. The backend enforces the same check — this is just UX.
+function AdminProtected({ children }) {
+  const { user, isInitializing } = useAuth();
+  if (isInitializing) return <OpeningSplash />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (!user.is_admin) return <Navigate to="/start" replace />;
   return children;
 }
 
@@ -132,6 +154,19 @@ export default function App() {
           <Route path="/faq" element={<FaqPage />} />
           <Route path="/v1" element={<Suspense fallback={null}><V1Landing /></Suspense>} />
           <Route path="/v2" element={<Suspense fallback={null}><V2Landing /></Suspense>} />
+          {/* Legal (public) */}
+          <Route path="/privacy" element={<Suspense fallback={null}><LegalPage slug="privacy" /></Suspense>} />
+          <Route path="/terms" element={<Suspense fallback={null}><LegalPage slug="terms" /></Suspense>} />
+          <Route path="/data-handling" element={<Suspense fallback={null}><LegalPage slug="data-handling" /></Suspense>} />
+          <Route path="/refunds" element={<Suspense fallback={null}><LegalPage slug="refunds" /></Suspense>} />
+          <Route element={<AdminProtected><AdminShell /></AdminProtected>}>
+            <Route path="/admin" element={<AdminDashboard />} />
+            <Route path="/admin/users" element={<AdminUsers />} />
+            <Route path="/admin/users/:id" element={<AdminUserDetail />} />
+            <Route path="/admin/analytics" element={<AdminAnalytics />} />
+            <Route path="/admin/system" element={<AdminSystem />} />
+            <Route path="/admin/audit" element={<AdminAudit />} />
+          </Route>
           <Route element={<Protected><Shell /></Protected>}>
             {/* Built from scratch in the luxury design */}
             <Route path="/assistant" element={<Assistant />} />

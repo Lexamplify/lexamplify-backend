@@ -377,7 +377,7 @@ export default function V2Landing() {
             </div>
             <div className="v2l-foot__col"><b>Product</b><a href="#features">Product</a><a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#/signup">Start free</a></div>
             <div className="v2l-foot__col"><b>Company</b><a href="#">About</a><a href="#">Blog</a><a href="#" onClick={(e) => { e.preventDefault(); openDemo(); }}>Book a demo</a><a href="mailto:hello@lexamplify.com">Contact</a></div>
-            <div className="v2l-foot__col"><b>Legal</b><a href="#">Privacy</a><a href="#">Terms</a><a href="#">Data handling</a></div>
+            <div className="v2l-foot__col"><b>Legal</b><a href="#/privacy">Privacy</a><a href="#/terms">Terms</a><a href="#/data-handling">Data handling</a><a href="#/refunds">Refunds</a></div>
           </div>
           <div className="v2l-foot__bar">
             <span>© {new Date().getFullYear()} LexAmplify · Made in India, for Indian advocates</span>

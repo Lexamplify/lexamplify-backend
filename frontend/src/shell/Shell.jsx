@@ -16,6 +16,7 @@ import OnboardingWizard from '../components/onboarding/OnboardingWizard.jsx';
 import FeatureTour from '../components/onboarding/FeatureTour.jsx';
 import HelpButton from '../components/onboarding/HelpButton.jsx';
 import EndTourPopup from '../components/onboarding/EndTourPopup.jsx';
+import ImpersonationBanner from '../components/ImpersonationBanner.jsx';
 
 const fire = (name) => window.dispatchEvent(new Event(name));
 
@@ -191,6 +192,14 @@ export default function Shell() {
               })}
             </div>
           ))}
+          {user?.is_admin && (
+            <div className="rail__group">
+              <div className="rail__group-label">Administration</div>
+              <NavLink to="/admin" onClick={() => setOpen(false)} data-tip="Admin console" className={({ isActive }) => `rail__link ${isActive ? 'is-active' : ''}`}>
+                <Ic.Shield /><span>Admin console</span>
+              </NavLink>
+            </div>
+          )}
         </nav>
 
         <div className="rail__foot">
@@ -221,6 +230,7 @@ export default function Shell() {
       {open && <div className="rail-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
 
       <div className="main">
+        <ImpersonationBanner />
         <header className="topbar">
           <div className="topbar__left">
             <button className="icon-btn rail-toggle" onClick={() => setOpen((v) => !v)} aria-label="Menu"><Ic.Menu size={18} /></button>

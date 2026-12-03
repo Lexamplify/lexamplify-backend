@@ -43,6 +43,7 @@ from flask_jwt_extended import (
     unset_jwt_cookies,
     jwt_required,
     get_jwt_identity,
+    get_jwt,
 )
 from sqlalchemy.exc import DBAPIError
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -300,6 +301,13 @@ def otp_login():
                               else _consume_otp(phone, "login", (data.get("code") or "").strip())):
             # Same error for "no such account" and "wrong code".
             return jsonify({"error": "That code is incorrect or has expired.", "code": "OTP_INVALID"}), 401
+        # Admin-set account hold: a blocked/suspended account cannot sign in.
+        _status = (getattr(user, "status", None) or "active").lower()
+        if _status in ("blocked", "suspended"):
+            _msg = ("This account has been suspended. Please contact support."
+                    if _status == "suspended"
+                    else "This account has been blocked. Please contact support.")
+            return jsonify({"error": _msg, "code": "ACCOUNT_" + _status.upper()}), 403
         # A phone code is one factor. Accounts that switched on authenticator two-step
         # sign-in must still pass it, or SIM-swap would bypass it entirely.
         gate = current_app.extensions.get("lpms_login_gate")
@@ -311,6 +319,7 @@ def otp_login():
                     body["login_token"] = generate_login_step_token(user.id, phone)
                 return jsonify(body), blocked[1]
         _practice_event("lpms_login_event", user, True)
+        _stamp_last_login(user)
         return _issue_session_response({"user": {"id": user.id, "email": user.email, "name": user.name}}, user.id)
     except Exception as e:
         db.session.rollback()
@@ -335,7 +344,7 @@ def _run_login_gate(gate, user, code):
         return None
 
 
-def _issue_session_response(payload, user_id, status=200, remember=False):
+def _issue_session_response(payload, user_id, status=200, remember=False, additional_claims=None):
     """Builds the JSON body first, then attaches HttpOnly access+refresh
     JWT cookies to it — the token itself never appears in `payload`.
 
@@ -345,8 +354,9 @@ def _issue_session_response(payload, user_id, status=200, remember=False):
     defaults to True and the cookies are session cookies the browser drops when
     it closes, which silently logged "remembered" users out on every restart."""
     resp = jsonify(payload)
-    access_token = create_access_token(identity=str(user_id))
-    refresh_token = create_refresh_token(identity=str(user_id))
+    _claims = additional_claims or None   # e.g. {"imp_by": admin_id, "imp_email": ...} for admin impersonation
+    access_token = create_access_token(identity=str(user_id), additional_claims=_claims)
+    refresh_token = create_refresh_token(identity=str(user_id), additional_claims=_claims)
     if remember:
         def _secs(v):
             if hasattr(v, "total_seconds"):
@@ -363,6 +373,22 @@ def _issue_session_response(payload, user_id, status=200, remember=False):
         set_access_cookies(resp, access_token)
         set_refresh_cookies(resp, refresh_token)
     return resp, status
+
+
+def _stamp_last_login(user):
+    """Record last_login_at / last_login_ip for the admin console. Best-effort:
+    a genuine sign-in must never fail because this bookkeeping did."""
+    try:
+        from datetime import datetime as _dt
+        user.last_login_at = _dt.utcnow()
+        ip = (request.headers.get("X-Forwarded-For", "") or request.remote_addr or "").split(",")[0].strip()
+        user.last_login_ip = ip[:64] if ip else None
+        db.session.commit()
+    except Exception:  # noqa: BLE001
+        try:
+            db.session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _ensure_personal_firm(user):
@@ -599,6 +625,15 @@ def login_user():
             _practice_event("lpms_login_event", user, False, "Wrong password")
             return jsonify({"error": "Invalid email or password."}), 401
 
+        # Admin-set account hold: a blocked/suspended account cannot sign in.
+        _status = (getattr(user, "status", None) or "active").lower()
+        if _status in ("blocked", "suspended"):
+            _practice_event("lpms_login_event", user, False, f"Account {_status}")
+            _msg = ("This account has been suspended. Please contact support."
+                    if _status == "suspended"
+                    else "This account has been blocked. Please contact support.")
+            return jsonify({"error": _msg, "code": "ACCOUNT_" + _status.upper()}), 403
+
         # Practice module: two-step sign-in (TOTP) for accounts that turned it on. Only an explicit "code needed / wrong code"
         # stops the login; a problem inside the Practice module never locks anyone out of the app.
         gate = current_app.extensions.get("lpms_login_gate")
@@ -612,6 +647,7 @@ def login_user():
         # never had a practice so a returning user can still create clients.
         _claim_pending_invites(user)
         _ensure_personal_firm(user)
+        _stamp_last_login(user)
 
         return _issue_session_response(
             {"user": {"id": user.id, "email": user.email, "name": user.name}},
@@ -695,6 +731,7 @@ def refresh_token():
 
 
 def _user_payload(user):
+    from utils.admin import is_admin_user
     return {
         "id": user.id,
         "email": user.email,
@@ -702,6 +739,11 @@ def _user_payload(user):
         "phone": user.phone,
         "role": user.role,
         "created_at": user.created_at.isoformat() if user.created_at else None,
+        # Admin portal: lets the frontend gate the /admin UI and show plan/status.
+        "is_admin": is_admin_user(user),
+        "status": getattr(user, "status", "active") or "active",
+        "plan": getattr(user, "plan", "free") or "free",
+        "plan_status": getattr(user, "plan_status", "none") or "none",
     }
 
 
@@ -715,7 +757,16 @@ def current_user():
         user = User.query.get(int(user_id))
         if not user:
             return jsonify({"error": "Session user not found."}), 404
-        return jsonify({"user": _user_payload(user)}), 200
+        payload = _user_payload(user)
+        # If this session was minted by an admin "log in as user", surface who —
+        # the frontend shows a persistent "Viewing as …" banner with a Stop action.
+        try:
+            claims = get_jwt() or {}
+            if claims.get("imp_by"):
+                payload["impersonated_by"] = claims.get("imp_email") or f"admin #{claims.get('imp_by')}"
+        except Exception:  # noqa: BLE001
+            pass
+        return jsonify({"user": payload}), 200
     except Exception as e:
         print(f"[auth] unexpected error: {e}")
         return jsonify({"error": "Something went wrong. Please try again.", "code": "INTERNAL_ERROR"}), 500
