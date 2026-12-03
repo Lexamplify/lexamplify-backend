@@ -1607,6 +1607,9 @@ def create_app():
     app.register_blueprint(demo_bp)  # /api/demo-requests (public "Book a demo" form)
     from routes.admin_routes import admin_bp
     app.register_blueprint(admin_bp)  # /api/admin/* (operator console; each route @admin_required)
+
+    from routes.erasure_routes import erasure_bp
+    app.register_blueprint(erasure_bp)  # /api/admin/erase-subject (DPDP right-to-erasure; @admin_required; NOT public)
     from routes.calendar_routes import calendar_bp
     app.register_blueprint(calendar_bp)  # /api/calendar/*, /api/ecourts/sync, /api/districts
     from routes.cases_routes import cases_bp

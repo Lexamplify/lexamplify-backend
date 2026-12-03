@@ -16,6 +16,7 @@ from utils.ai_helper import ask_gemini, extract_json_from_llm_response
 from utils.pdf_helper import extract_text_for_summary
 from utils.kanoon_helper import find_citations_for_document
 from utils import ai_events, model_config
+from utils.ai_budget import enforce_ai_budget
 
 def _log_chat(user_id, user_message, bot_response):
     """Fire-and-forget: persist a chat exchange to chat_history."""
@@ -59,6 +60,7 @@ Rules:
 
 @ai_bp.route("/summarize", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def summarize_document():
     try:
         if "file" not in request.files:
@@ -100,6 +102,7 @@ def summarize_document():
 # ── Legal Chatbot Endpoint ──────────────────────────────────────
 @ai_bp.route("/chat", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def general_chat():
     try:
         data = request.get_json() or {}
@@ -247,6 +250,7 @@ def draft_intake_brief():
 # ── Universal RAG Chatbot with SSE Streaming ────────────────────
 @ai_bp.route("/rag-chat", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def rag_chat():
     try:
         user_identity = get_jwt_identity()
@@ -371,6 +375,7 @@ def rag_chat():
 # ── Courtroom Simulation Engine ─────────────────────────────────
 @ai_bp.route("/simulate", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def run_simulation():
     """
     Runs the 4-stage courtroom simulation pipeline.
