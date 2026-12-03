@@ -267,7 +267,12 @@ def test_finished_jobs_do_not_keep_the_contract_in_server_memory(world):
     job = _start(a).get_json()["job_id"]
     _wait(a, job)
     time.sleep(0.3)
-    assert job not in cr.LOCAL_JOBS and job not in cr._LIVE_JOBS
+    # _LIVE_JOBS was refactored away: the contract payload lives in LOCAL_JOBS
+    # (in-memory) and the cross-worker concurrency slot in utils.scale_cache (cr._lj).
+    # "not kept in server memory" == dropped from LOCAL_JOBS; also assert the live
+    # registry no longer marks it running.
+    assert job not in cr.LOCAL_JOBS, "finished job's contract is still held in server memory (LOCAL_JOBS)"
+    assert not cr._lj.live_job_running(job), "finished job still marked running in the cross-worker live registry"
 
 
 # ── bounded side steps and speed ─────────────────────────────────────────────────────────────────────────
