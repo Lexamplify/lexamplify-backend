@@ -1,16 +1,29 @@
 # LexAmplify — Deploy / Launch Runbook
 
-Deployable branch: **`lexamplify_improvement`** (this is the production line; it has no
-common history with `main`, so it is deployed directly, not merged).
+Deployable branch: **`release/founder-testing`** (this is the production line; it is
+deployed directly to the EC2 host, not merged into `main`).
 
 ## Production topology
+
+Production runs on a **single AWS EC2 host** (`ubuntu@13.204.142.68`). Caddy terminates
+TLS and reverse-proxies to the API; the Flask app runs under gunicorn as a systemd
+service; Postgres is a managed **AWS RDS** instance.
 
 | Piece | Where | Entry |
 |---|---|---|
 | Frontend | Firebase Hosting, project `lexamplify-4`, served at `app.lexamplify.com` | `frontend/dist` (SPA rewrite `** -> /index.html`) |
-| Backend / API | Render (gunicorn), served at `api.lexamplify.com` | `gunicorn "app:create_app()"` |
+| Backend / API | EC2 `13.204.142.68`, gunicorn under systemd unit `lexamplify-backend`, listening on `127.0.0.1:8200` | `gunicorn "app:create_app()"` (see `gunicorn.conf.py`) |
+| Reverse proxy / TLS | Caddy on the same EC2 host — proxies `api.lexamplify.com` to `:8200` and auto-manages certificates | `/etc/caddy/Caddyfile` |
+| Database | AWS RDS for PostgreSQL (VPC-private; reachable only from the EC2 host) | `DATABASE_URL` in the env file below |
+| Backend env | `/etc/lexamplify/backend.env` on the EC2 host (read by the systemd unit) | — |
+| App code / venv | `/opt/lexamplify` with its virtualenv on the host | — |
 | Frontend API base | `frontend/.env.production` -> `VITE_API_BASE_URL=https://api.lexamplify.com` | |
-| Staging (optional) | Netlify `lexamplify-app.netlify.app` (edge-function proxy) | `netlify.toml` |
+
+> **CI auto-deploy is currently broken.** The GitHub Actions workflow
+> `.github/workflows/deploy-ec2.yml` does not currently deploy successfully, so
+> production is updated by the **manual** steps below (SSH, `git pull`, restart the
+> systemd service). See `docs/LEXAMPLIFY_REMAINING_WORK.md` for the CI status and the
+> fix that is still outstanding.
 
 Deploy **backend first**, then frontend — the production frontend calls the production
 backend, and the DB migrations below run on backend boot.
@@ -42,18 +55,35 @@ must serve the engine (WASM/canvas), NOT the React app shell.
 
 ---
 
-## 1. Backend -> api.lexamplify.com
+## 1. Backend -> api.lexamplify.com (manual deploy on EC2)
 
 ```bash
-# from repo root, on branch lexamplify_improvement
-# (Render build/start command is already: gunicorn "app:create_app()")
+# SSH to the production host
+ssh ubuntu@13.204.142.68
+
+# update the checkout to the deploy branch
+cd /opt/lexamplify
+git fetch origin
+git checkout release/founder-testing
+git pull --ff-only origin release/founder-testing
+
+# install any new deps inside the host venv, then restart the API
+./.venv/bin/pip install -r requirements.txt     # venv path may be /opt/lexamplify/venv
+sudo systemctl restart lexamplify-backend
+sudo systemctl status lexamplify-backend --no-pager   # confirm it is "active (running)"
+journalctl -u lexamplify-backend -n 50 --no-pager     # read the boot log (see below)
 ```
 
-Environment variables (Render dashboard):
+Caddy (also on this host) already proxies `api.lexamplify.com` to `127.0.0.1:8200` and
+manages TLS; a backend restart needs no Caddy change.
+
+Environment variables live in **`/etc/lexamplify/backend.env`** on the host (read by the
+`lexamplify-backend` systemd unit). After editing it, restart the service. The ones that
+matter for a deploy:
 
 - `OPENAI_API_KEY` and/or `GROQ_API_KEY` — real keys (analysis + drafting degrade, not crash, if missing)
 - `JWT_SECRET_KEY` — a strong secret (NOT the dev placeholder)
-- `DATABASE_URL` — see the split-brain note below
+- `DATABASE_URL` — the AWS RDS Postgres connection string (see the split-brain note below)
 - `WORKSPACE_ISOLATION_MODE=enforce` (now the default; set explicitly to be safe)
 - `WORKSPACES_ENABLED=true`
 - `EMAIL_DRY_RUN` / SMS / `REDIS_URL` — only if those channels are live
@@ -99,10 +129,11 @@ firebase deploy --only hosting --project lexamplify-4
 
 - **Split-brain DB risk.** The personal-firm bootstrap and `workspace_id` migrations
   assume LPMS firms/members/cases live in a sqlite file that `ensure_schema()`/`init_db()`
-  migrate (on Render this is typically `lex_assistant.db` on the attached Persistent Disk).
-  If production SQLAlchemy is **Postgres** while LPMS data is a per-instance sqlite file,
-  firm/workspace data will be inconsistent across instances. Confirm the consolidated-DB
-  path is what production uses.
+  migrate (on the EC2 host this is typically `lex_assistant.db` on the instance's local
+  disk under `/opt/lexamplify`). If production SQLAlchemy is **AWS RDS Postgres** while
+  LPMS data is a host-local sqlite file, firm/workspace data lives in two places. The
+  single-EC2 topology keeps this consistent (one host, one disk), but confirm the
+  consolidated-DB path is what production uses before scaling to more than one host.
 - **Contract reviews are not isolated per client** — they are firm/user-level, so a review
   run under one client is visible under every client. May be intended (a firm-wide review
   library); decide and, if needed, scope by `workspace_id`.

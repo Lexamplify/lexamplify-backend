@@ -1,14 +1,18 @@
-# Render environment checklist
+# Backend environment checklist
 
 Every environment variable the app reads, **names only — never a value**. Do not paste a value into chat, into
-a commit, or into a screenshot. Set them in **Render → your service → Environment**, then redeploy.
+a commit, or into a screenshot. Set them in **`/etc/lexamplify/backend.env`** on the EC2 host (read by the
+`lexamplify-backend` systemd unit), then restart the service: `sudo systemctl restart lexamplify-backend`.
+
+(This file is still named `RENDER_ENV_CHECKLIST.md` for continuity; production moved from Render to a single
+AWS EC2 host — Caddy + gunicorn/systemd + AWS RDS — so "the environment" now means the host env file above.)
 
 How to read this file:
 
 - **Must be set** — the server refuses to start without it (the exact error is at the bottom of this file).
 - **Needed for the product** — the server starts, but the feature does not work until it is set.
 - **Optional** — a switch or a limit; the default is fine unless the table says otherwise.
-- **Not yours to set** — set by Render or by the operating system.
+- **Not yours to set** — set by the host, the init system, or the operating system.
 
 Nothing here is a secret you should read out loud; each row only names the variable and says how strong a
 value has to be.
@@ -20,9 +24,9 @@ value has to be.
 | Variable | What it does | What a strong value looks like | If it is missing |
 |---|---|---|---|
 | `JWT_SECRET_KEY` | Signs the session cookies. Anyone who knows it can forge a session as any advocate. | At least **32 random characters**, not a word and not `changeme`. `openssl rand -hex 32` gives one. | The server refuses to start: *"JWT_SECRET_KEY is missing. Set it to at least 32 random characters…"* |
-| `DATABASE_URL` | The Postgres (Neon) connection string: accounts, drafts, audit trail. | The Neon connection string, whole, exactly as Neon shows it (`postgresql://…`). | The server refuses to start: *"DATABASE_URL is not set. Put the Postgres connection string from Neon into the Render environment…"* |
+| `DATABASE_URL` | The Postgres (AWS RDS) connection string: accounts, drafts, audit trail. | The RDS connection string, whole (`postgresql://…`); the instance is VPC-private and reachable from the EC2 host. | The server refuses to start: *"DATABASE_URL is not set. Put the Postgres connection string into the environment file…"* |
 
-Both problems are reported **together**, in one message, at the top of the Render log.
+Both problems are reported **together**, in one message, at the top of the service log (`journalctl -u lexamplify-backend`).
 
 A weak or guessable `JWT_SECRET_KEY` (`changeme`, `password`, `test`, …) is refused exactly like a missing one.
 
@@ -48,9 +52,9 @@ cookie's domain, which is fixed to `.lexamplify.com` in production.
 
 | Variable | What it does | What a strong value looks like | If it is missing |
 |---|---|---|---|
-| `PERSISTENT_DATA_DIR` | The folder of the Render Persistent Disk. The Practice database, the Case Vault and the Document Hub live there. | The mount path of the disk, exactly as Render shows it. | The data stays in the container and **is erased on the next redeploy**. The Document Hub screen warns that the files are at risk. |
+| `PERSISTENT_DATA_DIR` | The folder that holds the host-local SQLite data (Practice database, the Case Vault and the Document Hub). | An absolute path on the EC2 host's disk, e.g. under `/opt/lexamplify` or a mounted data volume. | The app uses its default location inside the checkout; that data survives a `git pull` + restart but is only backed up if the EBS volume is snapshotted. |
 | `DMS_STORAGE_DIR` | Where uploaded documents are kept. | A folder on the Persistent Disk. | The app picks a sensible place (`<PERSISTENT_DATA_DIR>/dms_files`, else `instance/dms_files`). |
-| `DMS_ENCRYPTION_KEY` | Encrypts uploaded documents at rest. | A Fernet key: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Store it in Render, never in a file. | Documents are **not** encrypted at rest. A malformed key is refused loudly (it never falls back to plain text). |
+| `DMS_ENCRYPTION_KEY` | Encrypts uploaded documents at rest. | A Fernet key: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Store it in the host env file (`/etc/lexamplify/backend.env`), never in the repo. | Documents are **not** encrypted at rest. A malformed key is refused loudly (it never falls back to plain text). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | Send the Practice e-mails (hearing reminders) and the password-reset link. | The mail provider's details; `SMTP_PORT` is `587` by default; `MAIL_FROM` defaults to `no-reply@lexamplify.in`. | **The mailer prints the e-mail into the server log instead of sending it** — including the password-reset link. The user never receives it. |
 | `FRONTEND_URL`, `FRONTEND_ORIGINS` | Where the links in an e-mail point, and which origins are allowed to ask for a reset link. | `FRONTEND_URL` = the site the user sees (`https://test.lexamplify.com` or `https://lexamplify.com`). `FRONTEND_ORIGINS` = a comma-separated list of the others. | The links point at the built-in default (`https://app.lexamplify.in`). A reset link sent to a visitor would land on the wrong site. |
 | `SSO_FRONTEND_REDIRECT` | Where the browser lands after a Google/Microsoft sign-in. | The full URL of the page to land on, e.g. `https://lexamplify.com/start`. | The server prints a warning at start-up: *"FLASK_ENV=production but SSO_FRONTEND_REDIRECT is unset"* — the sign-in would land on `localhost:5173`. |
@@ -60,11 +64,11 @@ cookie's domain, which is fixed to `.lexamplify.com` in production.
 | `TAVILY_API_KEY` | Web search for legal research and for the case-law step of the analyzer. | The Tavily key. | The web search step is skipped with a warning; the rest of the analysis still runs. |
 | `ZENROWS_API_KEY` | The proxy used to read court websites (a scraping proxy). | The ZenRows key. | The court scraper uses the direct route instead, which is slower and more likely to be refused. |
 | `KANOON_API_TOKEN` | The Kanoon case-law helper. | The token from Kanoon. | That source is skipped. |
-| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `REDIS_URL` | The background queue (contract analysis off the web request). | A Redis URL, e.g. `redis://…`. | Render has no Redis: the analysis then runs inside the web server, which is what happens today. |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `REDIS_URL` | The background queue (contract analysis off the web request). | A Redis URL, e.g. `redis://…`. | No Redis is configured: the analysis then runs inside the web server, which is what happens today. |
 | `SENTRY_DSN` | Error reporting. | The DSN from Sentry. The `sentry-sdk` package must also be installed; otherwise it is ignored. | No error reporting; nothing else changes. |
 | `ADMIN_SYNC_TOKEN` | The shared secret for the court-data sync URL (opened in a browser, no session). | A long random string; it is compared with `?token=…`. | The route **refuses everyone** (403) — it fails closed, it does not open up. |
 | `CHROMA_PATH` | Where the local vector store lives. | A folder on the Persistent Disk. | The default folder (`chroma_data`). Only relevant with `LOCAL_VECTOR_SEARCH` on. |
-| `LOCAL_VECTOR_SEARCH` | Meaning-based Firm Library search. | Leave **unset**. Switching it on loads the search model (~500 MB) — more than the whole free Render plan (512 MB). | Only keyword search. This is the safe setting for the free plan. |
+| `LOCAL_VECTOR_SEARCH` | Meaning-based Firm Library search. | Leave **unset** unless the EC2 instance has RAM to spare. Switching it on loads the search model (~500 MB). | Only keyword search. This is the safe default on a small instance. |
 | `SMS_PROVIDER`, `MSG91_AUTH_KEY`, `MSG91_WIDGET_ID`, `MSG91_WIDGET_TOKEN`, `MSG91_TEMPLATE_ID`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM`, `PHONE_OTP_REQUIRED` | Phone sign-in by OTP. | On hold by the owner; leave as they are. | Phone sign-in is not offered. **Do not change this while the OTP work is paused.** |
 
 ---
@@ -117,14 +121,14 @@ cookie's domain, which is fixed to `.lexamplify.com` in production.
 
 | Variable | Who sets it |
 |---|---|
-| `RENDER` | Render sets it to `true` on every Render service. The app treats it as "this is production" for the safety check. |
-| `PORT` | Render sets the port the web server must listen on. |
-| `DYNO`, `K_SERVICE`, `FLY_APP_NAME` | Set by Heroku, Google Cloud Run and Fly.io. The app only uses them to recognise a hosted, ephemeral disk. |
-| `MALLOC_ARENA_MAX` | **Not read by the app.** It is a setting for the C library on Linux. Set it to `2` on Render: programs that use threads otherwise hold far more memory than they need, and the free plan has only 512 MB. It commonly saves 50 to 100 MB. |
+| `RENDER` | A legacy platform marker. **Not set on EC2.** Production is now signalled by `FLASK_ENV=production` (section B), which drives the start-up safety check. Leave `RENDER` unset. |
+| `PORT` | A platform-injected port, unused here. The app binds `127.0.0.1:8200` via `gunicorn.conf.py` / the systemd unit; Caddy proxies to it. Leave unset. |
+| `DYNO`, `K_SERVICE`, `FLY_APP_NAME` | Set by Heroku, Google Cloud Run and Fly.io. Not set on EC2; the app only uses them to recognise a hosted, ephemeral disk. |
+| `MALLOC_ARENA_MAX` | **Not read by the app.** It is a setting for the C library (glibc) on Linux. Setting it to `2` in the systemd unit / env file helps on a memory-constrained instance: threaded Python otherwise holds far more memory than it needs. It commonly saves 50 to 100 MB. |
 
 ---
 
-## F. Only for the test and smoke scripts — never set them in Render
+## F. Only for the test and smoke scripts — never set them in production
 
 `SMOKE_EMAIL`, `SMOKE_PASSWORD` (the smoke script), `E2E_BROWSER`, `E2E_FAKE_AI`, `E2E_LIMITS`, `E2E_REBUILD`,
 `E2E_SKIP` (the browser tests), `RUN_REAL_LLM`, `REAL_GROQ_API_KEY`, `WALK_TRACE`, `DMS_SCALE_N`,
@@ -134,13 +138,13 @@ cookie's domain, which is fixed to `.lexamplify.com` in production.
 
 ## The error messages you will see
 
-**The server refuses to start.** The whole message is at the top of the Render log:
+**The server refuses to start.** The whole message is at the top of the service log (`journalctl -u lexamplify-backend`):
 
 ```
 [app] Refusing to start: this deployment is not ready to serve.
   1. JWT_SECRET_KEY is missing. Set it to at least 32 random characters (for example: openssl rand -hex 32). The server will not start without it, and a weak key would let anyone forge a session.
-  2. DATABASE_URL is not set. Put the Postgres connection string from Neon into the Render environment (service -> Environment). The server will not start without a database, and it must never fall back to a local file.
-Fix the variables above in the Render environment (service -> Environment) and redeploy. Every variable the app reads is listed in docs/RENDER_ENV_CHECKLIST.md.
+  2. DATABASE_URL is not set. Put the AWS RDS Postgres connection string into the environment file (/etc/lexamplify/backend.env). The server will not start without a database, and it must never fall back to a local file.
+Fix the variables above in /etc/lexamplify/backend.env and restart the service (sudo systemctl restart lexamplify-backend). Every variable the app reads is listed in docs/RENDER_ENV_CHECKLIST.md.
 ```
 
 Each line names the exact variable, says what a good value looks like, and says where to fix it. Fix them all
@@ -159,13 +163,13 @@ in one go and redeploy — the message lists everything that is wrong, not just 
 
 ---
 
-## The short version to copy into Render (names only)
+## The short version to put in `/etc/lexamplify/backend.env` (names only)
 
 | Name | Value |
 |---|---|
 | `FLASK_ENV` | `production` |
 | `JWT_SECRET_KEY` | *(32+ random characters)* |
-| `DATABASE_URL` | *(the Neon connection string)* |
+| `DATABASE_URL` | *(the AWS RDS connection string)* |
 | `GROQ_API_KEY` | *(the Groq key)* |
 | `MAX_CONTENT_LENGTH` | `33554432` |
 | `LLM_TPM_BUDGET` | *(your real Groq allowance)* |

@@ -3,7 +3,7 @@ import { NavLink, Outlet, Link, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   LayoutDashboard, Users, BarChart3, Activity, ScrollText,
-  ArrowLeft, Scale,
+  ArrowLeft, Scale, Cpu,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import ImpersonationBanner from '../../components/ImpersonationBanner.jsx';
@@ -14,6 +14,7 @@ const NAV = [
   { to: '/admin', label: 'Dashboard', Icon: LayoutDashboard, end: true },
   { to: '/admin/users', label: 'Users', Icon: Users },
   { to: '/admin/analytics', label: 'Analytics', Icon: BarChart3 },
+  { to: '/admin/ai-usage', label: 'AI usage', Icon: Cpu },
   { to: '/admin/system', label: 'System', Icon: Activity },
   { to: '/admin/audit', label: 'Audit log', Icon: ScrollText },
 ];

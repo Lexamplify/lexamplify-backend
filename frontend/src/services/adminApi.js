@@ -26,4 +26,5 @@ export const impersonate    = (id)        => jsonPost(`/api/admin/users/${id}/im
 export const stopImpersonation = ()       => jsonPost(`/api/admin/stop-impersonation`, {});
 export const getAnalytics   = ()          => fetch(`${BASE}/api/admin/analytics`).then(j);
 export const getAudit       = (limit = 120) => fetch(`${BASE}/api/admin/audit?limit=${limit}`).then(j);
+export const getAiUsage     = (days = 30) => fetch(`${BASE}/api/admin/ai-usage?days=${days}`).then(j);
 export const getSystemStatus = ()         => fetch(`${BASE}/api/status`).then(j);
