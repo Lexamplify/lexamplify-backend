@@ -105,6 +105,7 @@ const AdminUserDetail = lazy(() => import('./pages/admin/AdminUserDetail.jsx'));
 const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics.jsx'));
 const AdminSystem = lazy(() => import('./pages/admin/AdminSystem.jsx'));
 const AdminAudit = lazy(() => import('./pages/admin/AdminAudit.jsx'));
+const AdminAIUsage = lazy(() => import('./pages/admin/AdminAIUsage.jsx'));
 
 // Gate the whole shell behind a real session. While the cookie is being verified
 // (GET /api/auth/me) we show a calm splash; a verified-logged-out user goes to /login.
@@ -165,6 +166,7 @@ export default function App() {
             <Route path="/admin/users" element={<AdminUsers />} />
             <Route path="/admin/users/:id" element={<AdminUserDetail />} />
             <Route path="/admin/analytics" element={<AdminAnalytics />} />
+            <Route path="/admin/ai-usage" element={<AdminAIUsage />} />
             <Route path="/admin/system" element={<AdminSystem />} />
             <Route path="/admin/audit" element={<AdminAudit />} />
           </Route>

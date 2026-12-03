@@ -16,7 +16,6 @@ import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
-import AppRouter from '../AppRouter';
 import ContractAnalyzer from '../components/ContractAnalyzer';
 import CourtResources from '../components/CourtResources';
 import ConflictEngine, { CACHE_VERSION, CACHE_TTL_MS } from '../components/ConflictEngine';
