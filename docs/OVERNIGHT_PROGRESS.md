@@ -30,3 +30,15 @@ _Status updates appended below as waves complete._
 - **DPDP erasure (`feat/dpdp-erasure` @ 1fc8921d): DONE + verified.** `routes/erasure_routes.py` — `POST /api/admin/erase-subject`, `@admin_required`, two-key destructive gate (`dry_run=false` AND `confirm==str(user_id)`), dry-run default, scopes user|firm_owned, anonymizes audit trail + users row, per-doc `purge_document_derived_data`. 5 tests incl. dry-run (DB byte-identical) + real-run (correct cascade) + 404. Safe (dry-run default). Needs app.py registration (handed back).
 - **AI metering fixes (`feat/ai-metering-fixes` @ c67156dd): DONE + verified.** Cost-mislabel fixed (records resolved `used_model`, e.g. gpt-4o-mini, not the groq chain id); embeddings now metered via `model_config.embedding_models()` + `ai_events.meter("rag.embed")`; `qwen3.6-27b` left in place but flagged in-code (unverifiable without a live catalog call). 19 tests pass; behavior-preserving.
 - Note: `isolation: worktree` rooted off the Sociovia primary dir; builders correctly re-created worktrees off `lexamplify-src` (branches live in lexamplify-src's git, visible from the main checkout).
+
+### Wave A — INTEGRATED (branch `integration/overnight-wave-a`, NOT deployed)
+Built on `release/founder-testing` baseline (77b107c). All merges conflict-free (changed files fully disjoint).
+- `621cbf79` ci-gate-fix (Trivy tag, parallel tests HELD, Sentry init) + docs.
+- merged `feat/ai-guardrails`, `feat/ai-metering-fixes`, `feat/dpdp-erasure`.
+- `4164b806` central wiring: `erasure_bp` registered in app.py (NOT public); `@enforce_ai_budget` below `@jwt_required()` on /summarize,/chat,/rag-chat,/simulate.
+- **Verified on the integrated tree:** py_compile clean; `create_app()` boots; erase-subject + all 4 AI routes registered; `ai_block_reason` default-off (None, no flags).
+- **Closed a test-coverage gap the builders left** (both shipped enforcement code with NO committed tests):
+  - `8c7a1663` `tests/test_erasure_endpoint.py` — 28 assertions: `_is_false` fail-safe parser, 401/403 auth, dry-run default, two-key gate, admin-target `confirm_admin`, tombstone persistence, 400s.
+  - `cc434fc4` `tests/test_ai_budget.py` — 21 assertions: default-off guarantee, each guard, kill>spike>budget precedence, fail-open, 429/503 mapping, decorator both ways.
+  - Targeted suite on integration tree: metering + no-hardcoded-models + vault-delete + erasure + ai-budget = **55 green**.
+- **HOLD for deploy:** (a) FE/docs builder (`feat/fe-docs-cleanup`) to fold in → one restart; (b) reliability agent's full-suite `-n auto` validation + red-test triage. Deploy as ONE wave via SSH once both land and the whole tree is green.
