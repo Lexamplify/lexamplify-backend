@@ -1,0 +1,32 @@
+# LexAmplify — Overnight Improvement Log
+
+_Autonomous overnight work session started 2026-12-03 (late IST), target run until ~10:30 IST. Governed by `docs/LEXAMPLIFY_REMAINING_WORK.md`. Founder is live-testing — safety rules in force._
+
+## Operating discipline
+- Deploy only additive / verified / reversible changes, manually per wave.
+- Sharp-edged features (budget caps, kill switch, auth enforcement) ship FLAG-OFF (dark).
+- Structural/irreversible work (RLS, pgvector, async rewrite, schema migrations) is BUILT on branches, NOT deployed — left for review + a maintenance window.
+- Every backend deploy tagged; frontend keeps `dist.old`. Rollback always one command.
+- Prod deploys go via manual SSH (`ssh -i ~/Downloads/sociovia-key.pem`), each verified.
+
+## Baseline (already live)
+- `77b107c` — Phase-1 security (2 IDORs, deletion propagation), cookie consent, §20 AI metering, cleanup. Verified live.
+
+## Wave log
+
+### Wave A — launched (building in parallel, worktree-isolated)
+- [ ] **CI gate fix** (`feat/ci-gate-fix`) — valid Trivy tag + `-n auto` + Sentry `profiles_sample_rate` + triage red tests. Restores test-gated deploy. (me; test triage pending full-suite list)
+- [ ] **AI guardrails, FLAG-OFF** (`feat/ai-guardrails`) — `utils/ai_budget.py`: per-user daily cost cap + global kill switch + spike breaker, all default-off; wiring for the 4 AI routes handed back.
+- [ ] **DPDP erasure endpoint, DRY-RUN default** (`feat/dpdp-erasure`) — `routes/erasure_routes.py` admin-auth, enumerate owner/firm tables, purge per doc, audit record.
+- [ ] **AI metering fixes** (`feat/ai-metering-fixes`) — cost mislabel on OpenAI-only, meter embeddings, `qwen` id/price, `model_config.embedding_models()`.
+- [ ] **Frontend + docs** (`feat/fe-docs-cleanup`) — Admin AI-usage UI, delete dead `AppRouter.jsx`, VaultView dead rag_server paths, FE chunk-split, refresh stale Neon/Render docs.
+
+_Status updates appended below as waves complete._
+
+### Log
+- **Wave A dispatched.** 4 builders in isolated worktrees (ai-guardrails, dpdp-erasure, ai-metering-fixes, fe-docs-cleanup) + reliability agent finishing the full test-suite run.
+- **CI gate fix (`feat/ci-gate-fix`, committed):** Trivy pinned `0.28.0`→`0.35.0` (valid tag); `pytest-xdist` added to CI deps; Sentry `init_sentry` hardened (omit `profiles_sample_rate` when 0, retry-without on TypeError) — fixes Sentry silently-off in prod. `-n auto --dist loadscope` added to the test command but HELD: must validate on the full suite (parallelism can surface shared-state failures) + triage the pre-existing red tests before finalizing. Awaiting reliability agent's full failing-test list.
+- **AI guardrails (`feat/ai-guardrails` @ b1a1dd91): DONE + independently verified.** `utils/ai_budget.py` — per-user daily cap + global kill switch + 15-min spike breaker; all env-flag-gated, DEFAULT OFF, DB-read-only, best-effort, fail-open. Verified: no flags → no-op even with a $9999 row; configured → blocks (429/503); DB error → fails open (stays available). Deploy-ready dark. Wiring (`@enforce_ai_budget` below `@jwt_required()` on /summarize, /chat, /rag-chat, /simulate) to be applied during integration.
+- **DPDP erasure (`feat/dpdp-erasure` @ 1fc8921d): DONE + verified.** `routes/erasure_routes.py` — `POST /api/admin/erase-subject`, `@admin_required`, two-key destructive gate (`dry_run=false` AND `confirm==str(user_id)`), dry-run default, scopes user|firm_owned, anonymizes audit trail + users row, per-doc `purge_document_derived_data`. 5 tests incl. dry-run (DB byte-identical) + real-run (correct cascade) + 404. Safe (dry-run default). Needs app.py registration (handed back).
+- **AI metering fixes (`feat/ai-metering-fixes` @ c67156dd): DONE + verified.** Cost-mislabel fixed (records resolved `used_model`, e.g. gpt-4o-mini, not the groq chain id); embeddings now metered via `model_config.embedding_models()` + `ai_events.meter("rag.embed")`; `qwen3.6-27b` left in place but flagged in-code (unverifiable without a live catalog call). 19 tests pass; behavior-preserving.
+- Note: `isolation: worktree` rooted off the Sociovia primary dir; builders correctly re-created worktrees off `lexamplify-src` (branches live in lexamplify-src's git, visible from the main checkout).

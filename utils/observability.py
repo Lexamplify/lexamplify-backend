@@ -69,7 +69,7 @@ def init_sentry(app) -> bool:
     environment = (os.getenv("SENTRY_ENVIRONMENT") or os.getenv("FLASK_ENV") or "production").strip()
     release = (os.getenv("SENTRY_RELEASE") or os.getenv("GIT_SHA") or "").strip() or None
 
-    sentry_sdk.init(
+    init_kwargs = dict(
         dsn=dsn,
         environment=environment,
         release=release,
@@ -79,10 +79,21 @@ def init_sentry(app) -> bool:
             LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
         ],
         traces_sample_rate=_rate("SENTRY_TRACES_SAMPLE_RATE"),   # perf/APM (0 = off)
-        profiles_sample_rate=_rate("SENTRY_PROFILES_SAMPLE_RATE"),
         send_default_pii=False,          # legal product — never auto-attach PII
         before_send=_before_send,
         max_request_body_size="never",
     )
+    # Continuous-profiling option: only pass it when actually requested, and never
+    # let an installed sentry-sdk that doesn't accept it break app boot (some
+    # builds reject `profiles_sample_rate` with "Unknown option"). Default rate is
+    # 0 -> the option is omitted entirely, so the common path can never raise.
+    _prof = _rate("SENTRY_PROFILES_SAMPLE_RATE")
+    if _prof > 0:
+        init_kwargs["profiles_sample_rate"] = _prof
+    try:
+        sentry_sdk.init(**init_kwargs)
+    except TypeError:
+        init_kwargs.pop("profiles_sample_rate", None)
+        sentry_sdk.init(**init_kwargs)
     app.logger.info("observability: Sentry enabled (env=%s release=%s)", environment, release or "-")
     return True
