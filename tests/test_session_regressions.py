@@ -12,9 +12,15 @@ Hub harness).
 import os
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from flask import Flask
+
+# Source-grep tests below read repo files by path. Anchor every read to the repo
+# root so they resolve under ANY working directory — pytest-xdist workers do not
+# run from the repo root, which otherwise turns these into FileNotFoundError.
+ROOT = Path(__file__).resolve().parents[1]
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -297,7 +303,7 @@ def test_contract_checklist_role_gate_accepts_senior_partner_principal():
     """The PUT /api/contract/checklist/master role gate contains the
     exact substrings 'senior', 'partner', 'principal'. Spell them wrong
     and every firm manager gets a 403."""
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/contract_routes.py", encoding="utf-8").read()
     # Lift the exact substring check out of the file so a renaming
     # refactor shows up as a diff.
     for needle in ('"senior"', '"partner"', '"principal"'):
@@ -424,7 +430,7 @@ def test_share_service_private_when_recipients_given():
     MUST be 'private'. The exact decision logic lives inside
     create_share — grep it here so a refactor that flips the default
     back to 'public' fails CI."""
-    src = open("utils/share_service.py", encoding="utf-8").read()
+    src = open(ROOT / "utils/share_service.py", encoding="utf-8").read()
     # The three broadcast tokens must each still be recognized —
     # dropping any one of them silently flips @all shares to private.
     for tok in ("@all", "@everyone", "@channel"):
@@ -519,7 +525,7 @@ def test_collab_hydrates_vault_doc_filename():
     """Lock the hydration call site in collab_routes.list_messages.
     Without this, the feed cards fall back to a bare `vault_doc:id`
     label and the image-vs-file preview picker can't fire."""
-    src = open("routes/collab_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/collab_routes.py", encoding="utf-8").read()
     assert "vault_meta" in src, (
         "the batched SELECT across case_vault must still exist — "
         "without it the collab feed can't tell a PDF from an image"
@@ -547,7 +553,7 @@ def test_vault_download_fallback_allows_shared_card_viewer():
     """Lift the fallback predicate from routes/vault_files_routes.py so
     any future refactor that forgets it (and breaks every Case Room
     attachment download for every non-author) shows up as a diff."""
-    src = open("routes/vault_files_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/vault_files_routes.py", encoding="utf-8").read()
     assert "case_message_resources" in src, (
         "the download endpoint's cross-check against shared cards is "
         "gone — Arjun's Download button is about to 404 again"
@@ -579,7 +585,7 @@ def test_download_inline_param_flips_disposition():
     """?inline=1 must serve Content-Disposition: inline; omitting it
     must serve attachment. Also lock that nosniff is present either way,
     so a mislabeled file can't be rendered as something it isn't."""
-    src = open("routes/vault_files_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/vault_files_routes.py", encoding="utf-8").read()
     assert "inline=='1'" in src.replace(" ", "") or "inline') == '1'" in src, (
         "?inline=1 branch missing — chat room 'Open in new tab' is back "
         "to forcing a download instead of rendering natively"
@@ -634,7 +640,7 @@ def test_contract_analyze_file_endpoint_exists_and_returns_fast():
       * It returns 202 (QUEUED) — NOT 200 blocked-on-extraction.
       * It spawns a background thread for the long work, so the HTTP
         response doesn't wait on OCR."""
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/contract_routes.py", encoding="utf-8").read()
     assert "/analyze-file" in src, (
         "/api/contract/analyze-file route was removed — the modal UX "
         "will go back to blocking for the entire OCR duration"
@@ -665,7 +671,7 @@ def test_contract_analyses_active_endpoint_exists():
     has no way to render the in-flight 'Analysing · 42%' row, Past
     Reviews looks empty mid-run, and the inline loading panel can't
     exist."""
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/contract_routes.py", encoding="utf-8").read()
     assert "/analyses/active" in src, (
         "/api/contract/analyses/active route was removed — in-flight "
         "jobs will be invisible on the Contracts page"
@@ -680,7 +686,7 @@ def test_update_job_honors_progress_scale_and_min():
     are what stops the progress bar from jumping backwards (OCR
     finishes at 40%, then the LLM task's own 5–95% scale would re-draw
     at 5% without them). Lock both branches."""
-    src = open("utils/job_store.py", encoding="utf-8").read()
+    src = open(ROOT / "utils/job_store.py", encoding="utf-8").read()
     assert "progress_scale" in src, (
         "update_job no longer honors progress_scale — the Contract "
         "Analyzer bar WILL jump backward from 40% to 5% after OCR"
@@ -702,8 +708,8 @@ def test_extract_text_for_summary_accepts_progress_cb():
     minutes with the UI showing nothing but 'Reading…' — the exact
     'is this hung?' moment the inline loading panel exists to prevent.
     Lock the callback plumbing on both helpers."""
-    pdf_helper = open("utils/pdf_helper.py", encoding="utf-8").read()
-    pdf_ocr = open("utils/pdf_ocr.py", encoding="utf-8").read()
+    pdf_helper = open(ROOT / "utils/pdf_helper.py", encoding="utf-8").read()
+    pdf_ocr = open(ROOT / "utils/pdf_ocr.py", encoding="utf-8").read()
     assert "progress_cb" in pdf_helper, (
         "extract_text_for_summary dropped its progress_cb kwarg — "
         "/analyze-file can no longer report OCR page counter"
@@ -724,7 +730,7 @@ def test_diagnose_llm_failure_detects_expired_api_key():
     retry. The _diagnose_llm_failure helper must return a specific,
     actionable message for the 'expired' / 'invalid' / 'revoked' key
     cases, not fall through to the generic 'please try again'."""
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/contract_routes.py", encoding="utf-8").read()
     assert "_diagnose_llm_failure" in src, (
         "_diagnose_llm_failure helper was removed — users hitting "
         "an expired API key will see 'please try again' forever"
@@ -753,7 +759,7 @@ def test_contract_detail_loading_panel_matches_new_theme():
     AnalyzingPanel replaces it. Lock the three load-bearing bits so a
     refactor that re-introduces either of the two old blocks fails CI.
     """
-    src = open("frontend/src/pages/ContractDetail.jsx", encoding="utf-8").read()
+    src = open(ROOT / "frontend/src/pages/ContractDetail.jsx", encoding="utf-8").read()
     # The new panel exists and is used by the component.
     assert "function AnalyzingPanel(" in src, (
         "AnalyzingPanel component was removed — the old sparkle +"
@@ -782,7 +788,7 @@ def test_upload_modal_posts_to_analyze_file_and_closes():
     and inserts an optimistic row into `active` so the inline panel
     appears before the backend has even been contacted.
     """
-    src = open("frontend/src/pages/Contracts.jsx", encoding="utf-8").read()
+    src = open(ROOT / "frontend/src/pages/Contracts.jsx", encoding="utf-8").read()
     assert "/api/contract/analyze-file" in src, (
         "Contracts stopped POSTing to /analyze-file — it will block the "
         "modal open while OCR runs again"
@@ -833,7 +839,7 @@ def test_collab_case_or_404_enforces_workspace_header():
         the firm-ACL check — this is the workspace-mismatch branch)
       * No header → firm-ACL only (background jobs)
     """
-    src = open("routes/collab_routes.py", encoding="utf-8").read()
+    src = open(ROOT / "routes/collab_routes.py", encoding="utf-8").read()
     # The workspace header must be read via the central helper so the
     # rule is uniform across every scope-aware endpoint. Avoid a
     # per-route reimplementation of X-Workspace-Id parsing.
@@ -861,7 +867,7 @@ def test_composer_stages_pending_files_not_auto_sends():
     """The composer must stage picked files locally and only upload on
     Send. Guard against a refactor that re-wires the file input back
     to the upload call directly."""
-    src = open("frontend/src/components/collab/CollabRoom.jsx", encoding="utf-8").read()
+    src = open(ROOT / "frontend/src/components/collab/CollabRoom.jsx", encoding="utf-8").read()
     # The staging state and its helpers must exist.
     assert "pendingFiles" in src, (
         "pendingFiles state is gone — the composer is auto-sending "
