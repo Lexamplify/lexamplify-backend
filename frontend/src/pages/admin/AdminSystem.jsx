@@ -1,5 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
+import { Clock, MemoryStick, Server, Zap } from 'lucide-react';
 import { getSystemStatus } from '../../services/adminApi.js';
+import { Page, Reveal, Stagger, CountUp, PulseDot } from './ui.jsx';
 
 const OK_WORDS = ['ok', 'yes', 'redis', 'available'];
 const dotFor = (v) => {
@@ -28,7 +30,7 @@ export default function AdminSystem() {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 15000); // live poll every 15s
+    const t = setInterval(load, 15000);
     return () => clearInterval(t);
   }, [load]);
 
@@ -41,27 +43,28 @@ export default function AdminSystem() {
   const counts = metrics.counts || {};
   const latency = metrics.latency || {};
   const storage = s.storage || {};
+  const totalEvents = Object.values(counts).reduce((a, b) => a + (Number(b) || 0), 0);
 
   return (
-    <>
+    <Page>
       <div className="adm-head">
         <h1>System health</h1>
         <p>
-          <span className={`adm-dot adm-dot--${s.ok ? 'ok' : 'bad'}`} />
+          <PulseDot tone={s.ok ? 'ok' : 'bad'} />
           {s.ok ? 'All systems operational' : 'Degraded — see failing checks'}
           {at ? ` · refreshed ${at.toLocaleTimeString()}` : ''} · auto-refresh 15s
         </p>
       </div>
 
-      <div className="adm-kpis">
-        <div className="adm-kpi"><div className="adm-kpi__num">{fmtUptime(metrics.uptime_seconds)}</div><div className="adm-kpi__label">Uptime</div></div>
-        <div className="adm-kpi"><div className="adm-kpi__num">{s.memory_mb ?? '—'}<small> MB</small></div><div className="adm-kpi__label">Memory (RSS)</div></div>
-        <div className="adm-kpi"><div className="adm-kpi__num">{scale.web_concurrency ?? '—'}</div><div className="adm-kpi__label">Web workers</div></div>
-        <div className="adm-kpi"><div className="adm-kpi__num">{Object.values(counts).reduce((a, b) => a + (Number(b) || 0), 0)}</div><div className="adm-kpi__label">Events since boot</div></div>
-      </div>
+      <Stagger className="adm-kpis">
+        <Reveal className="adm-kpi"><div className="adm-kpi__ic adm-kpi__ic--accent"><Clock size={18} /></div><div className="adm-kpi__num">{fmtUptime(metrics.uptime_seconds)}</div><div className="adm-kpi__label">Uptime</div></Reveal>
+        <Reveal className="adm-kpi"><div className="adm-kpi__ic adm-kpi__ic--violet"><MemoryStick size={18} /></div><div className="adm-kpi__num"><CountUp value={s.memory_mb ?? 0} /><small> MB</small></div><div className="adm-kpi__label">Memory (RSS)</div></Reveal>
+        <Reveal className="adm-kpi"><div className="adm-kpi__ic adm-kpi__ic--ok"><Server size={18} /></div><div className="adm-kpi__num">{scale.web_concurrency ?? '—'}</div><div className="adm-kpi__label">Web workers</div></Reveal>
+        <Reveal className="adm-kpi"><div className="adm-kpi__ic adm-kpi__ic--amber"><Zap size={18} /></div><div className="adm-kpi__num"><CountUp value={totalEvents} /></div><div className="adm-kpi__label">Events since boot</div></Reveal>
+      </Stagger>
 
-      <div className="adm-grid">
-        <div className="adm-card">
+      <Stagger className="adm-grid">
+        <Reveal className="adm-card">
           <div className="adm-card__t">Service checks</div>
           <ul className="adm-checks">
             {Object.entries(checks).map(([k, v]) => (
@@ -72,31 +75,31 @@ export default function AdminSystem() {
               </li>
             ))}
           </ul>
-        </div>
+        </Reveal>
 
-        <div className="adm-card">
+        <Reveal className="adm-card">
           <div className="adm-card__t">Scale posture</div>
           <dl className="adm-kv">
             {Object.entries(scale).map(([k, v]) => (
               <div key={k}><dt>{label(k)}</dt><dd>{String(v)}</dd></div>
             ))}
           </dl>
-        </div>
-      </div>
+        </Reveal>
+      </Stagger>
 
       {Object.keys(counts).length > 0 && (
-        <div className="adm-card">
+        <Reveal className="adm-card">
           <div className="adm-card__t">Request counters <small>(since boot)</small></div>
           <div className="adm-tags">
             {Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => (
               <span key={k} className="adm-tag"><b>{v}</b> {k}</span>
             ))}
           </div>
-        </div>
+        </Reveal>
       )}
 
       {Object.keys(latency).length > 0 && (
-        <div className="adm-card">
+        <Reveal className="adm-card">
           <div className="adm-card__t">Latency</div>
           <table className="adm-table adm-table--tight">
             <thead><tr><th>Operation</th><th>Calls</th><th>Avg</th><th>Slowest</th></tr></thead>
@@ -109,21 +112,21 @@ export default function AdminSystem() {
               ))}
             </tbody>
           </table>
-        </div>
+        </Reveal>
       )}
 
       {Object.keys(storage).length > 0 && (
-        <div className="adm-card">
+        <Reveal className="adm-card">
           <div className="adm-card__t">Document storage</div>
           <dl className="adm-kv">
             {Object.entries(storage).map(([k, v]) => (
               <div key={k}><dt>{label(k)}</dt><dd>{typeof v === 'object' ? JSON.stringify(v) : String(v)}</dd></div>
             ))}
           </dl>
-        </div>
+        </Reveal>
       )}
 
       <p className="adm-muted" style={{ marginTop: 12 }}>{s.note || 'Counters reset when the server restarts.'}</p>
-    </>
+    </Page>
   );
 }

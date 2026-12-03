@@ -26,10 +26,13 @@
 .adm-rail__brand b { color: #fff; font-size: 15px; font-weight: 700; display: block; line-height: 1.1; }
 .adm-rail__brand span { font-size: 11px; color: rgba(255,255,255,.5); letter-spacing: .04em; text-transform: uppercase; }
 .adm-rail__nav { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
-.adm-rail__link { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 9px; font-size: 14px; font-weight: 500; color: rgba(255,255,255,.72); transition: background .15s, color .15s; }
-.adm-rail__link svg { width: 18px; height: 18px; flex-shrink: 0; }
-.adm-rail__link:hover { background: rgba(255,255,255,.07); color: #fff; }
-.adm-rail__link.is-active { background: var(--accent); color: #fff; }
+.adm-rail__link { position: relative; display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 500; color: rgba(255,255,255,.72); transition: color .15s; }
+.adm-rail__link svg, .adm-rail__link span { position: relative; z-index: 1; }
+.adm-rail__link svg { flex-shrink: 0; }
+.adm-rail__link:hover { color: #fff; }
+.adm-rail__link:not(.is-active):hover::after { content: ''; position: absolute; inset: 0; border-radius: 10px; background: rgba(255,255,255,.07); z-index: 0; }
+.adm-rail__link.is-active { color: #fff; }
+.adm-rail__active { position: absolute; inset: 0; border-radius: 10px; background: var(--accent); z-index: 0; box-shadow: 0 6px 16px -6px rgba(37,99,201,.6); }
 .adm-rail__foot { margin-top: auto; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.1); }
 .adm-rail__back { display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 9px; font-size: 13px; color: rgba(255,255,255,.7); }
 .adm-rail__back:hover { background: rgba(255,255,255,.07); color: #fff; }
@@ -44,14 +47,24 @@
 .adm-head p { color: var(--muted); font-size: 14px; margin: 0; }
 
 .adm-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
-.adm-kpi { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; padding: 18px; }
+.adm-kpi { position: relative; background: var(--paper); border: 1px solid var(--rule); border-radius: 16px; padding: 18px; box-shadow: 0 1px 2px rgba(20,28,43,.04); transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+.adm-kpi:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -18px rgba(20,28,43,.28); border-color: var(--accent); }
+.adm-kpi__ic { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; margin-bottom: 14px; }
+.adm-kpi__ic--accent { background: rgba(37,99,201,.1); color: var(--accent, #2563C9); }
+.adm-kpi__ic--ok     { background: rgba(31,157,107,.12); color: var(--ok, #1F9D6B); }
+.adm-kpi__ic--risk   { background: rgba(214,69,69,.12); color: var(--risk, #D64545); }
+.adm-kpi__ic--amber  { background: rgba(208,138,30,.14); color: var(--warn, #D08A1E); }
+.adm-kpi__ic--violet { background: rgba(124,92,214,.12); color: #7C5CD6; }
 .adm-kpi__num { font-family: var(--font-serif, serif); font-size: 32px; font-weight: 600; line-height: 1; color: var(--ink); }
+.adm-kpi__num small { font-size: 15px; font-weight: 500; color: var(--muted); }
 .adm-kpi__label { font-size: 12.5px; color: var(--muted); margin-top: 7px; }
 .adm-kpi__sub { font-size: 11.5px; color: var(--accent-ink, var(--accent)); margin-top: 3px; font-weight: 600; }
 
-.adm-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; }
-.adm-card { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; padding: 20px; }
-.adm-card__t { font-size: 14px; font-weight: 700; margin: 0 0 14px; color: var(--ink); display: flex; align-items: center; justify-content: space-between; }
+.adm-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; margin-bottom: 16px; }
+.adm-card { background: var(--paper); border: 1px solid var(--rule); border-radius: 16px; padding: 20px; box-shadow: 0 1px 2px rgba(20,28,43,.04); margin-bottom: 16px; }
+.adm-grid .adm-card, .adm-detail__grid .adm-card { margin-bottom: 0; }
+.adm-card__t { font-size: 14px; font-weight: 700; margin: 0 0 14px; color: var(--ink); display: flex; align-items: center; }
+.adm-card__t small { font-weight: 500; color: var(--muted); margin-left: 6px; }
 
 /* ── Bars ──────────────────────────────────────────────────────────────── */
 .admin-bars { display: grid; gap: 10px; }
@@ -63,10 +76,22 @@
 
 /* ── Toolbar / search ──────────────────────────────────────────────────── */
 .adm-toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
-.adm-search { flex: 1; min-width: 220px; position: relative; }
-.adm-search input { width: 100%; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); font-size: 14px; }
-.adm-search input:focus { outline: none; border-color: var(--accent); }
-.adm-select { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); font-size: 13.5px; }
+.adm-search { flex: 1; min-width: 220px; position: relative; display: flex; align-items: center; }
+.adm-search__ic { position: absolute; left: 13px; color: var(--muted); pointer-events: none; }
+.adm-search input { width: 100%; padding: 10px 14px 10px 38px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); font-size: 14px; transition: border-color .15s, box-shadow .15s; }
+.adm-search input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,201,.12); }
+.adm-select { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); font-size: 13.5px; cursor: pointer; }
+.adm-select:focus { outline: none; border-color: var(--accent); }
+
+/* ── Skeleton loaders ──────────────────────────────────────────────────── */
+.adm-sk { display: inline-block; background: linear-gradient(90deg, var(--bg) 25%, var(--rule) 37%, var(--bg) 63%); background-size: 400% 100%; animation: adm-shimmer 1.4s ease infinite; }
+@keyframes adm-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+
+/* ── Animated status dot ───────────────────────────────────────────────── */
+.adm-dot { position: relative; }
+.adm-dot__ping { position: absolute; inset: 0; border-radius: 50%; background: inherit; animation: adm-ping 1.8s cubic-bezier(0,0,.2,1) infinite; }
+@keyframes adm-ping { 0% { transform: scale(1); opacity: .7; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
+.adm-head .adm-dot { margin-right: 8px; vertical-align: 1px; }
 
 /* ── Table ─────────────────────────────────────────────────────────────── */
 .adm-table { width: 100%; border-collapse: collapse; background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }

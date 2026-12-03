@@ -1,8 +1,14 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  ArrowLeft, CreditCard, Ban, LogIn, Pencil, LogOut, Download, X,
+  ShieldCheck, Building2, Clock, CheckCircle2,
+} from 'lucide-react';
 import {
   getUser, editUser, setUserStatus, setUserPlan, impersonate, revokeSessions,
 } from '../../services/adminApi.js';
+import { Page, Reveal, Stagger, EASE } from './ui.jsx';
 
 const PLANS = ['free', 'pro', 'firm'];
 const PLAN_STATUSES = ['none', 'trialing', 'active', 'past_due', 'canceled'];
@@ -17,7 +23,7 @@ export default function AdminUserDetail() {
   const nav = useNavigate();
   const [u, setU] = useState(null);
   const [err, setErr] = useState('');
-  const [modal, setModal] = useState(null); // 'status' | 'plan' | 'impersonate' | 'profile'
+  const [modal, setModal] = useState(null);
   const [note, setNote] = useState('');
 
   const load = useCallback(() => {
@@ -42,39 +48,45 @@ export default function AdminUserDetail() {
 
   const counts = u.counts || {};
   return (
-    <>
+    <Page>
       <div className="adm-detail__top">
-        <button className="adm-back" onClick={() => nav('/admin/users')}>← All users</button>
+        <button className="adm-back" onClick={() => nav('/admin/users')}><ArrowLeft size={15} /> All users</button>
       </div>
 
-      <div className="adm-detail__hd">
+      <Reveal className="adm-detail__hd">
         <div>
-          <h1>{u.name || 'Unnamed user'} {u.is_admin && <span className="adm-pill adm-pill--admin">admin</span>}</h1>
+          <h1>{u.name || 'Unnamed user'} {u.is_admin && <span className="adm-pill adm-pill--admin"><ShieldCheck size={11} /> admin</span>}</h1>
           <p>{u.email}{u.phone ? ` · ${u.phone}` : ''} · joined {fmtDate(u.created_at)}</p>
         </div>
         <div className="adm-detail__badges">
           <span className={`adm-pill adm-pill--${u.status}`}>{u.status}</span>
           <span className={`adm-pill adm-pill--${u.plan}`}>{u.plan}{u.plan_status !== 'none' ? ` · ${u.plan_status}` : ''}</span>
         </div>
-      </div>
+      </Reveal>
 
-      <div className="adm-detail__actions">
-        <button className="adm-btn adm-btn--primary" onClick={() => setModal('plan')}>Change plan</button>
+      <Reveal className="adm-detail__actions">
+        <button className="adm-btn adm-btn--primary" onClick={() => setModal('plan')}><CreditCard size={15} /> Change plan</button>
         <button className={`adm-btn ${u.status === 'active' ? 'adm-btn--warn' : ''}`} onClick={() => setModal('status')}>
-          {u.status === 'active' ? 'Block / suspend' : 'Change status'}
+          <Ban size={15} /> {u.status === 'active' ? 'Block / suspend' : 'Change status'}
         </button>
         <button className="adm-btn adm-btn--danger" disabled={u.is_admin || u.status !== 'active'} onClick={() => setModal('impersonate')}>
-          Log in as user
+          <LogIn size={15} /> Log in as user
         </button>
-        <button className="adm-btn" onClick={() => setModal('profile')}>Edit profile</button>
-        <button className="adm-btn" onClick={forceSignOut}>Force sign-out</button>
-        <button className="adm-btn" onClick={exportJson}>Export JSON</button>
-      </div>
+        <button className="adm-btn" onClick={() => setModal('profile')}><Pencil size={15} /> Edit profile</button>
+        <button className="adm-btn" onClick={forceSignOut}><LogOut size={15} /> Force sign-out</button>
+        <button className="adm-btn" onClick={exportJson}><Download size={15} /> Export JSON</button>
+      </Reveal>
 
-      {note && <div className="adm-ok">{note}</div>}
+      <AnimatePresence>
+        {note && (
+          <motion.div className="adm-ok" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <CheckCircle2 size={15} /> {note}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      <div className="adm-detail__grid">
-        <div className="adm-card">
+      <Stagger className="adm-detail__grid">
+        <Reveal className="adm-card">
           <div className="adm-card__t">Account</div>
           <dl className="adm-kv">
             <div><dt>Status</dt><dd><span className={`adm-pill adm-pill--${u.status}`}>{u.status}</span>{u.status_reason ? <span className="adm-kv__note">{u.status_reason}</span> : null}</dd></div>
@@ -84,10 +96,10 @@ export default function AdminUserDetail() {
             <div><dt>Phone verified</dt><dd>{u.phone_verified ? 'Yes' : 'No'}</dd></div>
             <div><dt>Last login</dt><dd>{fmtDateTime(u.last_login_at)}{u.last_login_ip ? ` · ${u.last_login_ip}` : ''}</dd></div>
           </dl>
-        </div>
+        </Reveal>
 
-        <div className="adm-card">
-          <div className="adm-card__t">Firms &amp; data</div>
+        <Reveal className="adm-card">
+          <div className="adm-card__t"><Building2 size={15} style={{ marginRight: 6, verticalAlign: '-2px' }} />Firms &amp; data</div>
           {u.firms?.length ? (
             <ul className="adm-firms">
               {u.firms.map((f) => (
@@ -104,11 +116,11 @@ export default function AdminUserDetail() {
             <div className="adm-count"><b>{counts.hearings ?? 0}</b><span>Hearings</span></div>
             <div className="adm-count"><b>{counts.drafts ?? 0}</b><span>Drafts</span></div>
           </div>
-        </div>
-      </div>
+        </Reveal>
+      </Stagger>
 
-      <div className="adm-card">
-        <div className="adm-card__t">Recent activity</div>
+      <Reveal className="adm-card">
+        <div className="adm-card__t"><Clock size={15} style={{ marginRight: 6, verticalAlign: '-2px' }} />Recent activity</div>
         {u.recent_activity?.length ? (
           <ul className="adm-feed">
             {u.recent_activity.map((e) => (
@@ -120,24 +132,29 @@ export default function AdminUserDetail() {
             ))}
           </ul>
         ) : <p className="adm-muted">No recorded activity.</p>}
-      </div>
+      </Reveal>
 
-      {modal === 'status' && <StatusModal u={u} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />}
-      {modal === 'plan' && <PlanModal u={u} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />}
-      {modal === 'profile' && <ProfileModal u={u} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />}
-      {modal === 'impersonate' && <ImpersonateModal u={u} onClose={() => setModal(null)} />}
-    </>
+      <AnimatePresence>
+        {modal === 'status' && <StatusModal u={u} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />}
+        {modal === 'plan' && <PlanModal u={u} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />}
+        {modal === 'profile' && <ProfileModal u={u} onClose={() => setModal(null)} onDone={() => { setModal(null); load(); }} />}
+        {modal === 'impersonate' && <ImpersonateModal u={u} onClose={() => setModal(null)} />}
+      </AnimatePresence>
+    </Page>
   );
 }
 
 function Modal({ title, children, onClose }) {
   return (
-    <div className="adm-modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="adm-modal__box" role="dialog" aria-modal="true">
-        <div className="adm-modal__hd"><h3>{title}</h3><button className="adm-modal__x" onClick={onClose}>×</button></div>
+    <motion.div className="adm-modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <motion.div className="adm-modal__box" role="dialog" aria-modal="true"
+        initial={{ opacity: 0, scale: 0.94, y: 12 }} animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 8 }} transition={{ type: 'spring', stiffness: 460, damping: 34 }}>
+        <div className="adm-modal__hd"><h3>{title}</h3><button className="adm-modal__x" onClick={onClose}><X size={18} /></button></div>
         {children}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 
@@ -252,8 +269,6 @@ function ImpersonateModal({ u, onClose }) {
     setBusy(true); setErr('');
     try {
       await impersonate(u.id);
-      // Session cookies now belong to the target user. Hard-reload into the app
-      // so AuthContext rehydrates as them; the ImpersonationBanner takes over.
       window.location.hash = '#/start';
       window.location.reload();
     } catch (e) { setErr(e.message); setBusy(false); }
