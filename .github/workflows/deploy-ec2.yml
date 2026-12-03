@@ -1,7 +1,13 @@
 name: Deploy to EC2
 
 # Builds the frontend and deploys frontend + backend to the single EC2 box
-# (app.lexamplify.com). Requires these repo Actions settings:
+# (app.lexamplify.com). A deploy to prod now REQUIRES two gates to pass first:
+#   test     — boots the app factory + runs the deterministic unit suite
+#   security — Trivy scan (committed-secret scan is BLOCKING; CVE scan reports)
+# The deploy job `needs: [test, security]`, so a red test or a leaked secret
+# stops the push from reaching prod.
+#
+# Requires these repo Actions settings:
 #   Secrets:   EC2_HOST, EC2_USER, EC2_SSH_KEY   (SSH deploy key, see deploy/aws/DEPLOY_AWS.md)
 #   Variables: VITE_CLERK_PUBLISHABLE_KEY
 # The box serves /opt/lexamplify/frontend/dist (static) and proxies /api to
@@ -18,7 +24,87 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # GATE 1 — backend boots and the deterministic unit suite passes.
+  # Mirrors backend-ci.yml (same env + same known-flake deselects).
+  # ---------------------------------------------------------------------------
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # No DATABASE_URL -> the factory falls back to local SQLite.
+      JWT_SECRET_KEY: ci-dummy-jwt-secret-not-for-prod
+      SECRET_KEY: ci-dummy-flask-secret
+      FLASK_ENV: development
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: System deps (OCR engine for pytesseract)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+      - name: Boot smoke test (app factory must construct)
+        run: |
+          python - <<'PY'
+          from app import create_app
+          app = create_app()
+          client = app.test_client()
+          r = client.get('/api/status')
+          print('GET /api/status ->', r.status_code)
+          assert r.status_code < 500, f'factory booted but /api/status returned {r.status_code}'
+          print('BOOT OK')
+          PY
+      - name: Unit tests — deterministic regression gate
+        # Same exclusions as backend-ci.yml (pre-existing flakes, not deploy regressions):
+        #  - tests/test_corpus.py: AI/fixture-dependent (gitignored .pdf fixtures absent in CI)
+        #  - ..._cause_list_and_warnings: order-dependent state leak (409 DUPLICATE_HEARING)
+        #  - ..._through_the_job_store: job-store timing flake
+        run: >
+          pytest tests -q --ignore=tests/e2e --ignore=tests/test_corpus.py
+          --deselect "tests/test_lpms_flow.py::test_hearings_cause_list_and_warnings"
+          --deselect "tests/test_redteam_phase3.py::test_a_second_analysis_cannot_read_the_first_ones_text_through_the_job_store"
+          -p no:cacheprovider
+
+  # ---------------------------------------------------------------------------
+  # GATE 2 — Trivy. Committed-secret scan BLOCKS the deploy (high value, low
+  # false-positive). The CVE scan is reported but NON-blocking for now, so a
+  # brand-new scanner can't brick prod on an unpatchable transitive CVE — flip
+  # `exit-code` to '1' on the vuln step once the baseline is triaged.
+  # ---------------------------------------------------------------------------
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy — committed secrets (BLOCKING)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: secret
+          exit-code: '1'
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: false
+      - name: Trivy — dependency CVEs (report only)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: vuln
+          exit-code: '0'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+
+  # ---------------------------------------------------------------------------
+  # DEPLOY — unchanged, but gated on both checks above.
+  # ---------------------------------------------------------------------------
   deploy:
+    needs: [test, security]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

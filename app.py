@@ -1059,6 +1059,14 @@ def create_app():
     # overrides the scheme ProxyFix derives from a real request.
     app.config['PREFERRED_URL_SCHEME'] = 'https'
 
+    # Error tracking + optional perf tracing. Inert until SENTRY_DSN is set;
+    # initialised early so it captures failures during the rest of app setup.
+    try:
+        from utils.observability import init_sentry
+        init_sentry(app)
+    except Exception:
+        app.logger.warning("observability init skipped", exc_info=True)
+
     @app.after_request
     def add_cors_headers(response):
         origin = request.headers.get('Origin')

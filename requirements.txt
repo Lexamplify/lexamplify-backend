@@ -57,3 +57,4 @@ numpy
 opencv-python-headless
 reportlab
 duckduckgo-search>=6.0
+sentry-sdk[flask]>=2.0  # error tracking + perf tracing; inert until SENTRY_DSN set (utils/observability.py)
