@@ -91,6 +91,14 @@ jobs:
           exit-code: '1'
           severity: CRITICAL,HIGH,MEDIUM
           ignore-unfixed: false
+          # Template/example env files intentionally show placeholder
+          # connection strings (e.g. postgresql://user:<password>@host) — skip
+          # them for the secret scanner so placeholders aren't flagged as leaks.
+          # Real config (.env, backend.env) is never committed, so still scanned.
+          skip-files: |
+            **/*.example
+            **/*.sample
+            **/*.template
       - name: Trivy — dependency CVEs (report only)
         uses: aquasecurity/trivy-action@0.28.0
         with:
