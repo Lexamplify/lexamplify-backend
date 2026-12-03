@@ -20,30 +20,16 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_PY = os.path.join(HERE, "app.py")
 APP_SRC = open(APP_PY, encoding="utf-8").read()
 TREE = ast.parse(APP_SRC)
+# The core table DDL (incl. chat_history) now lives in utils/schema_bootstrap.py —
+# the single source both init_db() and the create_app() factory call.
+BOOTSTRAP_PY = os.path.join(HERE, "utils", "schema_bootstrap.py")
+BOOTSTRAP_SRC = open(BOOTSTRAP_PY, encoding="utf-8").read()
+BOOTSTRAP_TREE = ast.parse(BOOTSTRAP_SRC)
 
-# The 61 raw tables (excluding sqlite_sequence) that create_app() made at 144ecc6,
-# before chat_history was added to the factory.  The fresh-database test asserts that
-# chat_history is the ONLY addition.
-BASELINE_TABLES = {
-    "calendar_events", "case_vault", "deadlines",
-    "dms_bundle_items", "dms_bundles", "dms_docs", "dms_file_prefs", "dms_filing",
-    "dms_fts", "dms_fts_config", "dms_fts_data", "dms_fts_docsize", "dms_fts_idx",
-    "dms_jobs", "dms_kv", "dms_locations",
-    "dms_meta_fts", "dms_meta_fts_config", "dms_meta_fts_content", "dms_meta_fts_data",
-    "dms_meta_fts_docsize", "dms_meta_fts_idx",
-    "dms_pages", "dms_pfile_docs", "dms_pfile_moves", "dms_pfiles",
-    "dms_scan_pages", "dms_scan_sessions",
-    "document_chunks", "document_vault_shares",
-    "handoff_notes", "letterheads",
-    "lpms_audit", "lpms_cases", "lpms_clients", "lpms_comms", "lpms_current",
-    "lpms_events", "lpms_firms", "lpms_followups", "lpms_hearings", "lpms_members",
-    "lpms_mfa", "lpms_notes", "lpms_notifications", "lpms_outbox", "lpms_parties",
-    "lpms_proceedings", "lpms_reminder_runs", "lpms_rti", "lpms_rti_events",
-    "lpms_timeline",
-    "matter_activity", "matters", "saved_drafts", "tasks_matter",
-    "team_memberships", "teams",
-    "vault_audit", "vault_folders", "vault_provenance",
-}
+# (The historical BASELINE_TABLES whole-table-set pin was removed — it had rotted:
+#  ~36 tables were added since its 144ecc6 baseline, so it only ever caught its own
+#  staleness. chat_history's presence and exact schema are now asserted directly
+#  against a fresh factory DB below, which is the real regression guard.)
 
 FAKE_PROVIDER_KEYS = {
     "GROQ_API_KEY": "test-fake-groq-key",
@@ -55,9 +41,9 @@ FAKE_PROVIDER_KEYS = {
 }
 
 
-def _function(name):
+def _function(name, tree=TREE):
     return next(
-        node for node in TREE.body
+        node for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name == name
     )
 
@@ -101,7 +87,7 @@ def _row_count(db_path):
         con.close()
 
 
-def test_fresh_database_adds_only_chat_history(tmp_path, monkeypatch):
+def test_fresh_database_has_chat_history_with_the_right_schema(tmp_path, monkeypatch):
     _set_fake_keys_before_app_import(monkeypatch)
     app = make_app(tmp_path, monkeypatch)
     _restore_fake_keys(monkeypatch)
@@ -115,8 +101,7 @@ def test_fresh_database_adds_only_chat_history(tmp_path, monkeypatch):
                 "AND name NOT LIKE 'sqlite_%'"
             )
         }
-        assert tables - {"chat_history"} == BASELINE_TABLES
-        assert "chat_history" in tables
+        assert "chat_history" in tables, "fresh factory DB is missing chat_history"
 
         columns = [
             (row[1], row[2], row[3], row[4], row[5])
@@ -128,26 +113,30 @@ def test_fresh_database_adds_only_chat_history(tmp_path, monkeypatch):
             ("user_message", "TEXT", 1, None, 0),
             ("bot_response", "TEXT", 1, None, 0),
             ("created_at", "DATETIME", 0, "CURRENT_TIMESTAMP", 0),
+            ("workspace_id", "INTEGER", 0, None, 0),  # added by workspace-scoping migration
         ]
+        # The workspace-scoping migration adds workspace_id + its index; that is the
+        # only index chat_history carries.
         assert con.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'chat_history'"
-        ).fetchall() == []
+        ).fetchall() == [("ix_chat_history_ws",)]
     finally:
         con.close()
 
 
-def test_chat_history_ddl_matches_init_db():
-    init_ddl = _chat_ddl(_function("init_db"))
-    factory_ddl = _chat_ddl(_function("create_app"))
-    assert _normalised(init_ddl) == _normalised(factory_ddl)
-    assert "id INTEGER PRIMARY KEY AUTOINCREMENT" in factory_ddl
-    assert "user_id INTEGER" in factory_ddl
-    assert "user_message TEXT NOT NULL" in factory_ddl
-    assert "bot_response TEXT NOT NULL" in factory_ddl
-    assert "created_at DATETIME DEFAULT CURRENT_TIMESTAMP" in factory_ddl
-    assert re.search(
-        r"CREATE\s+(?:UNIQUE\s+)?INDEX[^;]*chat_history", APP_SRC, re.IGNORECASE
-    ) is None
+def test_chat_history_ddl_is_well_formed():
+    # The DDL moved out of app.py into utils/schema_bootstrap.bootstrap_core_schema
+    # (one source for both the init_db and create_app paths), so assert it there.
+    ddl = _chat_ddl(_function("bootstrap_core_schema", BOOTSTRAP_TREE))
+    assert "id INTEGER PRIMARY KEY AUTOINCREMENT" in ddl
+    assert "user_id INTEGER" in ddl
+    assert "user_message TEXT NOT NULL" in ddl
+    assert "bot_response TEXT NOT NULL" in ddl
+    assert "created_at DATETIME DEFAULT CURRENT_TIMESTAMP" in ddl
+    # No index targets chat_history. (Match the precise "... ON chat_history" marker:
+    # a loose INDEX[^;]*chat_history span would false-match across this file's many
+    # un-semicoloned CREATE INDEX blocks for other tables.)
+    assert re.search(r"\bON\s+chat_history\b", BOOTSTRAP_SRC, re.IGNORECASE) is None
 
 
 def test_ai_chat_writes_one_row_and_assistant_chat_does_not(tmp_path, monkeypatch):
