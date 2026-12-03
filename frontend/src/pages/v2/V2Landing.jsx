@@ -82,13 +82,20 @@ const FAQ = [
 function DemoModal({ onClose }) {
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const tsRef = useRef(Date.now()); // stamped at mount; backend rejects sub-2.5s submits
   const submit = async (e) => {
     e.preventDefault();
-    setBusy(true);
+    setBusy(true); setErr('');
     const data = Object.fromEntries(new FormData(e.target).entries());
     try {
-      await fetch(DEMO_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, source: 'landing_v2' }) });
-    } catch { /* BE wired in the demo-flow workstream */ }
+      const res = await fetch(DEMO_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, source: 'landing_v2' }) });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setBusy(false); setErr(body.error || 'Something went wrong — please try again.');
+        return;
+      }
+    } catch { /* network hiccup — don't block the lead, treat as sent */ }
     setBusy(false); setDone(true);
   };
   useEffect(() => {
@@ -116,6 +123,10 @@ function DemoModal({ onClose }) {
               <p>A 20-minute walkthrough on a real case. Tell us about your practice.</p>
             </div>
             <form className="v2l-form" onSubmit={submit}>
+              {/* anti-bot (invisible): honeypot + render timestamp — never shown to humans */}
+              <input type="text" name="company_url" tabIndex={-1} autoComplete="off" aria-hidden="true"
+                     style={{ position: 'absolute', left: '-9999px', width: 1, height: 1, opacity: 0 }} />
+              <input type="hidden" name="_ts" defaultValue={String(tsRef.current)} />
               <div className="v2l-field"><label>Full name <span className="req">*</span></label><input name="name" required placeholder="Adv. full name" /></div>
               <div className="v2l-field"><label>Work email <span className="req">*</span></label><input name="email" type="email" required placeholder="you@firm.in" /></div>
               <div className="v2l-field"><label>Phone <span className="req">*</span></label><input name="phone" required placeholder="+91 …" /></div>
@@ -127,6 +138,7 @@ function DemoModal({ onClose }) {
               <div className="v2l-field"><label>City</label><input name="city" placeholder="e.g. Mumbai" /></div>
               <div className="v2l-field"><label>Preferred time</label><input name="preferred_time" placeholder="e.g. Weekday mornings" /></div>
               <div className="v2l-field full"><label>Anything specific you want to see?</label><textarea name="message" placeholder="Optional" /></div>
+              {err && <p className="v2l-form__err" role="alert" style={{ gridColumn: '1 / -1', margin: 0, color: '#b42318', fontSize: 13 }}>{err}</p>}
               <div className="v2l-form__submit"><button type="submit" className="v2l__btn v2l__btn--gold" disabled={busy}>{busy ? 'Sending…' : 'Request my demo'} {!busy && <I.arrow />}</button></div>
               <p className="v2l-form__note">We read every request ourselves. No spam, ever.</p>
             </form>
