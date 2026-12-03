@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import Turnstile from '../../components/Turnstile.jsx';
 import './v2.css';
 
 /* ============================================================================
@@ -83,13 +84,14 @@ function DemoModal({ onClose }) {
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [cfToken, setCfToken] = useState('');
   const tsRef = useRef(Date.now()); // stamped at mount; backend rejects sub-2.5s submits
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
     const data = Object.fromEntries(new FormData(e.target).entries());
     try {
-      const res = await fetch(DEMO_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, source: 'landing_v2' }) });
+      const res = await fetch(DEMO_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, source: 'landing_v2', cf_turnstile: cfToken }) });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         setBusy(false); setErr(body.error || 'Something went wrong — please try again.');
@@ -138,6 +140,7 @@ function DemoModal({ onClose }) {
               <div className="v2l-field"><label>City</label><input name="city" placeholder="e.g. Mumbai" /></div>
               <div className="v2l-field"><label>Preferred time</label><input name="preferred_time" placeholder="e.g. Weekday mornings" /></div>
               <div className="v2l-field full"><label>Anything specific you want to see?</label><textarea name="message" placeholder="Optional" /></div>
+              <div style={{ gridColumn: '1 / -1' }}><Turnstile onToken={setCfToken} /></div>
               {err && <p className="v2l-form__err" role="alert" style={{ gridColumn: '1 / -1', margin: 0, color: '#b42318', fontSize: 13 }}>{err}</p>}
               <div className="v2l-form__submit"><button type="submit" className="v2l__btn v2l__btn--gold" disabled={busy}>{busy ? 'Sending…' : 'Request my demo'} {!busy && <I.arrow />}</button></div>
               <p className="v2l-form__note">We read every request ourselves. No spam, ever.</p>

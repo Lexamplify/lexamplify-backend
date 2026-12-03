@@ -42,7 +42,10 @@ from __future__ import annotations
 
 import os
 import re
+import json
 import threading
+import urllib.request
+import urllib.parse
 
 from flask import Blueprint, current_app, request, jsonify
 
@@ -68,6 +71,33 @@ def _accepted():
     """The single 200 shape used for BOTH a real submission and a silent bot
     drop, so a bot can't distinguish success from rejection."""
     return jsonify({"ok": True, "message": "Demo request received."}), 200
+
+
+_TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+
+def _turnstile_ok(token: str) -> bool:
+    """Verify a Cloudflare Turnstile token. If TURNSTILE_SECRET is unset the
+    layer is OFF and we pass through (the invisible layers still apply). On a
+    Cloudflare outage we FAIL OPEN — a real lead must not be lost because
+    Cloudflare blinked; the other layers remain. Only a present-but-invalid or
+    a missing token (when the secret IS configured) is treated as a failure."""
+    secret = os.getenv("TURNSTILE_SECRET", "").strip()
+    if not secret:
+        return True
+    if not token:
+        return False
+    try:
+        body = urllib.parse.urlencode({
+            "secret": secret, "response": token, "remoteip": _client_ip(),
+        }).encode()
+        req = urllib.request.Request(_TURNSTILE_VERIFY_URL, data=body)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            out = json.loads(resp.read().decode() or "{}")
+        return bool(out.get("success"))
+    except Exception:
+        current_app.logger.warning("demo_turnstile verify_error (failing open)")
+        return True
 
 
 def _log_abuse(reason: str, email: str, source: str) -> None:
@@ -147,6 +177,14 @@ def create_demo_request():
         return jsonify({
             "error": "Please use a permanent work email so we can reach you.",
             "code": "disposable_email",
+        }), 400
+
+    # --- Layer 2b: Cloudflare Turnstile (only if TURNSTILE_SECRET is set) -----
+    if not _turnstile_ok((data.get("cf_turnstile") or "").strip()):
+        _log_abuse("turnstile", email, source)
+        return jsonify({
+            "error": "Please complete the verification and try again.",
+            "code": "turnstile_failed",
         }), 400
 
     # --- Layer 3: per-identity caps a rotating-IP bot can't dodge ------------
