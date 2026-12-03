@@ -114,6 +114,17 @@ window.fetch = async (input, init = {}) => {
 
   const response = await nativeFetch(input, authedInit);
 
+  // Plan enforcement: the backend returns 402 with {code:'plan_limit', plan_limit:{…}}
+  // when a tier cap is hit. Surface it app-wide so an upgrade prompt can show,
+  // then hand the untouched response back to the caller (we read a clone).
+  if (response.status === 402) {
+    response.clone().json().then((body) => {
+      if (body && body.code === 'plan_limit') {
+        try { window.dispatchEvent(new CustomEvent('lx:plan-limit', { detail: body.plan_limit || body })); } catch { /* ignore */ }
+      }
+    }).catch(() => { /* non-JSON 402 — ignore */ });
+  }
+
   const isAuthRoute = AUTH_PATHS_EXCLUDED_FROM_REFRESH.some((p) => path.startsWith(p));
   if (response.status !== 401 || isAuthRoute) return response;
 

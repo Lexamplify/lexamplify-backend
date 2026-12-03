@@ -45,6 +45,12 @@ def api_legal_research():
     if len(lawyer_question) > MAX_QUESTION_CHARS:
         return jsonify({"error": True, "message": f"Please keep the question under {MAX_QUESTION_CHARS} characters."}), 400
 
+    # Plan limit: monthly AI actions (no-op while PLAN_ENFORCEMENT off).
+    from utils.plan_gate import gate_ai
+    _blk = gate_ai()
+    if _blk:
+        return _blk
+
     # Success keeps its original shape ({status, answer, sources}); a failure is a real error status with a specific code,
     # never a 200 carrying a made-up answer. See utils/research_service.py for the outcomes.
     http, body = research(lawyer_question, request_id=getattr(g, 'request_id', None))

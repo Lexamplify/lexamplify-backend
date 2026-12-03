@@ -744,6 +744,8 @@ def _user_payload(user):
         "status": getattr(user, "status", "active") or "active",
         "plan": getattr(user, "plan", "free") or "free",
         "plan_status": getattr(user, "plan_status", "none") or "none",
+        "trial_ends_at": (getattr(user, "trial_ends_at", None).isoformat() + "Z")
+                         if getattr(user, "trial_ends_at", None) else None,
     }
 
 
@@ -770,6 +772,19 @@ def current_user():
     except Exception as e:
         print(f"[auth] unexpected error: {e}")
         return jsonify({"error": "Something went wrong. Please try again.", "code": "INTERNAL_ERROR"}), 500
+
+
+@auth_bp.route('/plan', methods=['GET'])
+@jwt_required()
+def my_plan():
+    """Plan tier, its limits, current usage, and whether enforcement is live —
+    feeds the Billing tab in Settings. Read-only."""
+    try:
+        from utils.plan_gate import usage_snapshot
+        return jsonify(usage_snapshot(int(get_jwt_identity()))), 200
+    except Exception as e:  # noqa: BLE001
+        print(f"[auth] plan snapshot error: {e}")
+        return jsonify({"plan": "free", "enforcement": False, "limits": {}, "labels": {}, "usage": {}}), 200
 
 
 @auth_bp.route('/me', methods=['PATCH'])
@@ -903,108 +918,6 @@ def forgot_password():
         # must not become a third distinguishable response an enumeration
         # attack could key off.
         return jsonify(GENERIC_MESSAGE), 200
-
-
-# ── Email template preview (temporary, for the founder demo) ─────────────────
-# Sends the branded transactional templates with demo data to a SMALL fixed
-# allowlist of addresses. Token-gated AND allowlisted, so even if the token
-# leaks it can only ever email these known inboxes (no spam vector). Remove
-# once the founder demo is done.
-_EMAIL_PREVIEW_TOKEN = "lexamplify-founder-demo"
-_EMAIL_PREVIEW_ALLOWLIST = {
-    "sharan1114411@gmail.com",
-    "saurabhbishnoi9@gmail.com",
-}
-
-
-@auth_bp.route('/email-preview', methods=['POST'])
-@limiter.limit("20/hour")
-def email_preview():
-    data = request.get_json(silent=True) or {}
-    if (data.get('token') or '') != _EMAIL_PREVIEW_TOKEN:
-        return jsonify({"error": "forbidden"}), 403
-    email = (data.get('email') or '').strip().lower()
-    if email not in _EMAIL_PREVIEW_ALLOWLIST:
-        return jsonify({"error": "email not allowlisted for preview"}), 403
-
-    name = (data.get('name') or 'Counsel').strip()
-    inline = _mail_tpl.inline_images()
-    T = _mail_tpl
-    demo_reset = "https://app.lexamplify.com/login?resetToken=DEMO.PREVIEW.TOKEN"
-    demo_verify = "https://app.lexamplify.com/verify?token=DEMO.PREVIEW.TOKEN"
-    demo_accept = "https://app.lexamplify.com/invite?token=DEMO.PREVIEW.TOKEN"
-    builders = {
-        # account / transactional
-        'reset':    lambda: T.password_reset(demo_reset, name=name),
-        'welcome':  lambda: T.welcome(name=name),
-        'verify':   lambda: T.verify_email(demo_verify, name=name, code="482 139"),
-        'password_changed': lambda: T.password_changed(name=name, when="2 Dec 2026, 7:40 PM IST"),
-        # case / practice
-        'case_assigned': lambda: T.case_assigned(
-            matter="Mehta v. Union of India — W.P. 4421/2026", assigned_by="Adv. R. Khanna",
-            client="Mehta Industries Pvt. Ltd.", role="Lead advocate", name=name),
-        'hearing':  lambda: T.hearing_reminder(
-            matter="State v. Verma — CC 118/2025", court="Saket District Court, Delhi — Court 12",
-            date="Thu, 4 Dec 2026", time="11:30 AM", purpose="Framing of charges",
-            before="Tomorrow", name=name),
-        'document_ready': lambda: T.document_ready(
-            doc_title="Written Statement — Mehta v. Union", matter="Mehta v. Union of India",
-            kind="draft", name=name),
-        'team_invite': lambda: T.team_invite(
-            firm="Khanna & Associates", inviter="Adv. R. Khanna", accept_url=demo_accept, name=name),
-        'weekly_digest': lambda: T.weekly_digest(
-            week_of="1 Dec 2026", stats=[("7", "active matters"), ("4", "drafts ready"), ("3", "hearings")],
-            upcoming=[("State v. Verma — CC 118/2025", "Tomorrow · Saket District Court, 11:30 AM"),
-                      ("Mehta v. Union — W.P. 4421/2026", "Fri · Delhi High Court, 2:00 PM")], name=name),
-        # billing
-        'payment_receipt': lambda: T.payment_receipt(
-            amount="₹2,499", plan="LexAmplify Pro (Monthly)", invoice_no="LX-2026-04417",
-            paid_on="2 Dec 2026", period="2 Dec – 1 Jan 2027", name=name),
-        'trial_ending': lambda: T.trial_ending(days_left=3, plan="Pro", name=name),
-        # marketing
-        'newsletter': lambda: T.newsletter(
-            edition="December 2026",
-            intro="This month: the Supreme Court tightens e-filing norms, three new drafting "
-                  "templates land in the Studio, and a faster way to run conflict checks.",
-            articles=[("Practice", "SC mandates e-filing for all commercial suits from Jan 2027",
-                       "What the new procedure means for your filings, and how to stay ahead of the deadline.",
-                       "https://lexamplify.com/blog/efiling-2027"),
-                      ("Product", "Three new drafting templates in Auto-Draft Studio",
-                       "Bail applications, written statements and legal notices — now one click away.",
-                       "https://lexamplify.com/blog/new-templates"),
-                      ("Tip", "Run a conflict check in under 10 seconds",
-                       "A quick walkthrough of the fastest way to clear a new client.",
-                       "https://lexamplify.com/blog/conflict-check")], name=name),
-        'promotion': lambda: T.promotion(
-            headline="Your chambers, fully staffed — 30% off Pro",
-            body="For a limited time, upgrade to LexAmplify Pro and get unlimited drafting, "
-                 "contract review and matter management for your whole practice.",
-            offer="30% OFF — first 3 months", cta_label="Upgrade to Pro",
-            cta_url="https://app.lexamplify.com/settings/billing", name=name),
-        # demo booking
-        'demo_booking_client': lambda: T.demo_booking_client(
-            name=name, date="Fri, 5 Dec 2026", time="4:30 PM IST", duration="30 minutes",
-            meeting_url="https://meet.google.com/lex-demo-abc", host="Priya Nair, LexAmplify"),
-        'demo_booking_admin': lambda: T.demo_booking_admin(
-            lead_name="Adv. Rohan Mehta", email="rohan.mehta@example.com",
-            phone="+91 98200 11234", firm="Mehta & Associates", practice_area="Civil & commercial litigation",
-            preferred="Weekday evenings, after 4 PM IST",
-            message="We're a 6-advocate chamber in Mumbai. Keen to see the drafting studio and "
-                    "how matter management works for a team. Can we also discuss pricing for 6 seats?",
-            source="Website — /demo form"),
-    }
-    which = data.get('templates')
-    if not which or which == 'all' or which == ['all']:
-        which = list(builders.keys())
-    sent = {}
-    for key in which:
-        b = builders.get(key)
-        if not b:
-            continue
-        m = b()
-        sent[key] = bool(send_email(email, m['subject'], m['text'], m['html'], inline,
-                                    list_unsubscribe=m.get('list_unsubscribe')))
-    return jsonify({"sent": sent, "count": len(sent), "to": email}), 200
 
 
 @auth_bp.route('/reset-password', methods=['POST'])

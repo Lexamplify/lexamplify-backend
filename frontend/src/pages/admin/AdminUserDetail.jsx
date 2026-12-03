@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
-  getUser, editUser, setUserStatus, setUserPlan, impersonate,
+  getUser, editUser, setUserStatus, setUserPlan, impersonate, revokeSessions,
 } from '../../services/adminApi.js';
 
 const PLANS = ['free', 'pro', 'firm'];
@@ -18,11 +18,24 @@ export default function AdminUserDetail() {
   const [u, setU] = useState(null);
   const [err, setErr] = useState('');
   const [modal, setModal] = useState(null); // 'status' | 'plan' | 'impersonate' | 'profile'
+  const [note, setNote] = useState('');
 
   const load = useCallback(() => {
     getUser(id).then((d) => { setU(d.user); setErr(''); }).catch((e) => setErr(e.message));
   }, [id]);
   useEffect(() => { load(); }, [load]);
+
+  const forceSignOut = async () => {
+    if (!window.confirm(`Force ${u.name || u.email} to sign out of all devices? They can sign back in immediately.`)) return;
+    try { await revokeSessions(u.id); setNote('Signed the user out of all devices.'); setTimeout(() => setNote(''), 4000); }
+    catch (e) { setErr(e.message); }
+  };
+  const exportJson = () => {
+    const blob = new Blob([JSON.stringify(u, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `lexamplify-user-${u.id}.json`; a.click(); URL.revokeObjectURL(url);
+  };
 
   if (err) return <div className="adm-err">{err}</div>;
   if (!u) return <div className="adm-loading">Loading user…</div>;
@@ -54,7 +67,11 @@ export default function AdminUserDetail() {
           Log in as user
         </button>
         <button className="adm-btn" onClick={() => setModal('profile')}>Edit profile</button>
+        <button className="adm-btn" onClick={forceSignOut}>Force sign-out</button>
+        <button className="adm-btn" onClick={exportJson}>Export JSON</button>
       </div>
+
+      {note && <div className="adm-ok">{note}</div>}
 
       <div className="adm-detail__grid">
         <div className="adm-card">

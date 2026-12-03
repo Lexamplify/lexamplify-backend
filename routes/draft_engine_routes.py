@@ -564,6 +564,11 @@ def ai_edit():
     context = data.get("context")  # ask-first conversation context from frontend
     if not instruction:
         return _err("NO_INSTRUCTION", "Tell me what to change.", 400)
+    # Plan limit: monthly AI actions (no-op while PLAN_ENFORCEMENT off).
+    from utils.plan_gate import gate_ai
+    _blk = gate_ai()
+    if _blk:
+        return _blk
     target = selection.strip() or full_text
     mode = "replace" if selection.strip() else ("replaceAll" if full_text else "insert")
 

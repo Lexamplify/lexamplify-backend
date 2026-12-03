@@ -433,6 +433,12 @@ def api_chat():
         if len(query) > 1500:
             return jsonify({"error": True, "message": "Query exceeds maximum limit of 1500 characters."}), 400
 
+        # Plan limit: monthly AI actions (no-op while PLAN_ENFORCEMENT off).
+        from utils.plan_gate import gate_ai
+        _blk = gate_ai(chat_uid)
+        if _blk:
+            return _blk
+
         if not query:
             return jsonify({"error": True, "message": "No query or question provided."}), 400
 

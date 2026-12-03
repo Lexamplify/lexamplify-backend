@@ -603,6 +603,11 @@ def analyze():
     a job_id — this used to run the full map-reduce LLM scan synchronously
     on the request thread (up to ~5 minutes for dense documents). Poll
     progress via GET /api/contract/stream/<job_id> (SSE)."""
+    # Plan limit: monthly AI actions (no-op while PLAN_ENFORCEMENT off).
+    from utils.plan_gate import gate_ai
+    _blk = gate_ai()
+    if _blk:
+        return _blk
     import time
     from werkzeug.utils import secure_filename
 

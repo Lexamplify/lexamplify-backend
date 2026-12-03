@@ -20,6 +20,7 @@ export const listUsers = (params = {}) => {
 export const getUser        = (id)        => fetch(`${BASE}/api/admin/users/${id}`).then(j);
 export const editUser       = (id, body)  => jsonPost(`/api/admin/users/${id}`, body, 'PATCH');
 export const setUserStatus  = (id, body)  => jsonPost(`/api/admin/users/${id}/status`, body);
+export const revokeSessions = (id)        => jsonPost(`/api/admin/users/${id}/revoke-sessions`, {});
 export const setUserPlan    = (id, body)  => jsonPost(`/api/admin/users/${id}/plan`, body);
 export const impersonate    = (id)        => jsonPost(`/api/admin/users/${id}/impersonate`, {});
 export const stopImpersonation = ()       => jsonPost(`/api/admin/stop-impersonation`, {});

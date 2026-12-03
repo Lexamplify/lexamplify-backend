@@ -17,6 +17,7 @@ import FeatureTour from '../components/onboarding/FeatureTour.jsx';
 import HelpButton from '../components/onboarding/HelpButton.jsx';
 import EndTourPopup from '../components/onboarding/EndTourPopup.jsx';
 import ImpersonationBanner from '../components/ImpersonationBanner.jsx';
+import UpgradeModal from '../components/UpgradeModal.jsx';
 
 const fire = (name) => window.dispatchEvent(new Event(name));
 
@@ -296,6 +297,7 @@ export default function Shell() {
       {/* Theme Studio hidden for now — Slate Pro is the finalized default. Re-enable by rendering <ThemeStudio />. */}
       <CommandBar />
       <Notifications />
+      <UpgradeModal />
       <OnboardingWizard />
       <FeatureTour />
       <HelpButton />

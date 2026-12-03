@@ -252,6 +252,25 @@ def set_status(uid):
     return jsonify({"user": _row(u)}), 200
 
 
+@admin_bp.route("/api/admin/users/<int:uid>/revoke-sessions", methods=["POST"])
+@admin_required
+def revoke_sessions(uid):
+    """Force sign-out: invalidate every live session for the user WITHOUT
+    changing their account status (unlike block). Bumps password_changed_at,
+    which the JWT blocklist loader uses to reject tokens issued before now; the
+    user simply signs in again."""
+    admin = current_admin()
+    u = User.query.get(uid)
+    if not u:
+        return jsonify({"error": True, "message": "User not found."}), 404
+    u.password_changed_at = int(time.time())
+    db.session.commit()
+    audit_record("admin_revoke_sessions", admin.id,
+                 detail=f"forced sign-out of {u.email}",
+                 target_type="user", target_id=str(uid))
+    return jsonify({"ok": True, "user": _row(u)}), 200
+
+
 @admin_bp.route("/api/admin/users/<int:uid>/plan", methods=["POST"])
 @admin_required
 def set_plan(uid):

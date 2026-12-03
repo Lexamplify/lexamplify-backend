@@ -1709,6 +1709,28 @@ def create_app():
             except Exception as e:
                 app.logger.warning(f"users.{_col} column check passed or not needed: {e}")
 
+        # Plan enforcement: per-user action metering (the monthly AI-action
+        # quota). created_at is stored as an ISO TEXT string so the rolling
+        # window compares text-vs-text (ISO sorts chronologically) and never
+        # trips the Postgres "operator does not exist: timestamp >= text" class.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS usage_events ("
+                        " id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL,"
+                        " kind VARCHAR(40) NOT NULL, created_at VARCHAR(32) NOT NULL)"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS usage_events ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,"
+                        " kind VARCHAR(40) NOT NULL, created_at VARCHAR(32) NOT NULL)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_usage_user_kind_at ON usage_events(user_id, kind, created_at)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"usage_events table check passed or not needed: {e}")
+
         # Collaboration plan B6: audit_events gets structured target_type /
         # target_id so "shared contract 42 with user 7" is filterable
         # instead of only free-text in the detail column. SQLite-side only

@@ -261,6 +261,11 @@ def register(env):
     def create_case():
         b = request.get_json(silent=True) or {}
         m = env.m
+        # Plan limit: active matters on this firm (no-op while PLAN_ENFORCEMENT off).
+        from utils.plan_gate import firm_count_result
+        _pl = firm_count_result(m["firm_id"], "matters_total", "lpms_cases")
+        if not _pl["allowed"]:
+            raise ApiError(_pl["message"], 402, code="PLAN_LIMIT")
         fields = parse_case(b)
         if dup_case(m["firm_id"], fields["case_no"], fields["court"]) and not truthy(b.get("force")):
             raise ApiError("A case with this number already exists in this court. Open it instead, or save anyway if it is a different matter.", 409, code="DUPLICATE_CASE")

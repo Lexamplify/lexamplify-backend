@@ -242,11 +242,7 @@ export default function Settings() {
 
         {tab === 'Team' && <TeamSection />}
 
-        {tab === 'Billing' && (
-          <div className="lx-empty" style={{ padding: '32px 0' }}>
-            <p>No billing information is available for your account yet.</p>
-          </div>
-        )}
+        {tab === 'Billing' && <BillingSection user={user} />}
 
         {tab === 'Notifications' && (<>
           <EmailAlertSettings />
@@ -315,6 +311,117 @@ export default function Settings() {
             <Seg options={[['full', 'Full'], ['reduced', 'Reduced']]} value={s.motion} onChange={(v) => s.update({ motion: v })} />
           </Row>
         </>)}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Billing / plan section. Shows the current plan, what it includes, and live
+ * usage against the tier limits. Plans are admin-assigned today (no payment
+ * gateway yet), so the CTA routes to a contact/upgrade request rather than a
+ * checkout. Data from GET /api/auth/plan (utils/plan_gate.usage_snapshot).
+ */
+const PLAN_META = {
+  free: { name: 'Free', blurb: 'Get started — core practice tools for a solo advocate.' },
+  pro:  { name: 'Pro',  blurb: 'For a busy solo or small team — generous limits, unlimited matters.' },
+  firm: { name: 'Firm', blurb: 'For chambers — unlimited everything, your whole team.' },
+};
+const PLAN_ORDER = ['free', 'pro', 'firm'];
+
+function BillingSection({ user }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let alive = true;
+    fetch(`${API_BASE}/api/auth/plan`)
+      .then((r) => r.json())
+      .then((d) => alive && setData(d))
+      .catch((e) => alive && setErr(e.message));
+    return () => { alive = false; };
+  }, []);
+
+  const plan = (data?.plan || user?.plan || 'free');
+  const planStatus = user?.plan_status && user.plan_status !== 'none' ? user.plan_status : null;
+  const limits = data?.limits || {};
+  const labels = data?.labels || {};
+  const usage = data?.usage || {};
+  const fmtLimit = (v) => (v == null ? 'Unlimited' : v);
+
+  const contact = () => { window.location.href = 'mailto:hello@lexamplify.com?subject=LexAmplify%20plan%20upgrade'; };
+
+  return (
+    <div style={{ padding: '8px 0 24px' }}>
+      {err && <div className="lx-muted" style={{ marginBottom: 12 }}>Couldn’t load plan details right now.</div>}
+
+      {/* Current plan banner */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap',
+                    border: '1px solid var(--rule)', borderRadius: 14, padding: '18px 20px', background: 'var(--bg-card, var(--paper))', marginBottom: 20 }}>
+        <div>
+          <div style={{ fontSize: 12, letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--muted)', fontWeight: 700 }}>Current plan</div>
+          <div style={{ fontFamily: 'var(--font-serif)', fontSize: 26, fontWeight: 600, color: 'var(--ink)', lineHeight: 1.1, marginTop: 2 }}>
+            {PLAN_META[plan]?.name || plan}
+            {planStatus && <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginLeft: 10, textTransform: 'capitalize' }}>{planStatus}</span>}
+          </div>
+          <div className="lx-muted" style={{ marginTop: 4 }}>{PLAN_META[plan]?.blurb}</div>
+        </div>
+        {plan !== 'firm' && (
+          <button className="btn-org" onClick={contact} style={{ whiteSpace: 'nowrap' }}>Upgrade plan</button>
+        )}
+      </div>
+
+      {/* Usage meters */}
+      {Object.keys(limits).length > 0 && (
+        <div style={{ border: '1px solid var(--rule)', borderRadius: 14, padding: '18px 20px', marginBottom: 20 }}>
+          <div style={{ fontWeight: 700, color: 'var(--ink)', fontSize: 14, marginBottom: 14 }}>What your plan includes</div>
+          {Object.entries(limits).map(([key, cap]) => {
+            const used = key === 'ai_actions_month' ? (usage.ai_actions_month || 0) : null;
+            const pct = cap && used != null ? Math.min(100, Math.round((used / cap) * 100)) : null;
+            return (
+              <div key={key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '9px 0', borderBottom: '1px solid var(--rule)' }}>
+                <span style={{ fontSize: 13.5, color: 'var(--ink)', textTransform: 'capitalize' }}>{labels[key] || key}</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {used != null && cap != null && (
+                    <span style={{ width: 90, height: 6, borderRadius: 999, background: 'var(--bg)', overflow: 'hidden', display: 'inline-block' }}>
+                      <span style={{ display: 'block', height: '100%', width: `${pct}%`, background: pct >= 100 ? 'var(--risk)' : 'var(--accent)' }} />
+                    </span>
+                  )}
+                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink)', minWidth: 70, textAlign: 'right' }}>
+                    {used != null ? `${used} / ${fmtLimit(cap)}` : fmtLimit(cap)}
+                  </span>
+                </span>
+              </div>
+            );
+          })}
+          {data && !data.enforcement && (
+            <div className="lx-muted" style={{ marginTop: 12, fontSize: 12 }}>
+              Limits are shown for reference — they aren’t being enforced on your account yet.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Plan comparison cards */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+        {PLAN_ORDER.map((p) => (
+          <div key={p} style={{ border: `1px solid ${p === plan ? 'var(--accent)' : 'var(--rule)'}`, borderRadius: 14, padding: 18,
+                                 background: p === plan ? 'rgba(37,99,201,.04)' : 'var(--paper)' }}>
+            <div style={{ fontWeight: 700, color: 'var(--ink)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              {PLAN_META[p].name}
+              {p === plan && <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--accent)', background: 'rgba(37,99,201,.12)', padding: '2px 8px', borderRadius: 999 }}>CURRENT</span>}
+            </div>
+            <div className="lx-muted" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5, minHeight: 52 }}>{PLAN_META[p].blurb}</div>
+            {p !== plan && (
+              <button className="btn-org btn-org--ghost" onClick={contact} style={{ marginTop: 10, width: '100%', fontSize: 13 }}>
+                {PLAN_ORDER.indexOf(p) > PLAN_ORDER.indexOf(plan) ? `Upgrade to ${PLAN_META[p].name}` : `Switch to ${PLAN_META[p].name}`}
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="lx-muted" style={{ marginTop: 16, fontSize: 12.5 }}>
+        Plans are set up by our team — tell us which one you’d like at <a href="mailto:hello@lexamplify.com" style={{ color: 'var(--accent)' }}>hello@lexamplify.com</a> and we’ll switch you over.
       </div>
     </div>
   );

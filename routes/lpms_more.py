@@ -81,6 +81,11 @@ def register(env):
     @env.api("/clients", methods=("POST",), perm="manage_clients")
     def create_client():
         b = request.get_json(silent=True) or {}
+        # Plan limit: active clients on this firm (no-op while PLAN_ENFORCEMENT off).
+        from utils.plan_gate import firm_count_result
+        _pl = firm_count_result(env.m["firm_id"], "clients_total", "lpms_clients", "AND archived = 0")
+        if not _pl["allowed"]:
+            raise ApiError(_pl["message"], 402, code="PLAN_LIMIT")
         f = client_fields(b)
         c = env.conn()
         if not truthy(b.get("force")):

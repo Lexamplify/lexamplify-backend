@@ -186,6 +186,11 @@ def register(env):
     def add_member():
         b = request.get_json(silent=True) or {}
         c, m = env.conn(), env.m
+        # Plan limit: team seats (active members) — no-op while PLAN_ENFORCEMENT off.
+        from utils.plan_gate import firm_count_result
+        _pl = firm_count_result(m["firm_id"], "members_total", "lpms_members", "AND active = 1")
+        if not _pl["allowed"]:
+            raise ApiError(_pl["message"], 402, code="PLAN_LIMIT")
         email = email_of(b.get("email"), "Email")
         if not email:
             raise ApiError("Email is required.", 400)
@@ -235,6 +240,11 @@ def register(env):
         Clerk) with that email. If they already have an account, they join now."""
         b = request.get_json(silent=True) or {}
         m = env.m
+        # Plan limit: team seats (active members) — no-op while PLAN_ENFORCEMENT off.
+        from utils.plan_gate import firm_count_result
+        _pl = firm_count_result(m["firm_id"], "members_total", "lpms_members", "AND active = 1")
+        if not _pl["allowed"]:
+            raise ApiError(_pl["message"], 402, code="PLAN_LIMIT")
         email = email_of(b.get("email"), "Email")
         if not email:
             raise ApiError("Email is required.", 400)
