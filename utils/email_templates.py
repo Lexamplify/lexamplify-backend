@@ -14,6 +14,7 @@ swap them when the founder sends the real assets.
 """
 from __future__ import annotations
 import os
+from html import escape as _esc
 
 # ── Brand tokens (match the /v1 "Chambers" landing) ──────────────────────────
 BRAND_NAME = "LexAmplify"
@@ -595,3 +596,138 @@ def promotion(*, headline: str, body: str, offer: str | None = None,
             "text": text,
             "html": _wrap(body[:90], content, marketing=True),
             "list_unsubscribe": UNSUBSCRIBE_URL}
+
+
+# ── Demo booking (client confirmation + internal team alert) ──────────────────
+
+def demo_booking_client(*, name: str | None = None, date: str | None = None,
+                        time: str | None = None, duration: str = "30 minutes",
+                        meeting_url: str | None = None, host: str | None = None,
+                        cta_url: str = SITE_URL) -> dict:
+    """Confirmation to the advocate who booked/requested a LexAmplify demo.
+
+    If `date`/`time` are given, it reads as a confirmed slot; otherwise it reads
+    as 'request received, we'll reach out to schedule'."""
+    hello = f"Hi {name}," if name else "Hi there,"
+    scheduled = bool(date and time)
+
+    rows: list = []
+    if scheduled:
+        rows.append(("When", f"{date} &middot; {time}"))
+        rows.append(("Duration", duration))
+    if host:
+        rows.append(("Your host", host))
+    if meeting_url:
+        rows.append(("Where", "Online &mdash; link below"))
+
+    if scheduled:
+        lead_line = (
+            f"Your {BRAND_NAME} demo is confirmed. We&rsquo;ll walk you through how "
+            "advocates turn a case file into court-ready drafts, review contracts "
+            "against Indian law, and run every matter from one place &mdash; built "
+            "around your practice."
+        )
+        kicker_txt = "Demo confirmed"
+        heading_txt = "Your demo is booked"
+        preheader = f"Your LexAmplify demo is confirmed for {date}, {time}."
+        subject = f"Your {BRAND_NAME} demo is booked"
+    else:
+        lead_line = (
+            f"Thanks for your interest in {BRAND_NAME}. We&rsquo;ve received your "
+            "demo request and a member of our team will reach out shortly to find "
+            "a time that suits you."
+        )
+        kicker_txt = "Request received"
+        heading_txt = "We&rsquo;ve got your demo request"
+        preheader = "We received your LexAmplify demo request — we'll be in touch to schedule."
+        subject = f"We received your {BRAND_NAME} demo request"
+
+    content = _kicker(kicker_txt) + _heading(heading_txt) + _p(hello) + _p(lead_line)
+    if rows:
+        content += _detail_card(rows, accent=True)
+    if scheduled and meeting_url:
+        content += _button("Join the demo", meeting_url)
+        content += _link_fallback(meeting_url)
+    else:
+        content += _secondary_button("Explore LexAmplify", cta_url)
+    content += _p("Have something specific you&rsquo;d like us to cover? Just reply "
+                  "to this email &mdash; a real person reads every one.")
+
+    text_rows = ""
+    if scheduled:
+        text_rows += f"When: {date}, {time}\nDuration: {duration}\n"
+    if host:
+        text_rows += f"Host: {host}\n"
+    if scheduled and meeting_url:
+        text_rows += f"Join: {meeting_url}\n"
+    text = (
+        f"{hello}\n\n"
+        + ("Your LexAmplify demo is confirmed.\n" if scheduled
+           else "Thanks for your interest in LexAmplify. We received your demo "
+                "request and will reach out shortly to schedule.\n")
+        + (f"\n{text_rows}" if text_rows else "")
+        + ("" if (scheduled and meeting_url) else f"\nExplore: {cta_url}\n")
+        + "\nHave something specific to cover? Just reply to this email.\n\n"
+        f"— {BRAND_NAME}\n{TAGLINE}"
+    )
+    return {"subject": subject, "text": text, "html": _wrap(preheader, content)}
+
+
+def demo_booking_admin(*, lead_name: str, email: str, phone: str | None = None,
+                       firm: str | None = None, practice_area: str | None = None,
+                       preferred: str | None = None, message: str | None = None,
+                       source: str = "Website", cta_url: str = f"{APP_URL}/admin") -> dict:
+    """Internal alert to the LexAmplify team when a demo is booked/requested.
+    All lead-supplied values are HTML-escaped (externally sourced data)."""
+    n  = _esc(lead_name)
+    em = _esc(email)
+    rows = [("Name", n), ("Email", f'<a href="mailto:{em}" style="color:{NAVY};text-decoration:none;">{em}</a>')]
+    if phone:
+        ph = _esc(phone)
+        rows.append(("Phone", f'<a href="tel:{ph}" style="color:{NAVY};text-decoration:none;">{ph}</a>'))
+    if firm:
+        rows.append(("Firm / practice", _esc(firm)))
+    if practice_area:
+        rows.append(("Practice area", _esc(practice_area)))
+    if preferred:
+        rows.append(("Preferred time", _esc(preferred)))
+    rows.append(("Source", _esc(source)))
+
+    msg_block = ""
+    if message:
+        msg_block = (
+            f'<div style="font-family:{_SERIF};font-size:15px;color:{INK};font-weight:700;'
+            f'margin:24px 0 8px;">What they wrote</div>'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'border="0" style="margin:0 0 8px;"><tr><td '
+            f'style="padding:16px 18px;border:1px solid {RULE};border-left:3px solid {NAVY};'
+            f'border-radius:10px;background:{PAPER};font-family:{_SANS};font-size:14px;'
+            f'line-height:1.6;color:{MUTED};">{_esc(message)}</td></tr></table>'
+        )
+
+    content = (
+        _kicker("New demo booking")
+        + _heading("New demo request")
+        + _p(f"A new demo request just came in via <strong>{_esc(source)}</strong>. "
+             "Reach out while it&rsquo;s warm &mdash; details below.")
+        + _detail_card(rows, accent=True)
+        + msg_block
+        + _button("Open admin", cta_url)
+        + _p(f"Reply directly to <a href=\"mailto:{em}\" style=\"color:{NAVY};\">{em}</a> "
+             "to reach the lead.")
+    )
+    text_lines = [f"Name: {lead_name}", f"Email: {email}"]
+    if phone:          text_lines.append(f"Phone: {phone}")
+    if firm:           text_lines.append(f"Firm/practice: {firm}")
+    if practice_area:  text_lines.append(f"Practice area: {practice_area}")
+    if preferred:      text_lines.append(f"Preferred time: {preferred}")
+    text_lines.append(f"Source: {source}")
+    text = (
+        f"New demo request via {source}.\n\n"
+        + "\n".join(text_lines)
+        + (f"\n\nWhat they wrote:\n{message}\n" if message else "")
+        + f"\n\nAdmin: {cta_url}\n\n— {BRAND_NAME}"
+    )
+    return {"subject": f"New demo booking — {lead_name}" + (f" ({firm})" if firm else ""),
+            "text": text,
+            "html": _wrap(f"New demo request from {lead_name}" + (f" at {firm}" if firm else "") + ".", content)}

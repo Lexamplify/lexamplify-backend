@@ -930,6 +930,17 @@ def email_preview():
                  "contract review and matter management for your whole practice.",
             offer="30% OFF — first 3 months", cta_label="Upgrade to Pro",
             cta_url="https://app.lexamplify.com/settings/billing", name=name),
+        # demo booking
+        'demo_booking_client': lambda: T.demo_booking_client(
+            name=name, date="Fri, 5 Dec 2026", time="4:30 PM IST", duration="30 minutes",
+            meeting_url="https://meet.google.com/lex-demo-abc", host="Priya Nair, LexAmplify"),
+        'demo_booking_admin': lambda: T.demo_booking_admin(
+            lead_name="Adv. Rohan Mehta", email="rohan.mehta@example.com",
+            phone="+91 98200 11234", firm="Mehta & Associates", practice_area="Civil & commercial litigation",
+            preferred="Weekday evenings, after 4 PM IST",
+            message="We're a 6-advocate chamber in Mumbai. Keen to see the drafting studio and "
+                    "how matter management works for a team. Can we also discuss pricing for 6 seats?",
+            source="Website — /demo form"),
     }
     which = data.get('templates')
     if not which or which == 'all' or which == ['all']:
