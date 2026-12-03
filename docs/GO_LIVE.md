@@ -5,9 +5,15 @@ undo it in two minutes if something is wrong.
 
 Two things are deployed:
 
-- **the backend** — Flask on Render (`api.lexamplify.com`);
+- **the backend** — Flask on a single **AWS EC2 host** (`ubuntu@13.204.142.68`), run by gunicorn under the
+  `lexamplify-backend` systemd unit on `127.0.0.1:8200`, fronted by Caddy for TLS at `api.lexamplify.com`, with
+  Postgres on **AWS RDS**. The deploy branch is `release/founder-testing`;
 - **the frontend** — the built React app on Firebase Hosting, on **two** sites: `test.lexamplify.com` and
   `lexamplify.com`.
+
+> **CI auto-deploy is currently broken.** `.github/workflows/deploy-ec2.yml` does not deploy successfully right
+> now, so the backend is deployed by hand: SSH to the host, `git pull` the deploy branch, restart the systemd
+> service (steps 1–2 below). See `docs/LEXAMPLIFY_REMAINING_WORK.md` for the outstanding CI fix.
 
 The environment variables the backend needs are listed in `docs/RENDER_ENV_CHECKLIST.md` (names only). This
 file is the order of operations.
@@ -54,25 +60,27 @@ file is the order of operations.
    (This file is not changed by the engineer; it is the owner's decision which shape to use. Everything else in
    the block — the CSP, the cache headers, the rewrites — must stay exactly as it is.)
 
-3. **Take a backup.** Neon: Branches → create a branch from now. Render: note the commit that is running now
-   (Render → the service → Events → the deploy log shows the commit). That commit is your way back.
+3. **Take a backup.** Database: take an RDS snapshot (RDS console → the instance → Actions → Take snapshot).
+   Code: note the commit running now — `git -C /opt/lexamplify rev-parse HEAD` on the host. That commit is
+   your way back.
 
-4. **Check the Render disk.** Practice, the Case Vault and the Document Hub keep their data on disk. If no
-   Persistent Disk is attached, a redeploy erases them. Confirm in Render → service → Disks. If a disk is
-   attached, set `PERSISTENT_DATA_DIR` to its mount path.
+4. **Check host-local data.** Practice, the Case Vault and the Document Hub keep their data in SQLite files on
+   the EC2 host's local disk under `/opt/lexamplify`. They persist across a `git pull` + restart, but they are
+   not on RDS — snapshot the EBS volume (or copy the files) before anything destructive. If the files are kept
+   outside the checkout, set `PERSISTENT_DATA_DIR` to that path.
 
 ---
 
 ## 1. The backend: environment variables (5 minutes)
 
-Render → the service → **Environment**. Set the variables from the short table at the end of
-`docs/RENDER_ENV_CHECKLIST.md`:
+Edit **`/etc/lexamplify/backend.env`** on the EC2 host (read by the `lexamplify-backend` systemd unit). Set
+the variables from the short table at the end of `docs/RENDER_ENV_CHECKLIST.md`:
 
 | Name | Value |
 |---|---|
 | `FLASK_ENV` | `production` |
 | `JWT_SECRET_KEY` | 32+ random characters (`openssl rand -hex 32`) |
-| `DATABASE_URL` | the Neon connection string |
+| `DATABASE_URL` | the AWS RDS Postgres connection string |
 | `GROQ_API_KEY` | the Groq key |
 | `MAX_CONTENT_LENGTH` | `33554432` |
 | `LLM_TPM_BUDGET` | your real Groq per-minute allowance |
@@ -86,10 +94,17 @@ Save. **Never paste a value into chat, a commit or a screenshot.**
 
 ## 2. The backend: redeploy (3 minutes)
 
-Render redeploys automatically when the branch it watches changes, or you can start one by hand:
-**Manual Deploy → Deploy latest commit**.
+Deploy by hand on the host (CI auto-deploy is currently broken):
 
-Watch the log. You want to see:
+```bash
+ssh ubuntu@13.204.142.68
+cd /opt/lexamplify
+git fetch origin && git checkout release/founder-testing && git pull --ff-only origin release/founder-testing
+./.venv/bin/pip install -r requirements.txt     # venv path may be /opt/lexamplify/venv
+sudo systemctl restart lexamplify-backend
+```
+
+Watch the log — `journalctl -u lexamplify-backend -n 80 --no-pager`. You want to see:
 
 ```
 Database tables verified successfully!
@@ -119,7 +134,8 @@ Expect:
 {"db": true, "ok": true}
 ```
 
-`"db": false` means the database is not reachable — check `DATABASE_URL` and that the Neon branch is awake.
+`"db": false` means the database is not reachable — check `DATABASE_URL`, that the RDS instance is available,
+and that the EC2 host's security group can reach it.
 
 Then, signed in, `https://api.lexamplify.com/api/status` should say every check is `ok`. Add `?deep=1` once to
 see whether the AI provider answers.
@@ -215,9 +231,9 @@ the shell history.
 ## 9. Afterwards (5 minutes)
 
 - `https://api.lexamplify.com/api/status` (signed in): every check `ok`, `memory_mb` well under 250 while
-  idle and under about 350 after one analysis. If it climbs towards 512, the service will be killed — look for
-  the `[analyze] job … started, server memory N MB` lines in the Render log.
-- Render → Metrics → Memory: the same numbers over time.
+  idle and under about 350 after one analysis. If it climbs unexpectedly, look for the
+  `[analyze] job … started, server memory N MB` lines with `journalctl -u lexamplify-backend`.
+- On the host, `systemctl status lexamplify-backend` and `htop` show memory and process health over time.
 
 ---
 
@@ -244,17 +260,25 @@ firebase deploy --only hosting:<LIVE_SITE_ID>
 
 **The backend (a new deploy is broken):**
 
-Render → the service → **Events** → the failed deploy → **Rollback**. Render redeploys the previous commit
-in a couple of minutes. If you know which commit was good, use **Manual Deploy → Deploy a specific commit**
-and type it in.
+On the EC2 host, check out the last good commit and restart the service:
+
+```bash
+ssh ubuntu@13.204.142.68
+cd /opt/lexamplify
+git checkout <the-good-commit>        # the commit you noted in step 0.3
+sudo systemctl restart lexamplify-backend
+```
+
+The service is back on the previous code in seconds.
 
 Rolling back the backend does not undo the database: the new tables (`draft_sessions`, `draft_versions`,
 `user_flags`, `revoked_tokens`, `audit_events`) and the `owner_user_id` columns are additive and harmless if
 they stay. Rows that existed before ownership belong to the earliest registered account and are shown to
 nobody else — that is intended, not a side effect of the rollback.
 
-**If sign-in itself is broken,** it is almost always the start-up check: look for "Refusing to start" in the
-Render log, set `JWT_SECRET_KEY` (32+ random characters) and `DATABASE_URL` correctly, and redeploy.
+**If sign-in itself is broken,** it is almost always the start-up check: look for "Refusing to start" with
+`journalctl -u lexamplify-backend`, set `JWT_SECRET_KEY` (32+ random characters) and `DATABASE_URL` correctly
+in `/etc/lexamplify/backend.env`, and restart the service.
 
 **If only the AI is broken,** set `GROQ_API_KEY` again and restart the service. Nothing else is affected.
 
@@ -264,5 +288,5 @@ Render log, set `JWT_SECRET_KEY` (32+ random characters) and `DATABASE_URL` corr
 
 - Safari and iPhone (the browser tests ran on Chromium and Firefox only).
 - Lighthouse (not installed here).
-- The Render disk question — that is a question for you, step 0.4.
+- The host-local data question — that is a question for you, step 0.4.
 - A legal review of the document templates. Every template says so on the screen.
