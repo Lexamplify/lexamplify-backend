@@ -31,7 +31,7 @@ DARK  = "#1C1B17"   # dark footer band
 
 APP_URL       = "https://app.lexamplify.com"
 SITE_URL      = "https://lexamplify.com"
-SUPPORT_EMAIL = "hello@lexamplify.in"            # TODO:brand confirm support inbox
+SUPPORT_EMAIL = "hello@lexamplify.com"           # brand support/contact inbox
 # Hosted brand logo (deployed with the frontend to app.lexamplify.com).
 # We reference it by HTTPS URL rather than a CID attachment: mobile Gmail shows
 # CID images as attachments, so the hosted URL renders more reliably. The ?v=
