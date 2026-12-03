@@ -149,3 +149,90 @@ def test_bad_user_id_and_scope_are_rejected(real, monkeypatch):
     assert admin.send("post", ERASE, json={"user_id": "not-an-int"}).status_code == 400
     victim = Browser(flask_app, name="Scope Victim")
     assert admin.send("post", ERASE, json={"user_id": victim.uid, "scope": "everything"}).status_code == 400
+
+
+# ── firm_owned cascade (the most destructive path) ──────────────────────────────
+def _seed_firm(conn, owner_uid, tag):
+    """Seed a firm owned by owner_uid with one workspace, one firm-scoped case and
+    one workspace-scoped client. Returns (firm_id, workspace_id)."""
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO lpms_firms (name, owner_user_id, settings, created_at) VALUES (?, ?, ?, ?)",
+        (f"Firm {tag}", owner_uid, "{}", "2026-01-01T00:00:00"),
+    )
+    firm_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO workspaces (firm_id, name, status, created_by) VALUES (?, ?, ?, ?)",
+        (firm_id, f"WS {tag}", "active", owner_uid),
+    )
+    ws_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO lpms_cases (firm_id, case_no, case_key, court, title, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (firm_id, f"C-{tag}", f"key-{tag}", "High Court", f"Case {tag}", "2026-01-01", "2026-01-01"),
+    )
+    cur.execute("INSERT INTO clients (name, workspace_id) VALUES (?, ?)", (f"Client {tag}", ws_id))
+    conn.commit()
+    return firm_id, ws_id
+
+
+def test_firm_owned_erasure_cascades_only_the_victims_firms(real, monkeypatch):
+    flask_app, _ = real
+    admin = _admin(flask_app, monkeypatch)
+    victim = Browser(flask_app, name="Firm Owner Victim")
+    bystander = Browser(flask_app, name="Other Firm Owner")
+
+    import utils.access as _access
+
+    def _counts(firm_id, ws_id):
+        """(cases, clients, firm_row, ws_row) for a firm/workspace via the SAME
+        connection the endpoint uses, so the assertions reflect real DB state."""
+        with flask_app.app_context():
+            c = _access._conn()
+            try:
+                cases = c.execute("SELECT COUNT(*) FROM lpms_cases WHERE firm_id=?", (firm_id,)).fetchone()[0]
+                clients = c.execute("SELECT COUNT(*) FROM clients WHERE workspace_id=?", (ws_id,)).fetchone()[0]
+                firm = c.execute("SELECT COUNT(*) FROM lpms_firms WHERE id=?", (firm_id,)).fetchone()[0]
+                ws = c.execute("SELECT COUNT(*) FROM workspaces WHERE id=?", (ws_id,)).fetchone()[0]
+                return (cases, clients, firm, ws)
+            finally:
+                c.close()
+
+    with flask_app.app_context():
+        conn = _access._conn()
+        try:
+            vf, vw = _seed_firm(conn, victim.uid, f"V{victim.uid}")
+            bf, bw = _seed_firm(conn, bystander.uid, f"B{bystander.uid}")
+        finally:
+            conn.close()
+
+    # sanity: both firms fully seeded
+    assert _counts(vf, vw) == (1, 1, 1, 1)
+    assert _counts(bf, bw) == (1, 1, 1, 1)
+
+    # DRY RUN: the plan names only the victim's firm/workspace and counts their rows,
+    # and deletes NOTHING (both firms intact after).
+    r = admin.send("post", ERASE, json={"user_id": victim.uid, "scope": "firm_owned"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["mode"] == "dry_run"
+    # The victim also owns an auto-bootstrapped firm from registration, so the plan
+    # covers >= our seeded firm; assert membership, not exact equality — and that the
+    # bystander's firm/workspace are NEVER in the victim's plan (scoping).
+    owned_firms = body["firm_owned"]["owned_firm_ids"]
+    owned_ws = body["firm_owned"]["owned_workspace_ids"]
+    assert vf in owned_firms and bf not in owned_firms
+    assert vw in owned_ws and bw not in owned_ws
+    assert body["totals"]["rows_would_delete"] >= 2  # at least the case + the client
+    assert _counts(vf, vw) == (1, 1, 1, 1)
+    assert _counts(bf, bw) == (1, 1, 1, 1)
+
+    # REAL RUN: the victim's firm + workspace + case + client cascade away,
+    # the bystander's identical data is untouched (scoping is correct).
+    r2 = admin.send("post", ERASE, json={
+        "user_id": victim.uid, "scope": "firm_owned", "dry_run": False, "confirm": str(victim.uid),
+    })
+    assert r2.status_code == 200
+    assert r2.get_json()["mode"] == "executed"
+    assert _counts(vf, vw) == (0, 0, 0, 0), "firm_owned real run did not fully cascade the victim's firm"
+    assert _counts(bf, bw) == (1, 1, 1, 1), "firm_owned erasure leaked into another owner's firm"
