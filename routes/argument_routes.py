@@ -13,6 +13,7 @@ import json
 import re
 from flask import Blueprint, request, jsonify
 from utils.llm_client import completion
+from utils import model_config
 
 def TavilyClient(*args, **kwargs):
     """Imported on first use: the package costs about 25 MB of memory, and the free server has 512 MB in total."""
@@ -25,7 +26,7 @@ from utils.ai_helper import extract_json_from_llm_response
 argument_bp = Blueprint("argument", __name__)
 
 # Constraint 1: Default to Gemini 1.5 Flash via LiteLLM to remain model-agnostic
-MODEL_NAME = "groq/openai/gpt-oss-120b"
+MODEL_NAME = model_config.argument_model()
 
 last_llm_error = "Unknown failure"
 
@@ -38,6 +39,7 @@ def ask_llm(prompt: str, max_tokens: int = None) -> str:
             "temperature": 0.3,
             "timeout": 300,
             "num_retries": 3,
+            "_feature": "argument",
         }
         if max_tokens:
             kwargs["max_tokens"] = max_tokens

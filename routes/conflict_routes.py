@@ -10,10 +10,11 @@ from datetime import datetime
 from flask import Blueprint, request, jsonify, render_template, current_app
 from utils.llm_client import completion
 from utils.ai_helper import extract_json_from_llm_response, ask_groq
+from utils import model_config
 
 conflict_bp = Blueprint('conflict', __name__)
 
-MODEL_NAME = "groq/openai/gpt-oss-120b"
+MODEL_NAME = model_config.conflict_model()
 
 
 def ask_llm(prompt: str) -> str:
@@ -24,6 +25,7 @@ def ask_llm(prompt: str) -> str:
             temperature=0.2,
             timeout=300,
             num_retries=2,
+            _feature="conflict",
         )
         return response.choices[0].message.content
     except Exception as e:
@@ -997,30 +999,54 @@ def list_clearance_memos():
                 memo_text       TEXT
             )
         """)
-        # Phase 6 scoping: filter memos by user + active workspace. Legacy
-        # memos (no owner, no workspace) remain visible to everyone until
-        # Phase 7 — matches the "observe mode" we're in for the whole app.
-        from utils.workspace_scope import current_workspace_id as _wsid
+        # Cross-firm IDOR fix: scope memos to the caller's own firm. The
+        # memos table has no firm_id column — a memo links to a firm through
+        # its owner_user_id (the advocate who saved it), so we restrict to the
+        # set of user_ids that are active members of the caller's firm(s), the
+        # same firm/member model the other conflict handler uses. A caller with
+        # no resolvable identity or firm gets nothing (fail closed). Any error
+        # resolving the firm falls back to owner-only scoping, which is
+        # stricter still, never wider.
         try:
             from flask_jwt_extended import get_jwt_identity
             _uid = int(get_jwt_identity()) if get_jwt_identity() else None
         except Exception:
             _uid = None
-        _ws = _wsid()
-        if _uid is not None and _ws is not None:
-            rows = conn.execute(
-                "SELECT id, ref_id, target_entity, opposing_party, matter_type, generated_at, memo_text "
-                "FROM conflict_clearance_memos "
-                "WHERE (owner_user_id = ? OR owner_user_id IS NULL) "
-                "  AND (workspace_id = ? OR workspace_id IS NULL) "
-                "ORDER BY id DESC LIMIT 200",
-                (_uid, _ws),
+        if _uid is None:
+            conn.close()
+            return jsonify({'memos': []}), 200
+
+        allowed_ids = None
+        try:
+            firm_rows = conn.execute(
+                "SELECT firm_id FROM lpms_members WHERE user_id = ? AND active = 1",
+                (_uid,),
             ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id, ref_id, target_entity, opposing_party, matter_type, generated_at, memo_text "
-                "FROM conflict_clearance_memos ORDER BY id DESC LIMIT 200"
-            ).fetchall()
+            firm_ids = [r[0] for r in firm_rows]
+            if firm_ids:
+                fph = ",".join("?" * len(firm_ids))
+                mem_rows = conn.execute(
+                    "SELECT DISTINCT user_id FROM lpms_members "
+                    f"WHERE active = 1 AND firm_id IN ({fph})",
+                    firm_ids,
+                ).fetchall()
+                allowed_ids = [r[0] for r in mem_rows]
+        except Exception as scope_err:
+            print(f"[list_clearance_memos] firm scope fallback: {scope_err}")
+            allowed_ids = None
+
+        # Fallback (or caller with no firm): only the caller's own memos.
+        if not allowed_ids:
+            allowed_ids = [_uid]
+
+        ph = ",".join("?" * len(allowed_ids))
+        rows = conn.execute(
+            "SELECT id, ref_id, target_entity, opposing_party, matter_type, generated_at, memo_text "
+            "FROM conflict_clearance_memos "
+            f"WHERE owner_user_id IN ({ph}) "
+            "ORDER BY id DESC LIMIT 200",
+            allowed_ids,
+        ).fetchall()
         conn.close()
         return jsonify({'memos': [dict(r) for r in rows]}), 200
     except Exception as e:

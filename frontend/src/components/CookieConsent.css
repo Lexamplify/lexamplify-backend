@@ -1,0 +1,172 @@
+/* Cookie consent banner — scoped (lxcc-*) so it never collides with app styles.
+   Light backgrounds only, no gradients. Uses the app's CSS tokens with safe
+   fallbacks so it renders correctly on public marketing pages too. */
+
+.lxcc {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2147483000; /* above modals / toasts */
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  pointer-events: none;
+}
+
+.lxcc__card {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 760px;
+  background: var(--paper, #ffffff);
+  color: var(--ink, #181b1d);
+  border: 1px solid var(--rule, #d2d5d4);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px rgba(20, 28, 43, 0.14);
+  padding: 18px 20px;
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+}
+
+.lxcc__head { margin-bottom: 4px; }
+
+.lxcc__title {
+  margin: 0 0 6px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink, #181b1d);
+  font-family: var(--font-serif, Georgia, "Times New Roman", serif);
+}
+
+.lxcc__text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-soft, #494e51);
+}
+
+.lxcc__link {
+  color: var(--accent, #937243);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ── Category rows ──────────────────────────────────────────────────────── */
+.lxcc__cats {
+  margin: 14px 0 4px;
+  border-top: 1px solid var(--rule, #d2d5d4);
+}
+
+.lxcc__cat {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--rule, #d2d5d4);
+}
+
+.lxcc__cat-body { flex: 1; min-width: 0; }
+
+.lxcc__cat-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink, #181b1d);
+}
+
+.lxcc__cat-desc {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted, #868c8e);
+}
+
+.lxcc__pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--accent, #937243);
+  background: var(--accent-soft, rgba(147, 114, 67, 0.12));
+  border: 1px solid var(--rule, #d2d5d4);
+}
+
+/* ── Switch (mirrors the Settings.jsx toggle) ───────────────────────────── */
+.lxcc__switch {
+  flex-shrink: 0;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  border: 0;
+  position: relative;
+  transition: background 0.2s;
+  background: var(--rule, #d2d5d4);
+}
+.lxcc__switch[data-on="1"] { background: var(--accent, #937243); }
+
+.lxcc__switch__knob {
+  position: absolute;
+  top: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--paper, #ffffff);
+  transition: left 0.2s;
+  box-shadow: 0 1px 3px rgba(20, 28, 43, 0.25);
+}
+
+/* ── Actions ────────────────────────────────────────────────────────────── */
+.lxcc__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.lxcc__actions-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.lxcc__btn {
+  appearance: none;
+  border-radius: 10px;
+  padding: 9px 16px;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  line-height: 1.2;
+}
+
+.lxcc__btn--ghost {
+  background: transparent;
+  border: 1px solid var(--rule, #d2d5d4);
+  color: var(--ink, #181b1d);
+}
+.lxcc__btn--ghost:hover { border-color: var(--accent, #937243); color: var(--accent, #937243); }
+
+.lxcc__btn--primary {
+  background: var(--accent, #937243);
+  border: 1px solid var(--accent, #937243);
+  color: var(--on-accent, #ffffff);
+}
+.lxcc__btn--primary:hover { filter: brightness(0.96); }
+
+@media (max-width: 560px) {
+  .lxcc { padding: 10px; }
+  .lxcc__card { padding: 16px; }
+  .lxcc__actions { flex-direction: column; align-items: stretch; }
+  .lxcc__actions-right { margin-left: 0; flex-direction: column; align-items: stretch; }
+  .lxcc__btn { width: 100%; }
+}

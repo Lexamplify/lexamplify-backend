@@ -5,6 +5,7 @@ import * as Ic from '../icons.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSettings } from '../store/useSettings.js';
 import Modal from '../components/Modal.jsx';
+import { OPEN_EVENT as COOKIE_PREFS_EVENT, getCookieConsent } from '../components/CookieConsent.jsx';
 // Reuse the Matters section's team-modal CSS (modal-overlay, modal-box,
 // form-group, form-input, btn-org, …) so the Add-member modal looks the
 // same as the NewTeamModal the user asked us to match.
@@ -294,6 +295,7 @@ export default function Settings() {
           <div style={{ marginTop: 10 }}>
             <Row label="Data residency" hint="Where your matters are stored."><span className="lx-badge">India · AES-256</span></Row>
             <Row label="Model training" hint="Your data is never used to train models."><span className="lx-badge lx-badge--ok"><Ic.Check size={12} /> Excluded</span></Row>
+            <CookiePreferencesRow />
           </div>
         </>)}
 
@@ -313,6 +315,41 @@ export default function Settings() {
         </>)}
       </div>
     </div>
+  );
+}
+
+/**
+ * Cookie preferences re-opener. Lives in the Security tab. Shows the current
+ * analytics choice and re-opens the consent banner's "Manage preferences" view
+ * by dispatching the event CookieConsent listens for — no extra route needed.
+ */
+function CookiePreferencesRow() {
+  const [consent, setConsent] = useState(() => getCookieConsent());
+  // Refresh the summary whenever the window regains focus (the banner may have
+  // been used since this tab was last read).
+  useEffect(() => {
+    const refresh = () => setConsent(getCookieConsent());
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
+  const summary = !consent
+    ? 'Not set yet'
+    : consent.analytics
+      ? 'Analytics: on'
+      : 'Analytics: off';
+  return (
+    <Row label="Cookie preferences" hint="Choose whether we may use non-essential analytics cookies. Strictly necessary cookies always stay on.">
+      <div className="lx-row" style={{ gap: 10, alignItems: 'center', justifyContent: 'flex-end' }}>
+        <span className="lx-badge lx-badge--muted">{summary}</span>
+        <button
+          type="button"
+          className="lx-btn lx-btn--ghost lx-btn--sm"
+          onClick={() => window.dispatchEvent(new Event(COOKIE_PREFS_EVENT))}
+        >
+          Manage cookies
+        </button>
+      </div>
+    </Row>
   );
 }
 

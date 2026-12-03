@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import ConnectionBanner from './components/ConnectionBanner.jsx';
+import CookieConsent from './components/CookieConsent.jsx';
 
 // Shared splash that stops staring blankly after 8 seconds and offers a
 // retry — otherwise a backend-down local-dev scenario pins the UI on
@@ -210,6 +211,10 @@ export default function App() {
           </Route>
         </Routes>
         </ErrorBoundary>
+        {/* DPDP cookie consent — mounted once at the root so it shows across
+            public pages and the signed-in app. Re-openable from Settings via
+            the OPEN_EVENT it listens for. */}
+        <CookieConsent />
       </HashRouter>
     </AuthProvider>
   );

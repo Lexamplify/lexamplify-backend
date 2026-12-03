@@ -568,13 +568,25 @@ def delete_document(doc_id):
     user_id = int(get_jwt_identity())
     conn = sqlite3.connect(DB_PATH)
     try:
-        row = conn.execute("SELECT id, user_id FROM case_vault WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT id, user_id, file_blob FROM case_vault WHERE id = ?", (doc_id,)).fetchone()
         if not row or row[1] is None or int(row[1]) != user_id:
             return jsonify({"error": "Document not found."}), 404
 
+        # Captured before the row delete so an on-disk blob (DOC_STORAGE=disk)
+        # can still be located for DPDP erasure.
+        doc_blob_ref = row[2]
         conn.execute("DELETE FROM document_chunks WHERE document_id = ?", (doc_id,))
         conn.execute("DELETE FROM case_vault WHERE id = ?", (doc_id,))
         conn.commit()
+        # DPDP erasure of the rest of the derived data (Document Hub extracted
+        # text, local firm-library vector, on-disk blob). document_chunks is
+        # already removed above; the helper is idempotent so re-running it is a
+        # harmless no-op. Best-effort — never fails the delete.
+        try:
+            from utils.doc_purge import purge_document_derived_data
+            purge_document_derived_data(user_id, doc_id, blob_ref=doc_blob_ref)
+        except Exception as _pe:
+            print(f"[Delete Doc] derived-data purge skipped for doc {doc_id}: {_pe}")
         return jsonify({"message": "Document and vectorized index successfully deleted."}), 200
     except Exception as e:
         conn.rollback()

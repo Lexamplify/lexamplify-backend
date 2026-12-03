@@ -190,7 +190,7 @@ def model_extract(type_id: str, text: str, ask_model, wanted=None,
             end = start + len(quote)
             method, snippet = "model, quote verified", _WS.sub(" ", quote)
 
-        # Fallback: smaller models (e.g. gpt-4o-mini) often paraphrase the quote,
+        # Fallback: smaller fallback models often paraphrase the quote,
         # so the strict match fails and a real, readable fact is dropped (a blank
         # where there should be none). Recover it when the VALUE ITSELF is
         # literally in the source and is distinctive enough not to be a stray

@@ -21,12 +21,14 @@ import datetime as _dt
 import json
 import os
 import re
+import time
 
 import requests
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required, verify_jwt_in_request
 
 from utils.limiter import limiter
+from utils import ai_events
 
 stt_bp = Blueprint("stt", __name__, url_prefix="/api/stt")
 
@@ -198,6 +200,10 @@ def _call_openai(model, key, filename, mime, data, lang, kind):
 @jwt_required()
 @limiter.limit(_RATE, key_func=_user_key)
 def transcribe():
+    try:
+        uid = int(get_jwt_identity()) if get_jwt_identity() else None
+    except Exception:
+        uid = None
     groq_key = os.getenv("GROQ_API_KEY", "")
     openai_key = os.getenv("OPENAI_API_KEY", "")
     if not groq_key and not openai_key:
@@ -235,10 +241,13 @@ def transcribe():
 
     payload = None
     last_status = 0
+    _stt_latency_ms = 0
     for provider, model, key in attempts:
         try:
             caller = _call_groq if provider == "groq" else _call_openai
+            _t0 = time.time()
             payload = caller(model, key, f"dictation.{ext}", mime, data, lang, kind)
+            _stt_latency_ms = int((time.time() - _t0) * 1000)
             break
         except _ProviderError as e:
             last_status = e.status
@@ -262,6 +271,23 @@ def transcribe():
         pass
     text = _speech_text(payload)
     empty = (not text) or _is_silence_hallucination(text, duration)
+
+    # Telemetry: transcription has no token usage (audio has no token count),
+    # so record a minimal best-effort event with the measured latency. provider
+    # and model are the winning attempt from the loop above. Guarded so it can
+    # never break transcription.
+    try:
+        ai_events.record_ai_event(
+            feature="stt.transcribe",
+            provider=provider,
+            model=model,
+            latency_ms=_stt_latency_ms,
+            outcome="ok",
+            user_id=uid,
+        )
+    except Exception:
+        pass
+
     return jsonify({
         "text": "" if empty else text,
         "language": str(payload.get("language") or "")[:20],

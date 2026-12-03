@@ -12,8 +12,8 @@ MODEL_RE = re.compile(r"(gpt-oss|llama-3|qwen|whisper|gemma|mixtral|gpt-4o|mistr
 SCAN_DIRS = ("routes", "utils", "services", "tasks", "models", "scripts")
 ALLOWED_TODAY = {
     "utils/model_config.py",                                   # the one place that is meant to name them
-    "rag_query.py", "routes/ai_routes.py", "routes/argument_routes.py", "routes/assistant_routes.py", "routes/calendar_routes.py",
-    "routes/conflict_routes.py", "routes/contract_routes.py", "routes/document_routes.py", "routes/draft_engine_routes.py",
+    "routes/ai_routes.py", "routes/assistant_routes.py",
+    "routes/contract_routes.py", "routes/document_routes.py", "routes/draft_engine_routes.py",
     "routes/stt_routes.py", "scripts/eval_drafts.py", "scripts/eval_inline_edit.py", "tasks/contract_tasks.py",
     "utils/ai_helper.py", "utils/llm_client.py", "utils/rag_pipeline.py",
 }

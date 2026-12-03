@@ -15,6 +15,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from utils.ai_helper import ask_gemini, extract_json_from_llm_response
 from utils.pdf_helper import extract_text_for_summary
 from utils.kanoon_helper import find_citations_for_document
+from utils import ai_events, model_config
 
 def _log_chat(user_id, user_message, bot_response):
     """Fire-and-forget: persist a chat exchange to chat_history."""
@@ -476,29 +477,42 @@ def run_simulation():
         if not client:
             return jsonify({"error": "Groq client unavailable"}), 500
 
+        provider = "groq" if os.getenv("GROQ_API_KEY") else "openai"
+        try:
+            uid = int(get_jwt_identity()) if get_jwt_identity() else None
+        except Exception:
+            uid = None
+        _sim_model = model_config.simulate_model()
+
         truncated = document_content[:8000]
 
         # Stage 1: Extract legal issues + search query + structured case metadata
-        s1 = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": (
-                f"Analyze this legal document:\n\n{truncated}\n\n"
-                "Extract structured legal case metadata, issues, and a search query. "
-                "Return JSON with exactly these keys:\n"
-                "- 'ref': Case/matter number (e.g. 'VIC-2026-CT-0001' or synthesize realistic ID like 'MAT-2026-0042')\n"
-                "- 'plaintiff': Plaintiff, Petitioner, Appellant, or Complainant name\n"
-                "- 'defendant': Defendant, Respondent, or Accused name\n"
-                "- 'title': Synthesized proper case caption (e.g. 'Vikram Singh v. Anita Sharma' or 'State v. Accused'). Do NOT echo raw filename.\n"
-                "- 'subtitle': Generated one-liner matter subject + forum (e.g. 'Breach of contract — home renovation services · Civil Judge (Senior Division), Chennai')\n"
-                "- 'matter_type': e.g. 'Contract', 'Criminal', 'Property', 'Family Law', 'Arbitration', 'Insolvency / IBC', 'Constitutional'\n"
-                "- 'summary_columns': List of 3 to 5 key-value objects for salient metrics of this matter type (each with 'label' and 'value', e.g. Plaintiff, Defendant, Contract value, Advance paid, Relief sought, or Charges, Forum, etc.). Do not return blank/NA values.\n"
-                "- 'facts': A 1-paragraph synthesis of material facts and core dispute.\n"
-                "- 'extracted_issues': String summarizing top 3 core legal issues.\n"
-                "- 'search_query': A 5-word search query for Indian Kanoon precedents."
-            )}],
-            temperature=0.1,
-            response_format={"type": "json_object"},
-        )
+        with ai_events.meter("simulate.stage1", provider, _sim_model, user_id=uid) as _m:
+            s1 = client.chat.completions.create(
+                model=_sim_model,
+                messages=[{"role": "user", "content": (
+                    f"Analyze this legal document:\n\n{truncated}\n\n"
+                    "Extract structured legal case metadata, issues, and a search query. "
+                    "Return JSON with exactly these keys:\n"
+                    "- 'ref': Case/matter number (e.g. 'VIC-2026-CT-0001' or synthesize realistic ID like 'MAT-2026-0042')\n"
+                    "- 'plaintiff': Plaintiff, Petitioner, Appellant, or Complainant name\n"
+                    "- 'defendant': Defendant, Respondent, or Accused name\n"
+                    "- 'title': Synthesized proper case caption (e.g. 'Vikram Singh v. Anita Sharma' or 'State v. Accused'). Do NOT echo raw filename.\n"
+                    "- 'subtitle': Generated one-liner matter subject + forum (e.g. 'Breach of contract — home renovation services · Civil Judge (Senior Division), Chennai')\n"
+                    "- 'matter_type': e.g. 'Contract', 'Criminal', 'Property', 'Family Law', 'Arbitration', 'Insolvency / IBC', 'Constitutional'\n"
+                    "- 'summary_columns': List of 3 to 5 key-value objects for salient metrics of this matter type (each with 'label' and 'value', e.g. Plaintiff, Defendant, Contract value, Advance paid, Relief sought, or Charges, Forum, etc.). Do not return blank/NA values.\n"
+                    "- 'facts': A 1-paragraph synthesis of material facts and core dispute.\n"
+                    "- 'extracted_issues': String summarizing top 3 core legal issues.\n"
+                    "- 'search_query': A 5-word search query for Indian Kanoon precedents."
+                )}],
+                temperature=0.1,
+                response_format={"type": "json_object"},
+            )
+            _u = getattr(s1, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         s1_data = json.loads(s1.choices[0].message.content)
         extracted_issues = s1_data.get("extracted_issues", "")
         search_query = s1_data.get("search_query", "")
@@ -601,36 +615,48 @@ def run_simulation():
         verified_cases_json = json.dumps(tavily_results, indent=2) if tavily_results else "(none — rely on doctrine and statute only)"
 
         # Stage 3: Opening argument
-        s3 = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": (
-                f"Act as an Indian Advocate representing the {client_side}. "
-                "Draft a structured opening argument for your case.\n\n"
-                f"{ANTI_HALLUCINATION}\n"
-                f"Facts and Issues:\n{extracted_issues}\n\n"
-                f"Live Cases Retrieved (TRUST THESE):\n{verified_cases_json}\n\n"
-                "Provide only the drafted argument text. No markdown code blocks."
-            )}],
-            temperature=0.2,
-        )
+        with ai_events.meter("simulate.stage3", provider, _sim_model, user_id=uid) as _m:
+            s3 = client.chat.completions.create(
+                model=_sim_model,
+                messages=[{"role": "user", "content": (
+                    f"Act as an Indian Advocate representing the {client_side}. "
+                    "Draft a structured opening argument for your case.\n\n"
+                    f"{ANTI_HALLUCINATION}\n"
+                    f"Facts and Issues:\n{extracted_issues}\n\n"
+                    f"Live Cases Retrieved (TRUST THESE):\n{verified_cases_json}\n\n"
+                    "Provide only the drafted argument text. No markdown code blocks."
+                )}],
+                temperature=0.2,
+            )
+            _u = getattr(s3, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         opening_argument = s3.choices[0].message.content or ""
 
         # Stage 4: Red-team opposition
-        s4 = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": (
-                "Act as opposing counsel in this litigation.\n"
-                f"Here is the opening argument by the {client_side}:\n\n"
-                f"{opening_argument}\n\n"
-                f"{ANTI_HALLUCINATION}\n"
-                "Identify legal weaknesses and generate aggressive counter-questions. "
-                "For each question provide a suggested rebuttal.\n\n"
-                "Return JSON with exactly one key: 'opposing_counter_questions' — "
-                "a list of objects each with 'question' and 'suggested_rebuttal'."
-            )}],
-            temperature=0.15,
-            response_format={"type": "json_object"},
-        )
+        with ai_events.meter("simulate.stage4", provider, _sim_model, user_id=uid) as _m:
+            s4 = client.chat.completions.create(
+                model=_sim_model,
+                messages=[{"role": "user", "content": (
+                    "Act as opposing counsel in this litigation.\n"
+                    f"Here is the opening argument by the {client_side}:\n\n"
+                    f"{opening_argument}\n\n"
+                    f"{ANTI_HALLUCINATION}\n"
+                    "Identify legal weaknesses and generate aggressive counter-questions. "
+                    "For each question provide a suggested rebuttal.\n\n"
+                    "Return JSON with exactly one key: 'opposing_counter_questions' — "
+                    "a list of objects each with 'question' and 'suggested_rebuttal'."
+                )}],
+                temperature=0.15,
+                response_format={"type": "json_object"},
+            )
+            _u = getattr(s4, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         try:
             red_team = json.loads(s4.choices[0].message.content)
         except Exception:

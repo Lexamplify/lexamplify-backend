@@ -20,6 +20,7 @@ import time
 from collections import deque
 
 from utils.llm_client import completion, RateLimitError, Timeout as LLMTimeout
+from utils import model_config
 
 # Suppress excessive LiteLLM logging in the terminal
 
@@ -239,13 +240,15 @@ def ask_groq(system_prompt: str, user_msg: str, max_continuations: int = 0, dead
                 # finish_reason=="length" and either continue or accept.
                 call_kwargs['max_tokens'] = max(_MIN_COMPLETION_TOKENS, min(requested_max_tokens, headroom))
 
+            _cm, _cfb = model_config.chat_models()
             response = _call_with_rate_limit_retry(
                 deadline=deadline,
                 _reserve_tokens=_estimate_tokens(messages) + int(call_kwargs.get('max_tokens') or 1500),
-                model="groq/openai/gpt-oss-120b",
+                model=_cm,
                 messages=messages,
-                fallbacks=["groq/openai/gpt-oss-20b", "groq/qwen/qwen3.6-27b"],
+                fallbacks=_cfb,
                 drop_params=True,
+                _feature="chat",
                 **call_kwargs
             )
             choice = response.choices[0]

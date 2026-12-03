@@ -17,6 +17,22 @@ def Groq(*args, **kwargs):
     return _real(*args, **kwargs)
 
 from utils.ai_helper import ask_groq
+from utils import ai_events, model_config
+
+
+def _ai_provider() -> str:
+    """Which backend get_groq_client() will use, for telemetry tagging (matches its own key check)."""
+    return "groq" if (os.getenv("GROQ_API_KEY") or "").strip() else "openai"
+
+
+def _jwt_uid():
+    """Best-effort signed-in user id from the JWT (for entry points with no uid in scope); None if unavailable."""
+    try:
+        from flask_jwt_extended import get_jwt_identity
+        _ident = get_jwt_identity()
+        return int(_ident) if _ident else None
+    except Exception:
+        return None
 
 # ── LAZY CLIENT SINGLETON PATTERN ───────────────────────────────────
 _groq_client = None
@@ -411,12 +427,18 @@ def _generate_suggested_actions(client, query: str, response_snippet: str, draft
         'Each object: {"emoji": "<single emoji>", "label": "<2-5 word label>", "query": "<exact query text>"}'
     )
     try:
-        resp = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.4,
-            max_tokens=280,
-        )
+        with ai_events.meter("rag.suggested_actions", _ai_provider(), model_config.rag_fast_model(), user_id=None) as _m:
+            resp = client.chat.completions.create(
+                model=model_config.rag_fast_model(),
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.4,
+                max_tokens=280,
+            )
+            _u = getattr(resp, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         raw = resp.choices[0].message.content.strip()
         actions = clean_and_parse_json(raw)
         if isinstance(actions, list) and len(actions) >= 1:
@@ -719,15 +741,22 @@ def detect_tool_action(query: str) -> dict | None:
     client = get_groq_client()
     if not client:
         return None
+    _uid = _jwt_uid()
     try:
-        resp = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            messages=[{"role": "user", "content": query[:2000]}],
-            tools=_TOOL_DEFS,
-            tool_choice="auto",
-            temperature=0.0,
-            max_tokens=120,
-        )
+        with ai_events.meter("rag.answer", _ai_provider(), model_config.rag_fast_model(), user_id=_uid) as _m:
+            resp = client.chat.completions.create(
+                model=model_config.rag_fast_model(),
+                messages=[{"role": "user", "content": query[:2000]}],
+                tools=_TOOL_DEFS,
+                tool_choice="auto",
+                temperature=0.0,
+                max_tokens=120,
+            )
+            _u = getattr(resp, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         msg = resp.choices[0].message
         if not msg.tool_calls:
             return None
@@ -825,11 +854,17 @@ def stream_rag_query(query: str, user_id: int, case_id: int = None, document_id:
             f"{FACT_FIDELITY_RULES}\n{LEGAL_ACCURACY_ANCHORS}\n{OUTPUT_FORMAT_RULES}"
         )
         try:
-            edit_res = client.chat.completions.create(
-                model="openai/gpt-oss-120b",
-                messages=[{"role": "user", "content": edit_prompt}],
-                temperature=0.2,
-            )
+            with ai_events.meter("rag.edit", _ai_provider(), model_config.rag_smart_model(), user_id=user_id) as _m:
+                edit_res = client.chat.completions.create(
+                    model=model_config.rag_smart_model(),
+                    messages=[{"role": "user", "content": edit_prompt}],
+                    temperature=0.2,
+                )
+                _u = getattr(edit_res, "usage", None)
+                if _u:
+                    _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                    _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                    _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
             updated_content = edit_res.choices[0].message.content or ""
             # Models occasionally wrap the whole document in a ``` fence
             # despite rule 6 — strip it so the canvas never shows the fence.
@@ -872,18 +907,27 @@ def stream_rag_query(query: str, user_id: int, case_id: int = None, document_id:
         )
         try:
             yield f"data: {json.dumps({'metadata': {'action': 'chat', 'sources': []}})}\n\n"
-            qa_completion = client.chat.completions.create(
-                model="openai/gpt-oss-120b",
-                messages=[{"role": "user", "content": qa_prompt}],
-                temperature=0.1,
-                stream=True,
-            )
             full_qa_text = ''
-            for chunk in qa_completion:
-                delta = chunk.choices[0].delta.content
-                if delta:
-                    full_qa_text += delta
-                    yield f"data: {json.dumps({'token': delta})}\n\n"
+            with ai_events.meter("rag.qa", _ai_provider(), model_config.rag_smart_model(), user_id=user_id) as _m:
+                qa_completion = client.chat.completions.create(
+                    model=model_config.rag_smart_model(),
+                    messages=[{"role": "user", "content": qa_prompt}],
+                    temperature=0.1,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+                for chunk in qa_completion:
+                    _ch = getattr(chunk, "choices", None)
+                    if _ch:
+                        delta = _ch[0].delta.content
+                        if delta:
+                            full_qa_text += delta
+                            yield f"data: {json.dumps({'token': delta})}\n\n"
+                    _u = getattr(chunk, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
             actions = _generate_suggested_actions(client, query, full_qa_text, current_draft_context)
             yield f"data: {json.dumps({'suggested_actions': actions})}\n\n"
         except Exception as e:
@@ -927,12 +971,18 @@ JSON formats:
                 },
             }
         else:
-            intent_res = client.chat.completions.create(
-                model="llama-3.1-8b-instant",
-                messages=[{"role": "user", "content": command_check_prompt}],
-                temperature=0.0,
-                response_format={"type": "json_object"}
-            )
+            with ai_events.meter("rag.intent_router", _ai_provider(), model_config.rag_fast_model(), user_id=user_id) as _m:
+                intent_res = client.chat.completions.create(
+                    model=model_config.rag_fast_model(),
+                    messages=[{"role": "user", "content": command_check_prompt}],
+                    temperature=0.0,
+                    response_format={"type": "json_object"}
+                )
+                _u = getattr(intent_res, "usage", None)
+                if _u:
+                    _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                    _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                    _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
             intent_data = clean_and_parse_json(intent_res.choices[0].message.content)
 
         if intent_data:
@@ -982,12 +1032,18 @@ Return a JSON object with EXACTLY these keys:
     }}
 }}
 Return ONLY raw JSON matching this schema."""
-                        sim_res = client.chat.completions.create(
-                            model="openai/gpt-oss-120b",
-                            messages=[{"role": "user", "content": sim_prompt}],
-                            temperature=0.2,
-                            response_format={"type": "json_object"}
-                        )
+                        with ai_events.meter("rag.simulate", _ai_provider(), model_config.rag_smart_model(), user_id=user_id) as _m:
+                            sim_res = client.chat.completions.create(
+                                model=model_config.rag_smart_model(),
+                                messages=[{"role": "user", "content": sim_prompt}],
+                                temperature=0.2,
+                                response_format={"type": "json_object"}
+                            )
+                            _u = getattr(sim_res, "usage", None)
+                            if _u:
+                                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
                         res_queue.put(("success", sim_res.choices[0].message.content))
                     except Exception as ex:
                         res_queue.put(("error", str(ex)))
@@ -1077,41 +1133,52 @@ Return ONLY raw JSON matching this schema."""
                 sent_len = 0  # how much of the VISIBLE document we've already streamed out
                 hold_back = len(_RATIONALE_DELIMITER) - 1
                 try:
-                    draft_stream = client.chat.completions.create(
-                        model="openai/gpt-oss-120b",
-                        messages=[{"role": "user", "content": draft_prompt}],
-                        temperature=0.3,
-                        stream=True,
-                    )
-                    for chunk in draft_stream:
-                        delta = chunk.choices[0].delta.content
-                        if not delta:
-                            continue
-                        raw_content += delta
+                    with ai_events.meter("rag.draft_stream", _ai_provider(), model_config.rag_smart_model(), user_id=user_id) as _m:
+                        draft_stream = client.chat.completions.create(
+                            model=model_config.rag_smart_model(),
+                            messages=[{"role": "user", "content": draft_prompt}],
+                            temperature=0.3,
+                            stream=True,
+                            stream_options={"include_usage": True},
+                        )
+                        for chunk in draft_stream:
+                            _ch = getattr(chunk, "choices", None)
+                            if not _ch:
+                                # Final usage-only chunk (choices empty) — capture tokens, nothing to yield.
+                                _u = getattr(chunk, "usage", None)
+                                if _u:
+                                    _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                                    _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                                    _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
+                                continue
+                            delta = _ch[0].delta.content
+                            if not delta:
+                                continue
+                            raw_content += delta
 
-                        delim_idx = raw_content.find(_RATIONALE_DELIMITER)
-                        if delim_idx != -1:
-                            # Delimiter confirmed — flush everything up to it
-                            # (once, trailing whitespace trimmed to match the
-                            # final .strip()'d content) and stop emitting
-                            # draft tokens; the rest is rationale, accumulated
-                            # silently until [DONE].
-                            visible_tail = raw_content[sent_len:delim_idx].rstrip()
-                            if visible_tail:
-                                yield f"data: {json.dumps({'draft_token': visible_tail})}\n\n"
-                            sent_len = delim_idx
-                            continue
+                            delim_idx = raw_content.find(_RATIONALE_DELIMITER)
+                            if delim_idx != -1:
+                                # Delimiter confirmed — flush everything up to it
+                                # (once, trailing whitespace trimmed to match the
+                                # final .strip()'d content) and stop emitting
+                                # draft tokens; the rest is rationale, accumulated
+                                # silently until [DONE].
+                                visible_tail = raw_content[sent_len:delim_idx].rstrip()
+                                if visible_tail:
+                                    yield f"data: {json.dumps({'draft_token': visible_tail})}\n\n"
+                                sent_len = delim_idx
+                                continue
 
-                        # No confirmed delimiter yet — hold back only the
-                        # last few characters in case they're its opening
-                        # prefix, and flush the rest immediately. Held-back
-                        # characters are never lost: if they turn out not to
-                        # be the delimiter, the next iteration (or the final
-                        # flush below) sends them.
-                        safe_len = max(sent_len, len(raw_content) - hold_back)
-                        if safe_len > sent_len:
-                            yield f"data: {json.dumps({'draft_token': raw_content[sent_len:safe_len]})}\n\n"
-                            sent_len = safe_len
+                            # No confirmed delimiter yet — hold back only the
+                            # last few characters in case they're its opening
+                            # prefix, and flush the rest immediately. Held-back
+                            # characters are never lost: if they turn out not to
+                            # be the delimiter, the next iteration (or the final
+                            # flush below) sends them.
+                            safe_len = max(sent_len, len(raw_content) - hold_back)
+                            if safe_len > sent_len:
+                                yield f"data: {json.dumps({'draft_token': raw_content[sent_len:safe_len]})}\n\n"
+                                sent_len = safe_len
                 except Exception as e:
                     yield f"data: {json.dumps({'token': f'[Draft generation error: {e}]'})}\n\n"
                     yield "data: [DONE]\n\n"
@@ -1216,22 +1283,29 @@ Return ONLY raw JSON matching this schema."""
         }
         yield f"data: {json.dumps({'metadata': metadata})}\n\n"
 
-        completion = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message}
-            ],
-            temperature=0.2,
-            stream=True,
-        )
-
         full_text = ''
-        for chunk in completion:
-            if chunk.choices[0].delta.content:
-                token = chunk.choices[0].delta.content
-                full_text += token
-                yield f"data: {json.dumps({'token': token})}\n\n"
+        with ai_events.meter("rag.chat", _ai_provider(), model_config.rag_smart_model(), user_id=user_id) as _m:
+            completion = client.chat.completions.create(
+                model=model_config.rag_smart_model(),
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_message}
+                ],
+                temperature=0.2,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+            for chunk in completion:
+                _ch = getattr(chunk, "choices", None)
+                if _ch and _ch[0].delta.content:
+                    token = _ch[0].delta.content
+                    full_text += token
+                    yield f"data: {json.dumps({'token': token})}\n\n"
+                _u = getattr(chunk, "usage", None)
+                if _u:
+                    _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                    _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                    _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
         # Same source check drafts get — every answer's statute citations are
         # looked up on India Code / Indian Kanoon, capped at 3 to respect the

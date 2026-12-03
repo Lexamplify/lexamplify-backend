@@ -35,6 +35,7 @@ from utils.draft_engine.registry import get_type, list_sections, list_types, pub
 from utils.draft_engine.render import blocks_to_text, fixed_text, render
 from utils.limiter import limiter
 from utils.llm_client import completion as _llm_completion
+from utils import model_config
 
 drafts_bp = Blueprint("drafts", __name__, url_prefix="/api/drafts")
 
@@ -765,9 +766,10 @@ def ai_edit():
         user = f"INSTRUCTION:\n{instruction}\n\nTEXT:\n{target or '(none — draft from scratch)'}"
     try:
         resp = _llm_completion(
-            model="groq/openai/gpt-oss-120b",
+            model=model_config.draft_engine_model(),
             messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
             temperature=0.3, timeout=45,
+            _feature="draft_engine",
         )
         text = (resp["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:

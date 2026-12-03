@@ -154,6 +154,12 @@ def delete_vault_folder(folder_id):
             return jsonify({'error': True, 'message': 'This is one of the standard blueprint folders and cannot be deleted.'}), 403
         top_folder_name = owner_row[2]
 
+        # DPDP erasure: every document destroyed anywhere in this subtree needs
+        # its derived data (RAG chunks/embeddings, extracted text, vectors,
+        # on-disk blob) purged too. Collected during the recursive delete and
+        # run AFTER the commit so the row deletes aren't held up by it.
+        purge_targets = []  # list of (owner_uid, doc_id, blob_ref)
+
         # Legal hold binds every route that can destroy a document. This check runs BEFORE anything is
         # deleted: one held document anywhere inside stops the whole folder, and nothing is touched.
         held = app_module._dms_legal_hold_titles(folder_id=folder_id)
@@ -184,14 +190,15 @@ def delete_vault_folder(folder_id):
             # editor's own subfolder survived its parent's deletion,
             # left dangling with a parent_id pointing at nothing).
             docs = app_module.db.execute(
-                'SELECT id, COALESCE(smart_title, title), user_id FROM case_vault WHERE folder_id = ?', (fid,)
+                'SELECT id, COALESCE(smart_title, title), user_id, file_blob FROM case_vault WHERE folder_id = ?', (fid,)
             ).fetchall()
             doc_ids = [d[0] for d in docs]
             if doc_ids:
                 doc_ph = ','.join('?' for _ in doc_ids)
                 app_module.db.execute(f"DELETE FROM document_vault_shares WHERE node_type = 'document' AND node_id IN ({doc_ph})", doc_ids)
             app_module.db.execute('DELETE FROM case_vault WHERE folder_id = ?', (fid,))
-            for doc_id, doc_name, doc_owner in docs:
+            for doc_id, doc_name, doc_owner, doc_blob in docs:
+                purge_targets.append((doc_owner if doc_owner is not None else uid, doc_id, doc_blob))
                 app_module._write_provenance(
                     'document', doc_id, doc_name or f'Document {doc_id}', 'deleted', uid,
                     doc_owner if doc_owner is not None else uid,
@@ -211,6 +218,15 @@ def delete_vault_folder(folder_id):
 
         recursive_delete(folder_id, top_folder_name, owner_row[0] if owner_row[0] is not None else uid, top=True)
         app_module.db.commit()
+        # DPDP erasure for every document the subtree delete removed. Best-effort
+        # and fault-isolated per store/doc; never fails the folder delete.
+        if purge_targets:
+            try:
+                from utils.doc_purge import purge_document_derived_data
+                for _owner_uid, _doc_id, _blob in purge_targets:
+                    purge_document_derived_data(_owner_uid, _doc_id, blob_ref=_blob)
+            except Exception as _pe:
+                print(f'[vault_folder_delete] derived-data purge skipped: {_pe}')
         return jsonify({'success': True, 'deleted_id': folder_id}), 200
     except Exception as e:
         return jsonify({'error': True, 'message': str(e)}), 500
@@ -342,7 +358,7 @@ def delete_vault_document(doc_id):
     uid = app_module._current_vault_user_id()
     try:
         owner_row = app_module.db.execute(
-            'SELECT user_id, COALESCE(smart_title, title) FROM case_vault cv WHERE id = ? AND ' + app_module._dms_hidden_sql('cv'), (doc_id,)
+            'SELECT user_id, COALESCE(smart_title, title), file_blob FROM case_vault cv WHERE id = ? AND ' + app_module._dms_hidden_sql('cv'), (doc_id,)
         ).fetchone()
         if not owner_row or not app_module._vault_access_ok('document', doc_id, owner_row[0], uid, require_edit=True):
             return jsonify({'error': True, 'message': 'Document not found.'}), 404
@@ -351,10 +367,22 @@ def delete_vault_document(doc_id):
                 'This document is under legal hold and cannot be deleted. Release the hold in the Document Hub first.')}), 409
         doc_owner_uid = owner_row[0] if owner_row[0] is not None else uid
         doc_name = owner_row[1]
+        # Captured BEFORE the row delete so the on-disk blob (DOC_STORAGE=disk)
+        # can still be located for DPDP erasure of the derived file.
+        doc_blob_ref = owner_row[2]
         app_module.db.execute("DELETE FROM document_vault_shares WHERE node_type = 'document' AND node_id = ?", (doc_id,))
         app_module.db.execute('DELETE FROM case_vault WHERE id = ?', (doc_id,))
         app_module.db.commit()
         app_module._write_provenance('document', doc_id, doc_name or f'Document {doc_id}', 'deleted', uid, doc_owner_uid, {})
+        # DPDP erasure: the primary row is gone — now remove its orphaned derived
+        # data (RAG chunks + embeddings, Document Hub extracted text, local
+        # firm-library vector, on-disk blob). Best-effort and fault-isolated per
+        # store; never fails the delete the user just asked for.
+        try:
+            from utils.doc_purge import purge_document_derived_data
+            purge_document_derived_data(doc_owner_uid, doc_id, blob_ref=doc_blob_ref)
+        except Exception as _pe:
+            print(f'[vault_delete] derived-data purge skipped for doc {doc_id}: {_pe}')
         return jsonify({'success': True, 'deleted_id': doc_id}), 200
     except Exception as e:
         return jsonify({'error': True, 'message': str(e)}), 500

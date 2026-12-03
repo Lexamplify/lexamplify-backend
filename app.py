@@ -1539,6 +1539,14 @@ def create_app():
     from routes.audit_routes import audit_bp
     app.register_blueprint(drafts_bp)  # /api/drafts (guided drafting engine); url_prefix baked in
     app.register_blueprint(audit_bp)   # /api/audit (own activity + CSV); url_prefix baked in
+    # Cookie-consent record (DPDP). POST /api/consent, tolerant/non-critical.
+    # Registered AUTHENTICATED-only on purpose: it is NOT added to the public
+    # API allowlist, so it records a signed-in user's choice (consent proof tied
+    # to identity) without exposing an unauthenticated public write endpoint.
+    # Anonymous banner POSTs get 401 and are swallowed client-side; the browser's
+    # localStorage remains the source of truth for the banner either way.
+    from routes.consent_routes import consent_bp
+    app.register_blueprint(consent_bp)  # /api/consent; url_prefix baked in
     # Case Collaboration blueprint — plan compiled-scribbling-scott.md phase 2.
     # /api/collab/{cases,messages,share,...}; url_prefix baked into collab_bp.
     try:
@@ -1738,6 +1746,37 @@ def create_app():
                 conn.commit()
         except Exception as e:
             app.logger.warning(f"usage_events table check passed or not needed: {e}")
+
+        # AI gateway metering: one row per LLM call (tokens/cost/model/latency).
+        # METADATA ONLY — no prompt/response text is ever stored (see
+        # utils/ai_events.py). created_at is ISO TEXT like usage_events above.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_events ("
+                        " id SERIAL PRIMARY KEY, created_at VARCHAR(32) NOT NULL, user_id INTEGER,"
+                        " feature VARCHAR(60), provider VARCHAR(20), model VARCHAR(80),"
+                        " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER,"
+                        " est_cost_usd DOUBLE PRECISION, latency_ms INTEGER, outcome VARCHAR(20),"
+                        " fallback_from VARCHAR(80), request_id VARCHAR(64))"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_events ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, created_at VARCHAR(32) NOT NULL, user_id INTEGER,"
+                        " feature VARCHAR(60), provider VARCHAR(20), model VARCHAR(80),"
+                        " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER,"
+                        " est_cost_usd REAL, latency_ms INTEGER, outcome VARCHAR(20),"
+                        " fallback_from VARCHAR(80), request_id VARCHAR(64))"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_events_created ON ai_events(created_at)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_events_user_created ON ai_events(user_id, created_at)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_events_model ON ai_events(model)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"ai_events table check passed or not needed: {e}")
 
         # Collaboration plan B6: audit_events gets structured target_type /
         # target_id so "shared contract 42 with user 7" is filterable

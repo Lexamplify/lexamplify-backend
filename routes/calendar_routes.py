@@ -18,6 +18,8 @@ import os
 
 from flask import Blueprint, current_app, jsonify, request
 
+from utils import model_config
+
 calendar_bp = Blueprint('calendar', __name__)
 
 
@@ -163,6 +165,16 @@ def calendar_case_synopsis(case_id):
     import sqlite3
     from utils.llm_client import completion as _llm
     try:
+        # Cross-firm IDOR guard: the caller must belong to the firm that owns
+        # this case before any synopsis data is read. Resolve the caller the
+        # same way the other handlers in this module do (tenancy.current_uid()).
+        # Deny == 404 (not 403) so we don't disclose that the case exists,
+        # matching this handler's existing not-found convention.
+        from utils import tenancy
+        from utils.access import can_access
+        uid = tenancy.current_uid()
+        if not can_access(uid, 'lpms_case', case_id, 'view'):
+            return jsonify({"found": False}), 404
         conn = sqlite3.connect(os.path.join('instance', 'database.db'))
         conn.row_factory = sqlite3.Row
         case = conn.execute(
@@ -183,9 +195,10 @@ def calendar_case_synopsis(case_id):
         )
         try:
             resp = _llm(
-                model="groq/openai/gpt-oss-120b",
+                model=model_config.calendar_parse_model(),
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3, timeout=25,
+                _feature="calendar_parse",
             )
             synopsis = (resp["choices"][0]["message"]["content"] or "").strip()
         except Exception:

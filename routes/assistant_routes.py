@@ -20,6 +20,8 @@ from bs4 import BeautifulSoup
 from flask import Blueprint, jsonify, redirect, request
 from flask_jwt_extended import jwt_required
 
+from utils import ai_events, model_config
+
 assistant_bp = Blueprint("assistant", __name__)
 
 
@@ -419,6 +421,11 @@ def api_chat():
         return jsonify({}), 200
     chat_uid = app_module._current_vault_user_id()
     try:
+        from flask_jwt_extended import get_jwt_identity
+        uid = int(get_jwt_identity()) if get_jwt_identity() else None
+    except Exception:
+        uid = None
+    try:
         # 1. Safe Payload Parsing with force=True to handle missing/wrong Content-Type header
         data = request.get_json(force=True, silent=True) or {}
         query = data.get('query', '').strip()
@@ -450,14 +457,16 @@ def api_chat():
         openai_api_key = os.getenv("OPENAI_API_KEY")
         if groq_api_key:
             client = app_module.Groq(api_key=groq_api_key)
-            _MODEL_FAST = "llama-3.1-8b-instant"
-            _MODEL_SMART = "openai/gpt-oss-120b"
+            _MODEL_FAST = model_config.assistant_fast_model()
+            _MODEL_SMART = model_config.assistant_smart_model()
         elif openai_api_key:
             from openai import OpenAI
             client = OpenAI(api_key=openai_api_key)
-            _MODEL_FAST = _MODEL_SMART = "gpt-4o-mini"
+            _MODEL_FAST = _MODEL_SMART = model_config.assistant_openai_model()
         else:
             raise ValueError("No LLM provider configured (set GROQ_API_KEY or OPENAI_API_KEY).")
+
+        provider = "groq" if groq_api_key else "openai"
 
         # 3. Anchored System Prompt & Context Injection
         # Pipeline item 2: pull the workspace brief at the very top so
@@ -679,12 +688,18 @@ def api_chat():
         # 4. The First Groq Call (Decision Phase)
         sanitized_messages = force_pristine_groq_messages(messages)
 
-        response = client.chat.completions.create(
-            model=_MODEL_FAST,
-            messages=sanitized_messages,
-            tools=tools,
-            tool_choice="auto"
-        )
+        with ai_events.meter("assistant.decide", provider, _MODEL_FAST, user_id=uid) as _m:
+            response = client.chat.completions.create(
+                model=_MODEL_FAST,
+                messages=sanitized_messages,
+                tools=tools,
+                tool_choice="auto"
+            )
+            _u = getattr(response, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
         # 5. Interceptor Logic (Context Preservation)
         response_message = response.choices[0].message
@@ -733,10 +748,16 @@ def api_chat():
                 })
 
                 retry_sanitized = force_pristine_groq_messages(messages)
-                retry_response = client.chat.completions.create(
-                    model=_MODEL_FAST,
-                    messages=retry_sanitized
-                )
+                with ai_events.meter("assistant.retry", provider, _MODEL_FAST, user_id=uid) as _m:
+                    retry_response = client.chat.completions.create(
+                        model=_MODEL_FAST,
+                        messages=retry_sanitized
+                    )
+                    _u = getattr(retry_response, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
                 fallback_text = retry_response.choices[0].message.content or "Tool validation failed. Please try again."
                 return jsonify({
@@ -774,11 +795,17 @@ def api_chat():
                     '- "search_query": "A single 5-word search query string."'
                 )
 
-                res_stage1 = client.chat.completions.create(
-                    model=_MODEL_SMART,
-                    messages=force_pristine_groq_messages([{"role": "user", "content": stage1_prompt}]),
-                    response_format={"type": "json_object"}
-                )
+                with ai_events.meter("assistant.simulate1", provider, _MODEL_SMART, user_id=uid) as _m:
+                    res_stage1 = client.chat.completions.create(
+                        model=_MODEL_SMART,
+                        messages=force_pristine_groq_messages([{"role": "user", "content": stage1_prompt}]),
+                        response_format={"type": "json_object"}
+                    )
+                    _u = getattr(res_stage1, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
                 stage1_data = app_module.extract_json_from_llm_response(res_stage1.choices[0].message.content)
                 if not isinstance(stage1_data, dict):
@@ -823,10 +850,16 @@ def api_chat():
                     "Provide only the drafted opening argument text. Do not include conversational text or markdown code blocks."
                 )
 
-                res_stage3 = client.chat.completions.create(
-                    model=_MODEL_SMART,
-                    messages=force_pristine_groq_messages([{"role": "user", "content": stage3_prompt}])
-                )
+                with ai_events.meter("assistant.simulate3", provider, _MODEL_SMART, user_id=uid) as _m:
+                    res_stage3 = client.chat.completions.create(
+                        model=_MODEL_SMART,
+                        messages=force_pristine_groq_messages([{"role": "user", "content": stage3_prompt}])
+                    )
+                    _u = getattr(res_stage3, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
                 stage3_text = res_stage3.choices[0].message.content or ""
 
                 stage4_prompt = (
@@ -840,11 +873,17 @@ def api_chat():
                     '    - "suggested_rebuttal": "A suggested defense rebuttal string."'
                 )
 
-                res_stage4 = client.chat.completions.create(
-                    model=_MODEL_SMART,
-                    messages=force_pristine_groq_messages([{"role": "user", "content": stage4_prompt}]),
-                    response_format={"type": "json_object"}
-                )
+                with ai_events.meter("assistant.simulate4", provider, _MODEL_SMART, user_id=uid) as _m:
+                    res_stage4 = client.chat.completions.create(
+                        model=_MODEL_SMART,
+                        messages=force_pristine_groq_messages([{"role": "user", "content": stage4_prompt}]),
+                        response_format={"type": "json_object"}
+                    )
+                    _u = getattr(res_stage4, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
                 stage4_json = app_module.extract_json_from_llm_response(res_stage4.choices[0].message.content)
                 if not isinstance(stage4_json, dict):
@@ -999,10 +1038,16 @@ def api_chat():
 
                 sanitized_second_messages = force_pristine_groq_messages(messages)
 
-                second_response = client.chat.completions.create(
-                    model=_MODEL_FAST,
-                    messages=sanitized_second_messages
-                )
+                with ai_events.meter("assistant.final", provider, _MODEL_FAST, user_id=uid) as _m:
+                    second_response = client.chat.completions.create(
+                        model=_MODEL_FAST,
+                        messages=sanitized_second_messages
+                    )
+                    _u = getattr(second_response, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
                 final_text = second_response.choices[0].message.content or ""
                 return jsonify({
                     "action": "chat",

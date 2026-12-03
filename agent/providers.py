@@ -8,8 +8,9 @@ import json
 import re
 
 from utils import llm_client
+from utils import model_config
 
-AGENT_MODEL = "groq/openai/gpt-oss-120b"  # llm_client maps to gpt-4o-mini on OpenAI-only setups
+AGENT_MODEL = model_config.agent_model()  # llm_client maps to gpt-4o-mini on OpenAI-only setups
 
 
 class ProviderError(Exception):
@@ -26,7 +27,7 @@ class LLMProvider:
         try:
             r = llm_client.completion(model=AGENT_MODEL, messages=messages,
                                       temperature=temperature, max_tokens=max_tokens,
-                                      timeout=60, num_retries=1, **extra)
+                                      timeout=60, num_retries=1, _feature="agent", **extra)
             try:
                 self.total_tokens += int(r.usage.total_tokens or 0)
             except Exception:

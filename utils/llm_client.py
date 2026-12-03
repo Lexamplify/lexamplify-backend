@@ -110,7 +110,10 @@ def _one_call(model, messages, timeout, params):
             raise LLMError(f"connection problem: {type(e).__name__}") from e
         if res.status_code == 200:
             try:
-                return _wrap(res.json())
+                obj = _wrap(res.json())
+                # Record which provider actually answered so completion() can meter it.
+                obj.provider = "groq" if url == GROQ_URL else "openai"
+                return obj
             except ValueError as e:
                 raise LLMError("the AI service returned an unreadable answer", status=502) from e
         text = res.text[:600]
@@ -126,16 +129,56 @@ def _one_call(model, messages, timeout, params):
     raise carried or LLMError("all LLM providers failed", status=502)
 
 
-def completion(model="groq/openai/gpt-oss-120b", messages=None, fallbacks=None, timeout=60, num_retries=0, **params):
-    """Same call shape as litellm.completion for what this app uses. Tries `model`, then each fallback in turn."""
+def _meter(resp, used_model, primary_model, feature, user_id, t0):
+    """Best-effort ai_events write for a successful completion. Never raises."""
+    try:
+        from utils import ai_events
+        usage = getattr(resp, "usage", None)
+        ai_events.record_ai_event(
+            feature=feature or "llm",
+            provider=getattr(resp, "provider", None),
+            model=used_model,
+            prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
+            completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
+            total_tokens=getattr(usage, "total_tokens", 0) if usage else 0,
+            latency_ms=int((time.time() - t0) * 1000),
+            outcome="ok" if used_model == primary_model else "fallback",
+            user_id=user_id,
+            fallback_from=None if used_model == primary_model else primary_model,
+        )
+    except Exception:
+        pass
+
+
+def _meter_error(primary_model, feature, user_id, t0):
+    try:
+        from utils import ai_events
+        ai_events.record_ai_event(
+            feature=feature or "llm", provider=None, model=primary_model,
+            latency_ms=int((time.time() - t0) * 1000), outcome="error", user_id=user_id,
+        )
+    except Exception:
+        pass
+
+
+def completion(model="groq/openai/gpt-oss-120b", messages=None, fallbacks=None, timeout=60,
+               num_retries=0, _feature=None, _user_id=None, **params):
+    """Same call shape as litellm.completion for what this app uses. Tries `model`, then each fallback in turn.
+
+    `_feature`/`_user_id` are optional metering hints (recorded to ai_events, never sent to the provider).
+    """
     messages = messages or []
     models = [model] + list(fallbacks or [])
+    primary = models[0]
     first = last = None
+    t0 = time.time()
     for m in models:
         attempts = 1 + max(0, int(num_retries or 0))
         for attempt in range(attempts):
             try:
-                return _one_call(m, messages, timeout, params)
+                resp = _one_call(m, messages, timeout, params)
+                _meter(resp, m, primary, _feature, _user_id, t0)
+                return resp
             except RateLimitError as e:
                 first, last = first or e, e
                 break                                   # a refused model is not retried: the next model has its own allowance
@@ -148,4 +191,5 @@ def completion(model="groq/openai/gpt-oss-120b", messages=None, fallbacks=None, 
                     break                               # a bad request or a bad key will not get better by repeating it
                 if attempt + 1 < attempts:
                     time.sleep(min(2.0 * (attempt + 1), 6.0))
+    _meter_error(primary, _feature, _user_id, t0)
     raise first or LLMError("no model to call")          # the first model's reason is the informative one

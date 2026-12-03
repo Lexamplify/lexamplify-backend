@@ -115,3 +115,8 @@ Claude outputs/
 # Brand assets (logo) served statically for transactional emails + the app.
 !frontend/public/brand/
 !frontend/public/brand/**
+
+# Netlify / Vercel build output + untracked processed-docs ledger
+.netlify/
+.vercel/
+processed_documents.txt

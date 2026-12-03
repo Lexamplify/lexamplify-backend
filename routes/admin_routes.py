@@ -469,3 +469,17 @@ def admin_audit():
         "at": (r.at.isoformat() + "Z") if r.at else "",
     } for r in rows]
     return jsonify({"events": out, "count": len(out)}), 200
+
+
+@admin_bp.route("/api/admin/ai-usage", methods=["GET"])
+@admin_required
+def admin_ai_usage():
+    """AI gateway telemetry for operators: cost + token aggregates from ai_events
+    (per-call metering). Read-only; metadata only (no prompt/response text)."""
+    try:
+        days = int(request.args.get("days", 30))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 365))
+    from utils import ai_events
+    return jsonify(ai_events.usage_summary(days=days)), 200
