@@ -113,6 +113,10 @@ def _one_call(model, messages, timeout, params):
                 obj = _wrap(res.json())
                 # Record which provider actually answered so completion() can meter it.
                 obj.provider = "groq" if url == GROQ_URL else "openai"
+                # Record the model id ACTUALLY sent to the provider (already resolved
+                # above, e.g. gpt-4o-mini on an OpenAI-only box) so _meter can label
+                # the ai_events row + cost with the real model, not the groq chain id.
+                obj.used_model = resolved_model
                 return obj
             except ValueError as e:
                 raise LLMError("the AI service returned an unreadable answer", status=502) from e
@@ -129,22 +133,30 @@ def _one_call(model, messages, timeout, params):
     raise carried or LLMError("all LLM providers failed", status=502)
 
 
-def _meter(resp, used_model, primary_model, feature, user_id, t0):
-    """Best-effort ai_events write for a successful completion. Never raises."""
+def _meter(resp, chain_model, primary_model, feature, user_id, t0):
+    """Best-effort ai_events write for a successful completion. Never raises.
+
+    `chain_model` is the id from the fallback chain (a "groq/..." id) and keys the
+    ok/fallback outcome. The `model` field + cost, however, record the model the
+    provider ACTUALLY ran (resolved inside _one_call and stamped on `resp.used_model`,
+    e.g. gpt-4o-mini on an OpenAI-only box) so telemetry and cost are not mislabelled
+    with the groq primary id that was never called.
+    """
     try:
         from utils import ai_events
         usage = getattr(resp, "usage", None)
+        resolved_model = getattr(resp, "used_model", None) or chain_model
         ai_events.record_ai_event(
             feature=feature or "llm",
             provider=getattr(resp, "provider", None),
-            model=used_model,
+            model=resolved_model,
             prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
             completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
             total_tokens=getattr(usage, "total_tokens", 0) if usage else 0,
             latency_ms=int((time.time() - t0) * 1000),
-            outcome="ok" if used_model == primary_model else "fallback",
+            outcome="ok" if chain_model == primary_model else "fallback",
             user_id=user_id,
-            fallback_from=None if used_model == primary_model else primary_model,
+            fallback_from=None if chain_model == primary_model else primary_model,
         )
     except Exception:
         pass

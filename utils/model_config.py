@@ -73,9 +73,32 @@ def _model(setting: str, default: str) -> str:
 # -- llm_client.completion() paths ("groq/"-prefixed ids) --------------------
 def chat_models() -> tuple[str, list[str]]:
     """ai_helper.ask_groq — the general chat/draft helper behind most routes."""
+    # NOTE (metering audit): "groq/qwen/qwen3.6-27b" below is SUSPECT. No "3.6"
+    # Qwen version and no 27B Qwen size exist in any public Qwen/Groq catalog
+    # known here (27B is a Gemma-2 size; Groq's real qwen ids have been
+    # qwen-qwq-32b / qwen/qwen3-32b), so this looks like a fabricated id whose
+    # _PRICES entry is likewise guessed. It is LEFT IN PLACE only because
+    # ai_helper.py's header + inline comments claim this chain was "verified
+    # live against this account's actual model catalog" and this audit must not
+    # make live API calls to confirm — leaving a genuine, unresolved conflict.
+    # If a live `GET /openai/v1/models` shows it is absent, drop it here (the
+    # chain degrades safely to gpt-oss-120b -> gpt-oss-20b) and remove its price.
+    # Do NOT substitute a new unverified id.
     return model_chain("CHAT_MODEL", "CHAT_FALLBACKS",
                         "groq/openai/gpt-oss-120b",
                         ["groq/openai/gpt-oss-20b", "groq/qwen/qwen3.6-27b"])
+
+
+def embedding_models() -> tuple[str, str]:
+    """rag_pipeline embeddings: (primary, fallback) ids.
+
+    Defaults are BYTE-IDENTICAL to the literals previously hardcoded in
+    utils/rag_pipeline.get_embedding(), so routing the two litellm.embedding()
+    calls through here changes nothing until an env override is set. Overridable
+    via EMBEDDING_MODEL / EMBEDDING_FALLBACK_MODEL. These are litellm model ids
+    (keep the provider prefix: litellm uses it to pick Groq vs OpenAI)."""
+    return (_model("EMBEDDING_MODEL", "groq/nomic-embed-text-v1.5"),
+            _model("EMBEDDING_FALLBACK_MODEL", "openai/text-embedding-3-small"))
 
 
 def agent_model() -> str:
@@ -139,6 +162,12 @@ _PRICES: dict[str, tuple[float, float]] = {
     "qwen/qwen3.6-27b":    (0.10, 0.40),
     "llama-3.1-8b-instant": (0.05, 0.08),
     "gpt-4o-mini":         (0.15, 0.60),
+    # Embeddings (input-only; no completion tokens). Keys match the model id as
+    # it reaches estimate_cost() — the "groq/" prefix is stripped there, the
+    # "openai/" prefix is not. text-embedding-3-small is OpenAI's published
+    # $0.02/1M; the nomic figure is an estimate of the same order.
+    "nomic-embed-text-v1.5":        (0.02, 0.0),
+    "openai/text-embedding-3-small": (0.02, 0.0),
 }
 
 
