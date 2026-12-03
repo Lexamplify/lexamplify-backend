@@ -170,14 +170,37 @@ def _generate_local_fallback_embedding(text: str, dimension: int = 512) -> list[
     return vec
 
 
+def _embed_tokens(response, text: str) -> int:
+    """Token count from an embedding response's usage, else an estimate (~chars/4).
+    Never raises — metering must not break ingestion/search."""
+    try:
+        usage = response.get("usage") if hasattr(response, "get") else getattr(response, "usage", None)
+        if usage is not None:
+            get = usage.get if hasattr(usage, "get") else (lambda k, d=None: getattr(usage, k, d))
+            val = get("total_tokens") or get("prompt_tokens")
+            if val:
+                return int(val)
+    except Exception:
+        pass
+    return max(1, len(text or "") // 4)
+
+
 def get_embedding(text: str) -> list[float]:
     import litellm        # loaded only when an embedding is really requested: it costs about 150 MB of memory
+    primary_model, fallback_model = model_config.embedding_models()
+    uid = _jwt_uid()
     try:
-        response = litellm.embedding(model="groq/nomic-embed-text-v1.5", input=[text])
+        # Model ids carry their provider prefix, so tag the row by that provider
+        # (the primary targets Groq, the fallback OpenAI) rather than guessing.
+        with ai_events.meter("rag.embed", "groq", primary_model, uid) as _m:
+            response = litellm.embedding(model=primary_model, input=[text])
+            _m["prompt_tokens"] = _m["total_tokens"] = _embed_tokens(response, text)
         return response['data'][0]['embedding']
     except Exception:
         try:
-            response = litellm.embedding(model="openai/text-embedding-3-small", input=[text])
+            with ai_events.meter("rag.embed", "openai", fallback_model, uid) as _m:
+                response = litellm.embedding(model=fallback_model, input=[text])
+                _m["prompt_tokens"] = _m["total_tokens"] = _embed_tokens(response, text)
             return response['data'][0]['embedding']
         except Exception:
             return _generate_local_fallback_embedding(text)
