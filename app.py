@@ -1587,6 +1587,8 @@ def create_app():
     app.register_blueprint(page_bp)  # server-rendered pages: /, /login, /signup, /dashboard, /contract-viewer
     from routes.health_routes import health_bp
     app.register_blueprint(health_bp)  # /api/ping, /api/status
+    from routes.demo_routes import demo_bp
+    app.register_blueprint(demo_bp)  # /api/demo-requests (public "Book a demo" form)
     from routes.calendar_routes import calendar_bp
     app.register_blueprint(calendar_bp)  # /api/calendar/*, /api/ecourts/sync, /api/districts
     from routes.cases_routes import cases_bp
@@ -1748,7 +1750,8 @@ def create_app():
     # secret (ADMIN_SYNC_TOKEN) and are meant to be hit by a browser / cron with
     # no session, so they are exempt from the JWT gate (they fail closed on a
     # bad/missing token themselves).
-    _PUBLIC_API_EXACT = {"/api/ping", "/api/admin/sync-court-data", "/api/admin/daily-refresh"}
+    _PUBLIC_API_EXACT = {"/api/ping", "/api/admin/sync-court-data", "/api/admin/daily-refresh",
+                         "/api/demo-requests"}
 
     @app.before_request
     def _require_sign_in_for_api():

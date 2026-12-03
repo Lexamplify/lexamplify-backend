@@ -236,6 +236,62 @@
   .v2l-modal__scrim, .v2l-modal__card, .v2l-card__bar .live i { animation: none; }
 }
 
+/* ── Motion layer (additive; all reduced-motion safe) ───────────────────── */
+@keyframes v2l-enter   { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: none; } }
+@keyframes v2l-navin   { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+@keyframes v2l-panelin { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes v2l-drift   { 0% { transform: translate3d(0,0,0); } 50% { transform: translate3d(-2%, 1.5%, 0); } 100% { transform: translate3d(0,0,0); } }
+@keyframes v2l-shimmer { 0% { background-position: -160% 0; } 100% { background-position: 260% 0; } }
+@keyframes v2l-floatcard { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+
+/* Hero: nav drops in, then the headline stack rises in sequence; the glow drifts */
+.v2l-nav { animation: v2l-navin .5s ease both; }
+.v2l-hero::before { animation: v2l-drift 18s ease-in-out infinite; }
+.v2l-hero .v2l__pill, .v2l-hero__title, .v2l-hero__sub, .v2l-hero__cta, .v2l-hero__metrics {
+  animation: v2l-enter .7s cubic-bezier(.2,.6,.2,1) both;
+}
+.v2l-hero__title    { animation-delay: .07s; }
+.v2l-hero__sub      { animation-delay: .16s; }
+.v2l-hero__cta      { animation-delay: .25s; }
+.v2l-hero__metrics  { animation-delay: .34s; }
+
+/* Feature panel cross-fades when a tab switches (keyed remount); floating card lifts */
+.v2l-panel { animation: v2l-panelin .42s cubic-bezier(.2,.6,.2,1) both; }
+.v2l-card { transition: transform .3s cubic-bezier(.2,.6,.2,1), box-shadow .3s ease; }
+.v2l-card:hover { transform: translateY(-6px); box-shadow: 0 60px 120px -46px rgba(20,19,16,.55); }
+.v2l-mock__row.g {
+  background: linear-gradient(90deg, rgba(224,180,87,.5), rgba(224,180,87,.12), rgba(224,180,87,.5));
+  background-size: 220% 100%; animation: v2l-shimmer 3.2s linear infinite;
+}
+
+/* Buttons: arrow nudge + shine sweep on the primary */
+.v2l__btn svg { transition: transform .2s ease; }
+.v2l__btn:hover svg { transform: translateX(3px); }
+.v2l__btn--gold { position: relative; overflow: hidden; }
+.v2l__btn--gold::after {
+  content: ''; position: absolute; top: 0; left: -45%; width: 32%; height: 100%;
+  background: linear-gradient(120deg, transparent, rgba(255,255,255,.3), transparent);
+  transform: skewX(-18deg); transition: left .55s ease; pointer-events: none;
+}
+.v2l__btn--gold:hover::after { left: 145%; }
+
+/* Lifts: tabs, steps, plans, metrics, feature points */
+.v2l-step, .v2l-plan, .v2l-metrics__it { transition: transform .25s cubic-bezier(.2,.6,.2,1), box-shadow .25s ease, border-color .25s ease; }
+.v2l-step:hover { transform: translateY(-4px); border-color: var(--gold); box-shadow: 0 26px 54px -44px rgba(20,19,16,.4); }
+.v2l-plan:not(.v2l-plan--feat):hover { transform: translateY(-4px); border-color: var(--gold); box-shadow: 0 30px 60px -48px rgba(20,19,16,.4); }
+.v2l-plan--feat:hover { transform: translateY(-12px); }
+.v2l-metrics__it:hover { transform: translateY(-3px); }
+.v2l-tab { transition: all .18s ease, transform .18s ease; }
+.v2l-tab:hover { transform: translateY(-2px); }
+.v2l-panel__pt i { transition: transform .2s ease; }
+.v2l-panel__pt:hover i { transform: scale(1.12) rotate(-4deg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .v2l-nav, .v2l-hero::before, .v2l-hero .v2l__pill, .v2l-hero__title, .v2l-hero__sub,
+  .v2l-hero__cta, .v2l-hero__metrics, .v2l-panel, .v2l-mock__row.g { animation: none; }
+  .v2l__btn--gold::after { display: none; }
+}
+
 /* ── Responsive ──────────────────────────────────────────────────────── */
 @media (max-width: 1000px) {
   .v2l-panel { grid-template-columns: 1fr; gap: 24px; }

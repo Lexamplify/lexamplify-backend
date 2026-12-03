@@ -264,12 +264,12 @@ export default function V1Landing() {
           <span className="v1l__eyebrow">Built for Indian practice</span>
           <h2>IPC, BNS, CrPC, BNSS, Contract Act, Evidence Act, Arbitration Act — <em>cited correctly</em>, in the forms your registry actually accepts.</h2>
           <div className="v1l-forums">
-            {FORUMS.map((f) => (
-              <div className="v1l-forum" key={f.t}>
+            {FORUMS.map((f, i) => (
+              <Reveal className="v1l-forum" key={f.t} delay={i * 80}>
                 <div className="v1l-forum__seal">{f.icon}</div>
                 <strong>{f.t}</strong>
                 <span>{f.s}</span>
-              </div>
+              </Reveal>
             ))}
           </div>
         </div>
@@ -302,7 +302,7 @@ export default function V1Landing() {
             <h2>Built like a practice that keeps <em>privilege</em>.</h2>
           </div>
           <div className="v1l-secure__list">
-            {SECURE.map((s) => (<div className="v1l-secure__item" key={s}><i><I.check /></i><span>{s}</span></div>))}
+            {SECURE.map((s, i) => (<Reveal className="v1l-secure__item" key={s} delay={i * 70}><i><I.check /></i><span>{s}</span></Reveal>))}
           </div>
         </div>
       </section>
@@ -312,14 +312,14 @@ export default function V1Landing() {
         <div className="v1l__wrap">
           <div className="v1l-benefits__head"><span className="v1l__eyebrow">Pricing</span><h2>Start free. Scale when you're ready.</h2></div>
           <div className="v1l-pricing__grid">
-            {PLANS.map((p) => (
-              <div className={`v1l-plan ${p.feat ? 'v1l-plan--feat' : ''}`} key={p.name}>
+            {PLANS.map((p, i) => (
+              <Reveal className={`v1l-plan ${p.feat ? 'v1l-plan--feat' : ''}`} key={p.name} delay={i * 90}>
                 {p.feat && <span className="v1l-plan__badge">Most firms pick this</span>}
                 <div className="v1l-plan__name">{p.name}</div>
                 <div className="v1l-plan__price">{p.price}{p.unit && <span> {p.unit}</span>}</div>
                 <ul>{p.items.map((it) => <li key={it}>{it}</li>)}</ul>
-                <button className={`v1l__btn ${p.ghost ? 'v1l__btn--ghost' : 'v1l__btn--gold'}`} onClick={p.name === 'Firm' ? openDemo : openDemo}>{p.cta}</button>
-              </div>
+                <button className={`v1l__btn ${p.ghost ? 'v1l__btn--ghost' : 'v1l__btn--gold'}`} onClick={openDemo}>{p.cta}</button>
+              </Reveal>
             ))}
           </div>
         </div>

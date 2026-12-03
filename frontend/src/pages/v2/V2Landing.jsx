@@ -232,7 +232,7 @@ export default function V2Landing() {
               <button key={x.k} className={`v2l-tab ${i === tab ? 'on' : ''}`} onClick={() => setTab(i)}>{x.tab}</button>
             ))}
           </div>
-          <div className="v2l-panel">
+          <div className="v2l-panel" key={T.k}>
             <div>
               <span className="v2l-panel__n">{T.n}</span>
               <h3 className="v2l-panel__t">{T.t}</h3>
@@ -260,12 +260,12 @@ export default function V2Landing() {
             <h2 className="v2l__h2" style={{ marginTop: 14 }}>Three steps to your first draft.</h2>
           </div>
           <div className="v2l-how__steps">
-            {STEPS.map((s) => (
-              <div className="v2l-step" key={s.n}>
+            {STEPS.map((s, i) => (
+              <Reveal className="v2l-step" key={s.n} delay={i * 90}>
                 <div className="v2l-step__n">{s.n}</div>
                 <div className="v2l-step__t">{s.t}</div>
                 <div className="v2l-step__b">{s.b}</div>
-              </div>
+              </Reveal>
             ))}
           </div>
         </div>
@@ -274,7 +274,7 @@ export default function V2Landing() {
       {/* METRICS */}
       <section className="v2l-metrics">
         <div className="v2l__wrap v2l-metrics__grid">
-          {METRICS.map((m) => (<div className="v2l-metrics__it" key={m.s}><b>{m.b}</b><span>{m.s}</span></div>))}
+          {METRICS.map((m, i) => (<Reveal className="v2l-metrics__it" key={m.s} delay={i * 70}><b>{m.b}</b><span>{m.s}</span></Reveal>))}
         </div>
       </section>
 

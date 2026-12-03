@@ -267,6 +267,64 @@
   .v1l-modal__scrim, .v1l-modal__card { animation: none; }
 }
 
+/* ── Motion layer (additive; all reduced-motion safe) ───────────────────── */
+@keyframes v1l-enter  { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes v1l-float  { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-9px); } }
+@keyframes v1l-shimmer{ 0% { background-position: -160% 0; } 100% { background-position: 260% 0; } }
+@keyframes v1l-stampin{ from { opacity: 0; transform: rotate(-26deg) scale(.7); } to { opacity: 1; transform: rotate(-9deg) scale(1); } }
+@keyframes v1l-navin  { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+
+/* Hero entrance — a quiet staggered curtain-up on load */
+.v1l-nav { animation: v1l-navin .5s ease both; }
+.v1l-hero__kicker, .v1l-hero__title, .v1l-hero__sub, .v1l-hero__cta, .v1l-hero__trust {
+  animation: v1l-enter .72s cubic-bezier(.2,.6,.2,1) both;
+}
+.v1l-hero__title  { animation-delay: .06s; }
+.v1l-hero__sub    { animation-delay: .14s; }
+.v1l-hero__cta    { animation-delay: .22s; }
+.v1l-hero__trust  { animation-delay: .30s; }
+
+/* The product plate breathes once revealed; its seal settles into place; a gold
+   line catches the light. */
+.v1l-plate.is-in { animation: v1l-float 7s ease-in-out 1.3s infinite; }
+.v1l-plate__stamp { animation: v1l-stampin .8s cubic-bezier(.2,.8,.2,1) .55s both; }
+.v1l-plate__line.g {
+  background: linear-gradient(90deg, var(--gold-wash), color-mix(in srgb, var(--gold) 26%, var(--gold-wash)), var(--gold-wash));
+  background-size: 220% 100%; animation: v1l-shimmer 3.4s linear infinite;
+}
+
+/* Buttons: arrow nudge + a single shine sweep on the primary */
+.v1l__btn svg { transition: transform .22s ease; }
+.v1l__btn:hover svg { transform: translateX(3px); }
+.v1l__btn--gold { position: relative; overflow: hidden; }
+.v1l__btn--gold::after {
+  content: ''; position: absolute; top: 0; left: -45%; width: 32%; height: 100%;
+  background: linear-gradient(120deg, transparent, rgba(255,255,255,.22), transparent);
+  transform: skewX(-18deg); transition: left .55s ease; pointer-events: none;
+}
+.v1l__btn--gold:hover::after { left: 145%; }
+
+/* Lifts on the cards that invite a read */
+.v1l-row__media, .v1l-quote, .v1l-plan {
+  transition: transform .25s cubic-bezier(.2,.6,.2,1), box-shadow .25s ease, border-color .25s ease;
+}
+.v1l-row__media:hover { transform: translateY(-4px); }
+.v1l-quote:hover { transform: translateY(-4px); border-color: var(--gold); box-shadow: 0 26px 54px -42px var(--gold-deep); }
+.v1l-plan:hover  { transform: translateY(-4px); border-color: var(--gold); box-shadow: 0 30px 62px -48px var(--gold-deep); }
+.v1l-metric b { transition: transform .25s ease; }
+.v1l-metric:hover b { transform: translateY(-2px) scale(1.04); }
+
+/* FAQ: rotate the toggle, warm the question on hover */
+.v1l-faq__q .s { transition: transform .22s ease, color .2s ease; }
+.v1l-faq__item.on .v1l-faq__q .s { transform: rotate(90deg); }
+.v1l-faq__q:hover { color: var(--gold-deep); }
+
+@media (prefers-reduced-motion: reduce) {
+  .v1l-nav, .v1l-hero__kicker, .v1l-hero__title, .v1l-hero__sub, .v1l-hero__cta, .v1l-hero__trust,
+  .v1l-plate.is-in, .v1l-plate__stamp, .v1l-plate__line.g { animation: none; }
+  .v1l__btn--gold::after { display: none; }
+}
+
 /* ── Responsive ──────────────────────────────────────────────────────── */
 @media (max-width: 1000px) {
   .v1l-hero__grid { grid-template-columns: 1fr; gap: 44px; }
