@@ -1179,14 +1179,12 @@ def create_app():
             raise RuntimeError(msg)
     app.config['JWT_SECRET_KEY'] = _jwt_secret
 
-    # Optional error reporting. Does nothing unless SENTRY_DSN is set AND the sentry-sdk package is installed.
-    if os.getenv('SENTRY_DSN'):
-        try:
-            import sentry_sdk
-            sentry_sdk.init(dsn=os.getenv('SENTRY_DSN'), traces_sample_rate=0.0, send_default_pii=False)
-            print('[app] error reporting is on.')
-        except Exception as _exc:
-            print(f'[app] SENTRY_DSN is set but error reporting could not start: {_exc}')
+    # Error reporting is owned solely by utils.observability.init_sentry(app) above
+    # (called ~L1066). A second sentry_sdk.init() here was redundant AND unsafe: it
+    # passed a bare config with no _before_send PII scrubber, so on any sentry-sdk
+    # where it didn't error it would re-init the SDK and clobber the hardened client
+    # (PII leak risk on a legal product). It also spammed "[app] ... could not start"
+    # on sentry-sdk 3.x (which rejects send_default_pii). Removed — one init only.
 
     app.config['UPLOAD_FOLDER'] = os.getenv('UPLOAD_FOLDER', 'static/uploads')
     app.config['MAX_CONTENT_LENGTH'] = int(os.getenv('MAX_CONTENT_LENGTH', 104857600))  # 100 MB
