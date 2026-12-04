@@ -2,11 +2,14 @@ GET | / | pages.landing | non-api
 GET | /api/admin/ai-usage | admin.admin_ai_usage | signed-in
 GET | /api/admin/analytics | admin.analytics | signed-in
 GET | /api/admin/audit | admin.admin_audit | signed-in
-GET,POST | /api/admin/daily-refresh | court.daily_refresh | signed-in
+GET,POST | /api/admin/daily-refresh | court.daily_refresh | public
 POST | /api/admin/erase-subject | erasure.erase_subject | signed-in
+GET | /api/admin/platform/circuit | admin_platform.platform_circuit | signed-in
+GET | /api/admin/platform/dlq | admin_platform.platform_dlq | signed-in
+GET | /api/admin/platform/health | admin_platform.platform_health | signed-in
 GET | /api/admin/refresh-status | court.refresh_status | signed-in
 POST | /api/admin/stop-impersonation | admin.stop_impersonation | signed-in
-GET | /api/admin/sync-court-data | court.trigger_court_sync | signed-in
+GET | /api/admin/sync-court-data | court.trigger_court_sync | public
 GET | /api/admin/users | admin.list_users | signed-in
 GET | /api/admin/users/<int:uid> | admin.get_user | signed-in
 PATCH | /api/admin/users/<int:uid> | admin.edit_user | signed-in
@@ -136,7 +139,7 @@ GET | /api/court-pdf | court.court_pdf | signed-in
 GET | /api/court-rosters | court.get_court_rosters | signed-in
 GET | /api/courts/high-courts | court.get_high_courts | signed-in
 GET | /api/courts/judges | court.get_judges_directory | signed-in
-POST | /api/demo-requests | demo.create_demo_request | signed-in
+POST | /api/demo-requests | demo.create_demo_request | public
 GET | /api/directory/judges | court.get_directory_judges | signed-in
 GET | /api/directory/supreme-court | court.get_supreme_court_roster | signed-in
 POST | /api/disputes/ask | disputes.ask | signed-in

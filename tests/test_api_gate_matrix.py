@@ -41,6 +41,7 @@ PUBLIC_ROUTES_WITH_THEIR_OWN_GUARD = {
     ("PATCH", "/api/auth/me"),
     ("POST", "/api/auth/change-password"),
     ("POST", "/api/auth/refresh"),
+    ("GET", "/api/auth/plan"),      # gate-public (under /api/auth/), but reads the caller's plan -> needs a session
 }
 
 
