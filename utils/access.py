@@ -261,6 +261,40 @@ def _can_owner_table(conn, uid: int, table: str, row_id: int, action: str) -> bo
 
 
 # ──────────────────────────────────────────────────────────────────
+# Per-resource grant override (the "granular access" layer).
+# ──────────────────────────────────────────────────────────────────
+# Grants only widen VIEW/EDIT. DELETE/SHARE/MANAGE/CREATE are never grantable.
+_GRANT_ACTIONS = {VIEW, EDIT}
+
+
+def _grant_allows(conn, uid: int, resource_type: str, rid: int, action: str) -> bool:
+    """True iff a live per-resource grant covers `action` for `uid`, AND the
+    caller is still an active member of the firm that issued the grant.
+
+    Fail-closed: no grant, unreachable grant table, deactivated membership, or a
+    non-grantable action → False. See utils/resource_grants.py."""
+    if action not in _GRANT_ACTIONS:
+        return False
+    try:
+        from utils import resource_grants
+        g = resource_grants.resolve(conn, uid, resource_type, rid)
+    except Exception:
+        return False
+    if not g:
+        return False
+    # Live cross-firm gate: the grant is honoured only while uid is an active
+    # member of the issuing firm. A removed member's grants are inert at once.
+    if not firm_member(conn, uid, g.get("firm_id")):
+        return False
+    level = (g.get("level") or "").strip().lower()
+    if level == "edit":
+        return action in (VIEW, EDIT)
+    if level == "view":
+        return action == VIEW
+    return False
+
+
+# ──────────────────────────────────────────────────────────────────
 # Public entry point
 # ──────────────────────────────────────────────────────────────────
 def can_access(user_id, resource_type: str, resource_id, action: str) -> bool:
@@ -282,16 +316,27 @@ def can_access(user_id, resource_type: str, resource_id, action: str) -> bool:
     conn = _conn()
     try:
         if resource_type == WORKSPACE:
-            return _can_workspace(conn, uid, rid, action)
-        if resource_type == LPMS_CASE:
-            return _can_lpms_case(conn, uid, rid, action)
-        if resource_type == MATTER:
-            return _can_matter(conn, uid, rid, action)
-        if resource_type == VAULT_DOC:
-            return _can_vault_doc(conn, uid, rid, action)
-        if resource_type in _OWNER_TABLES:
-            return _can_owner_table(conn, uid, _OWNER_TABLES[resource_type], rid, action)
-        return False  # unknown resource type → deny
+            allowed = _can_workspace(conn, uid, rid, action)
+        elif resource_type == LPMS_CASE:
+            allowed = _can_lpms_case(conn, uid, rid, action)
+        elif resource_type == MATTER:
+            allowed = _can_matter(conn, uid, rid, action)
+        elif resource_type == VAULT_DOC:
+            allowed = _can_vault_doc(conn, uid, rid, action)
+        elif resource_type in _OWNER_TABLES:
+            allowed = _can_owner_table(conn, uid, _OWNER_TABLES[resource_type], rid, action)
+        else:
+            return False  # unknown resource type → deny
+        if allowed:
+            return True
+        # Per-resource grant layer ("granular access"). Consulted ONLY after the
+        # role/ownership check has denied, and ONLY as an allow-override — it can
+        # widen access, never narrow it. A grant confers VIEW (level 'view') or
+        # VIEW+EDIT (level 'edit'); it never confers DELETE/SHARE/MANAGE/CREATE,
+        # which stay role-gated. The grant is honoured only while the caller is
+        # still an active member of the firm that ISSUED it, so it can never
+        # cross a firm boundary and dies the instant the member is deactivated.
+        return _grant_allows(conn, uid, resource_type, rid, action)
     except Exception as e:  # noqa: BLE001
         try:
             current_app.logger.warning(f"can_access error {resource_type}#{rid} {action}: {e}")

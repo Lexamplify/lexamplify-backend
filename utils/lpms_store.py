@@ -183,6 +183,25 @@ CREATE TABLE IF NOT EXISTS firm_invites (
 CREATE INDEX IF NOT EXISTS firm_invites_email ON firm_invites(email);
 CREATE INDEX IF NOT EXISTS firm_invites_firm ON firm_invites(firm_id);
 
+-- Per-resource access grants: the "granular access" layer on top of firm roles.
+-- An owner/admin may hand one member a view- or edit-grant on a single matter,
+-- case, vault doc, client, or workspace WITHOUT promoting their firm role.
+-- A grant only ever WIDENS access (never narrows), is firm-scoped, and is
+-- re-checked live against active membership, so it can never cross a firm
+-- boundary and dies the moment the member is deactivated. See utils/resource_grants.py
+-- and utils/access.can_access (consulted as an allow-override). Soft-revoke via revoked_at.
+CREATE TABLE IF NOT EXISTS resource_grants (
+    id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, level TEXT NOT NULL,
+    granted_by INTEGER, created_at TEXT NOT NULL, revoked_at TEXT, revoked_by INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS resource_grants_live
+    ON resource_grants(firm_id, user_id, resource_type, resource_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS resource_grants_lookup
+    ON resource_grants(user_id, resource_type, resource_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS resource_grants_resource
+    ON resource_grants(firm_id, resource_type, resource_id) WHERE revoked_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS lpms_clients (
     id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT,
     id_type TEXT, id_number TEXT, occupation TEXT, comm_pref TEXT, notes TEXT,
