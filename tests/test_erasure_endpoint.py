@@ -11,6 +11,7 @@ and exercise the endpoint end-to-end.
 The `_is_false` unit tests pin the fail-safe parser directly: anything that is
 not unambiguously boolean-false must degrade to a dry run.
 """
+import importlib
 import os
 import sys
 
@@ -20,14 +21,61 @@ import pytest  # noqa: E402
 
 from tests.test_vault_workspace import (  # noqa: E402
     Browser,
-    real as _real_fixture,
     fresh_allowances as _fresh_allowances,
 )
 
 pytest_plugins = ("tests.test_vault_workspace",)
-_ = (_real_fixture, _fresh_allowances)
+_ = (_fresh_allowances,)
 
 ERASE = "/api/admin/erase-subject"
+
+
+@pytest.fixture(scope="module")
+def real(tmp_path_factory):
+    """Erasure-specific app that overrides the shared vault `real` fixture.
+
+    The erasure endpoint anonymizes the user row with a RAW `UPDATE users` against
+    `utils.access._conn()` (which resolves to instance/database.db) and its
+    firm_owned cascade reads `workspaces` the same way. The shared vault fixture
+    gives SQLAlchemy its OWN file (users.db) separate from instance/database.db, so
+    the two only stay in sync on the FIRST create_app in a process — any other
+    app-building test running first left the second build's instance/database.db
+    without `workspaces` (and desynced the users row), which made these two
+    destructive real-run tests fail purely on collection order (they were green in
+    CI only because this module sorted alphabetically first among app builders).
+
+    Fix: point DATABASE_URL at the SAME instance/database.db that `lpms_db_path`
+    resolves to, so there is ONE sqlite DB for both — matching production (a single
+    Postgres). That makes these tests order-independent. Otherwise identical to the
+    shared `real` fixture.
+    """
+    tmp = tmp_path_factory.mktemp("real_erasure")
+    os.makedirs(tmp / "instance", exist_ok=True)
+    mp = pytest.MonkeyPatch()
+    old_cwd = os.getcwd()
+    os.chdir(tmp)
+    mp.setenv("JWT_SECRET_KEY", "test-secret-key-for-the-erasure-endpoint-tests")
+    mp.setenv("GROQ_API_KEY", "dummy")
+    # ONE file for SQLAlchemy models AND the raw lpms _conn() store:
+    mp.setenv("DATABASE_URL", f"sqlite:///{tmp}/instance/database.db")
+    mp.setenv("DMS_STORAGE_DIR", str(tmp / "files"))
+    mp.setenv("DMS_WORKERS", "1")
+    mp.setenv("DMS_RATE_LIMIT", "5000 per minute")
+    mp.setenv("LPMS_RATE_LIMIT", "5000 per minute")
+    mp.setenv("LPMS_SCHEDULER", "0")
+    import app as app_module
+    importlib.reload(app_module)
+    flask_app = app_module.create_app()
+    flask_app.config.update(TESTING=True)
+    import utils.ai_helper as ai
+    mp.setattr(ai, "ask_groq", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network in tests")))
+    yield flask_app, app_module
+    try:
+        if getattr(app_module, "_DMS_BP", None) is not None:
+            app_module._DMS_BP.worker.stop(timeout=10)
+    finally:
+        os.chdir(old_cwd)
+        mp.undo()
 
 
 # ── unit: the fail-safe dry_run parser ──────────────────────────────────────────
