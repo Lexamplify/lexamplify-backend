@@ -61,7 +61,7 @@ export const pr = {
   post: (path, json) => call(path, { method: 'POST', json: json ?? {} }),
   patch: (path, json) => call(path, { method: 'PATCH', json }),
   put: (path, json) => call(path, { method: 'PUT', json }),
-  del: (path) => call(path, { method: 'DELETE' }),
+  del: (path, json) => call(path, { method: 'DELETE', json }),
   download,
   url: (path, params) => `${BASE}${path}${qs(params)}`,
   qs,

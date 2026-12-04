@@ -67,6 +67,89 @@ function AddMember({ onClose, onSaved }) {
   );
 }
 
+const LEVEL_LABEL = { view: 'Can view', edit: 'Can view & edit' };
+
+// Granular access: hand ONE teammate view/edit on a single case, on top of
+// their role. Backed by /members/:id/grants (see routes/lpms_core.py).
+function GrantsSection({ m }) {
+  const { toast } = usePractice();
+  const q = useAsync((signal) => pr.get(`/members/${m.id}/grants`, null, signal), [m.id]);
+  const cq = useAsync((signal) => pr.get('/cases', { limit: 500 }, signal), []);
+  const [rid, setRid] = useState('');
+  const [level, setLevel] = useState('view');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const grants = q.data?.grants || [];
+  const cases = cq.data?.cases || [];
+  const grantedIds = new Set(grants.filter((g) => g.resource_type === 'lpms_case').map((g) => String(g.resource_id)));
+  const pickable = cases.filter((c) => !grantedIds.has(String(c.id)));
+
+  const add = async () => {
+    if (!rid) { setErr('Choose a case to share.'); return; }
+    setBusy(true); setErr('');
+    try {
+      await pr.post(`/members/${m.id}/grants`, { resource_type: 'lpms_case', resource_id: Number(rid), level });
+      toast('Access granted'); setRid(''); q.reload();
+    } catch (e) { setErr(doneWith(e)); } finally { setBusy(false); }
+  };
+  const remove = async (g) => {
+    try {
+      await pr.del(`/members/${m.id}/grants`, { resource_type: g.resource_type, resource_id: g.resource_id });
+      toast('Access removed'); q.reload();
+    } catch (e) { toast(doneWith(e), { tone: 'bad' }); }
+  };
+
+  return (
+    <>
+      <hr className="pr-sep" />
+      <h4 className="pr-tabletitle">Granular access</h4>
+      <p className="pr-note" style={{ marginTop: 0 }}>
+        Give {m.name} access to a specific case on top of their role — for a case they would not normally see, or edit rights on one they can only view.
+      </p>
+      {!m.active ? (
+        <p className="pr-note">Reactivate {m.name} to manage their access.</p>
+      ) : (
+        <>
+          <ErrText>{err}</ErrText>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 10 }}>
+            <div style={{ flex: '1 1 200px' }}>
+              <Field label="Case">
+                <select className="dh-select" value={rid} onChange={(e) => setRid(e.target.value)} disabled={busy || !cases.length}>
+                  <option value="">{cases.length ? 'Choose a case…' : 'No cases yet'}</option>
+                  {pickable.map((c) => <option key={c.id} value={c.id}>{c.case_no ? `${c.case_no} — ` : ''}{c.title}</option>)}
+                </select>
+              </Field>
+            </div>
+            <div style={{ flex: '0 0 150px' }}>
+              <Field label="Access">
+                <select className="dh-select" value={level} onChange={(e) => setLevel(e.target.value)} disabled={busy}>
+                  <option value="view">Can view</option>
+                  <option value="edit">Can view & edit</option>
+                </select>
+              </Field>
+            </div>
+            <button type="button" className="dh-btn primary" onClick={add} disabled={busy || !rid}>{busy ? 'Granting…' : 'Grant'}</button>
+          </div>
+        </>
+      )}
+      {q.error ? <ErrText>Could not load current access.</ErrText> : null}
+      {grants.length ? (
+        <div className="pr-list" style={{ display: 'grid', gap: 6 }}>
+          {grants.map((g) => (
+            <div key={`${g.resource_type}:${g.resource_id}`} className="pr-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span style={{ minWidth: 0 }}>
+                <b style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.resource_title || `Case #${g.resource_id}`}</b>
+                <span className="pr-muted" style={{ fontSize: 12 }}>{LEVEL_LABEL[g.level] || g.level}</span>
+              </span>
+              <button type="button" className="dh-btn ghost sm" onClick={() => remove(g)}>Remove</button>
+            </div>
+          ))}
+        </div>
+      ) : (!q.error && m.active ? <p className="pr-note" style={{ marginTop: 0 }}>No extra access granted. {m.name} sees only what their role allows.</p> : null)}
+    </>
+  );
+}
+
 function EditMember({ m, self, onClose, onSaved }) {
   const { meta, toast } = usePractice();
   const [f, setF] = useState({ name: m.name, phone: m.phone || '', role: m.role, active: m.active });
@@ -114,6 +197,7 @@ function EditMember({ m, self, onClose, onSaved }) {
           <span className="pr-pill">{m.mfa ? 'Two-step sign-in is on' : 'Two-step sign-in is off'}</span>
           {m.mfa ? <button type="button" className="dh-btn danger sm" onClick={() => setConfirmMfa(true)}>Reset two-step sign-in</button> : null}
         </div>
+        {!self ? <GrantsSection m={m} /> : null}
       </Modal>
       {confirmMfa ? <Confirm title="Reset two-step sign-in?" danger confirmLabel="Reset" busy={busy === 'mfa'} onConfirm={resetMfa} onCancel={() => setConfirmMfa(false)}>{m.name} will be able to sign in with just a password until they set it up again. Do this only if they lost their phone and recovery codes.</Confirm> : null}
     </>
