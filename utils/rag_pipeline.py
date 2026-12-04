@@ -212,6 +212,16 @@ def ingest_document(document_id: int, case_id: int, user_id: int, text: str) -> 
     chunks = chunk_document_text(text)
     if not chunks:
         return 0
+    # Optional pgvector backend (flag-gated; default sqlite_json falls straight
+    # through to the legacy path below, unchanged). On any pgvector write error we
+    # fall through to SQLite so ingestion never silently loses data.
+    from utils import vector_store
+    if vector_store.active_backend() == "pgvector":
+        items = [(idx, ct, get_embedding(ct)) for idx, ct in enumerate(chunks)]
+        res = vector_store.upsert_chunks(user_id, case_id, document_id, items)
+        if res.get("written", 0) > 0 and not res.get("error"):
+            return res["written"]
+        # else: pgvector wrote nothing / errored -> fall back to SQLite below.
     conn = sqlite3.connect(os.path.join('instance', 'database.db'))
     c = conn.cursor()
     try:
@@ -248,6 +258,13 @@ def cosine_similarity(vec1: list[float], vec2: list[float]) -> float:
 
 def search_chunks(query: str, user_id: int, case_id: int = None, document_id: int = None, scope: str = "all_cases", top_k: int = 5) -> list[dict]:
     import sqlite3
+    # Optional pgvector backend: indexed cosine ANN search done in Postgres. When
+    # active it IS the store, so its result (even empty) is authoritative — we do
+    # NOT also scan SQLite (that would double the embedding cost). Default
+    # sqlite_json skips this entirely and runs the legacy brute-force scan below.
+    from utils import vector_store
+    if vector_store.active_backend() == "pgvector":
+        return vector_store.query(get_embedding(query), user_id, case_id, document_id, scope, top_k)
     sql = "SELECT id, document_id, case_id, chunk_index, chunk_text, embedding FROM document_chunks WHERE user_id = ?"
     params = [user_id]
     if scope == "current_case" and case_id is not None:
