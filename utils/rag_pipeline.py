@@ -258,13 +258,21 @@ def cosine_similarity(vec1: list[float], vec2: list[float]) -> float:
 
 def search_chunks(query: str, user_id: int, case_id: int = None, document_id: int = None, scope: str = "all_cases", top_k: int = 5) -> list[dict]:
     import sqlite3
-    # Optional pgvector backend: indexed cosine ANN search done in Postgres. When
-    # active it IS the store, so its result (even empty) is authoritative — we do
-    # NOT also scan SQLite (that would double the embedding cost). Default
-    # sqlite_json skips this entirely and runs the legacy brute-force scan below.
+    # Optional pgvector backend: indexed cosine ANN search done in Postgres.
+    # If it returns hits, use them. If it returns NOTHING, fall through to the
+    # legacy SQLite scan below — ingest_document falls back to SQLite when a
+    # pgvector write fails or is skipped (e.g. a dim-mismatched embedding from a
+    # provider outage), so a doc may legitimately live only in SQLite; searching
+    # pgvector alone would make it permanently unretrievable. The embedding is
+    # computed once and reused for both. Default sqlite_json skips pgvector.
     from utils import vector_store
+    query_emb = None
     if vector_store.active_backend() == "pgvector":
-        return vector_store.query(get_embedding(query), user_id, case_id, document_id, scope, top_k)
+        query_emb = get_embedding(query)
+        hits = vector_store.query(query_emb, user_id, case_id, document_id, scope, top_k)
+        if hits:
+            return hits
+        # pgvector empty -> fall through to the SQLite scan (reusing query_emb).
     sql = "SELECT id, document_id, case_id, chunk_index, chunk_text, embedding FROM document_chunks WHERE user_id = ?"
     params = [user_id]
     if scope == "current_case" and case_id is not None:
@@ -290,7 +298,8 @@ def search_chunks(query: str, user_id: int, case_id: int = None, document_id: in
         conn.close()
     if not rows:
         return []
-    query_emb = get_embedding(query)
+    if query_emb is None:                      # not already computed by the pgvector path above
+        query_emb = get_embedding(query)
     scored_chunks = []
     for row in rows:
         try:

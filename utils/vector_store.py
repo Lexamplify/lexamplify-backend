@@ -33,14 +33,21 @@ NOT deployed. psycopg2 is imported lazily and guarded so import never affects bo
 """
 from __future__ import annotations
 
+import math
 import os
 import re
+import time
 import logging
 
 _log = logging.getLogger(__name__)
 
 _TABLE = "rag_chunks"
-_availability_cache: dict = {}        # {dsn: bool} — don't re-probe every call
+# {dsn: (ok, probed_at)} — don't re-probe every call. A True result is sticky
+# (pgvector stays usable); a False result re-probes after _PROBE_FAIL_TTL so a
+# transient outage at boot (DB briefly unreachable) doesn't disable pgvector for
+# the whole process lifetime.
+_availability_cache: dict = {}
+_PROBE_FAIL_TTL = 60.0                 # seconds before a cached False is re-probed
 
 
 def _flag() -> str:
@@ -78,8 +85,13 @@ def _pgvector_usable() -> bool:
     dsn = _dsn()
     if not dsn:
         return False
-    if dsn in _availability_cache:
-        return _availability_cache[dsn]
+    cached = _availability_cache.get(dsn)
+    if cached is not None:
+        ok, probed_at = cached
+        # True is sticky; a cached False expires so a transient boot-time outage
+        # doesn't wedge pgvector off for the whole process.
+        if ok or (time.monotonic() - probed_at) < _PROBE_FAIL_TTL:
+            return ok
     ok = False
     try:
         import psycopg2  # noqa: F401
@@ -87,7 +99,7 @@ def _pgvector_usable() -> bool:
     except Exception as e:
         _log.warning("vector_store: pgvector unavailable (%s); using sqlite_json", e)
         ok = False
-    _availability_cache[dsn] = ok
+    _availability_cache[dsn] = (ok, time.monotonic())
     return ok
 
 
@@ -190,7 +202,10 @@ def upsert_chunks(user_id: int, case_id, document_id: int, items) -> dict:
         with conn.cursor() as cur:
             cur.execute(f"DELETE FROM {_TABLE} WHERE document_id = %s", (document_id,))
             for idx, text, emb in items:
-                if not emb or len(emb) != dim:
+                # Skip wrong-width vectors AND any with nan/inf — pgvector rejects
+                # non-finite values ("NaN not allowed in vector"), which would abort
+                # the whole transaction and lose every chunk for this document.
+                if not emb or len(emb) != dim or not all(math.isfinite(x) for x in emb):
                     skipped += 1
                     continue
                 cur.execute(

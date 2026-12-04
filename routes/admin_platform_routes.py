@@ -42,9 +42,14 @@ def _redis_reachable() -> bool | None:
         return False
 
 
-def _celery_worker_reachable() -> bool | None:
+def _celery_worker_reachable(redis_ok=None) -> bool | None:
     """Bounded Celery control ping. None if Celery isn't wired; False if no worker
-    answered within the timeout."""
+    answered. `redis_ok` short-circuits the probe: the broker IS Redis, so if Redis
+    is known-unreachable a worker can't be reachable either — return False without
+    calling inspect().ping(), whose broker-connection attempt can block well past
+    its reply timeout against a dead broker."""
+    if redis_ok is False:
+        return False
     try:
         celery_app = (current_app.extensions or {}).get("celery")
         if celery_app is None:
@@ -76,6 +81,9 @@ def platform_health():
     except Exception:
         pass
 
+    # Probe Redis first, then pass the result into the Celery probe so a dead
+    # broker can't make this endpoint hang (see _celery_worker_reachable).
+    redis_ok = _redis_reachable()
     return jsonify({
         "ok": True,
         "flags": {
@@ -85,8 +93,8 @@ def platform_health():
             "otel": _flag("AI_OTEL_ENABLED", "0"),
             "sentry": bool((os.getenv("SENTRY_DSN") or "").strip()),
         },
-        "redis_reachable": _redis_reachable(),
-        "celery_worker_reachable": _celery_worker_reachable(),
+        "redis_reachable": redis_ok,
+        "celery_worker_reachable": _celery_worker_reachable(redis_ok),
         "vector_backend": _vector_backend(),
         "dead_letter_depth": dlq_depth,
     }), 200

@@ -106,6 +106,7 @@ def _one_call(model, messages, timeout, params):
         # hammering a dead or hard-rate-limited one.
         if not _cb.allow(cb_key):
             carried = LLMError(f"circuit open for {prov}", status=503)
+            carried.circuit_open = True   # completion() must not retry-sleep on an open breaker
             if more:
                 continue
             raise carried
@@ -232,6 +233,8 @@ def completion(model="groq/openai/gpt-oss-120b", messages=None, fallbacks=None, 
                     break                                   # a stuck model is not retried either
                 except LLMError as e:
                     first, last = first or e, e
+                    if getattr(e, "circuit_open", False):
+                        break                               # breaker open — fail fast, don't sleep/retry a short-circuit
                     if e.status and e.status < 500 and e.status != 408:
                         break                               # a bad request or a bad key will not get better by repeating it
                     if attempt + 1 < attempts:

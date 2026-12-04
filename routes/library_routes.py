@@ -125,12 +125,19 @@ def generate_headnote(doc_id):
         from tasks.library_tasks import generate_headnote_task
         task = generate_headnote_task.delay(doc_id)
         # Record ownership so /headnote/stream/<job_id> can reject another user's
-        # task id (the result is the generated headnote text). Best-effort.
+        # task id (the result is the generated headnote text). This write is NOT
+        # best-effort: the stream gate is fail-closed (no ownership record -> 404),
+        # so if we can't record ownership we must NOT hand back a job_id the owner
+        # would then be unable to stream. Fail loud instead; the client retries.
         try:
             from utils.job_store import save_local_job
-            save_local_job(task.id, {"job_id": task.id, "user_id": _uid(), "kind": "headnote"})
-        except Exception:
-            pass
+            _recorded = bool(save_local_job(task.id, {"job_id": task.id, "user_id": _uid(), "kind": "headnote"}))
+        except Exception as _se:
+            print(f"[generate_headnote] ownership record failed: {_se}")
+            _recorded = False
+        if not _recorded:
+            return jsonify({"error": True, "code": "JOB_DISPATCH_ERROR",
+                            "message": "The summary could not be started. Please try again."}), 503
         return jsonify({"job_id": task.id, "status_url": f"/api/library/headnote/stream/{task.id}"}), 202
     except Exception as e:
         print(f"[generate_headnote] Failed to dispatch Celery task: {e}")
