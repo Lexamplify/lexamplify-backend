@@ -1067,6 +1067,14 @@ def create_app():
     except Exception:
         app.logger.warning("observability init skipped", exc_info=True)
 
+    # Distributed tracing — OFF unless AI_OTEL_ENABLED=1. Fail-open: any import
+    # or init error leaves tracing off and never breaks boot (see utils/otel.py).
+    try:
+        from utils.otel import init_tracing
+        init_tracing(app)
+    except Exception:
+        app.logger.warning("otel init skipped", exc_info=True)
+
     @app.after_request
     def add_cors_headers(response):
         origin = request.headers.get('Origin')

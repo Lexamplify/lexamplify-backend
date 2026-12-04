@@ -16,6 +16,7 @@ import time
 import requests
 
 from utils import circuit_breaker as _cb
+from utils import otel as _otel
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
@@ -204,24 +205,41 @@ def completion(model="groq/openai/gpt-oss-120b", messages=None, fallbacks=None, 
     primary = models[0]
     first = last = None
     t0 = time.time()
-    for m in models:
-        attempts = 1 + max(0, int(num_retries or 0))
-        for attempt in range(attempts):
+    # One span per logical completion (covers its fallback chain). Metadata only —
+    # feature, model, provider, token counts, outcome. No prompt/response text.
+    with _otel.span("ai.completion", **{"ai.feature": _feature or "llm", "ai.model.primary": primary}) as _sp:
+        for m in models:
+            attempts = 1 + max(0, int(num_retries or 0))
+            for attempt in range(attempts):
+                try:
+                    resp = _one_call(m, messages, timeout, params)
+                    _meter(resp, m, primary, _feature, _user_id, t0)
+                    if _sp is not None:
+                        try:
+                            usage = getattr(resp, "usage", None)
+                            _sp.set_attribute("ai.provider", getattr(resp, "provider", "") or "")
+                            _sp.set_attribute("ai.model.used", getattr(resp, "used_model", "") or m)
+                            _sp.set_attribute("ai.total_tokens", getattr(usage, "total_tokens", 0) if usage else 0)
+                            _sp.set_attribute("ai.outcome", "ok" if m == primary else "fallback")
+                        except Exception:
+                            pass
+                    return resp
+                except RateLimitError as e:
+                    first, last = first or e, e
+                    break                                   # a refused model is not retried: the next model has its own allowance
+                except Timeout as e:
+                    first, last = first or e, e
+                    break                                   # a stuck model is not retried either
+                except LLMError as e:
+                    first, last = first or e, e
+                    if e.status and e.status < 500 and e.status != 408:
+                        break                               # a bad request or a bad key will not get better by repeating it
+                    if attempt + 1 < attempts:
+                        time.sleep(min(2.0 * (attempt + 1), 6.0))
+        _meter_error(primary, _feature, _user_id, t0)
+        if _sp is not None:
             try:
-                resp = _one_call(m, messages, timeout, params)
-                _meter(resp, m, primary, _feature, _user_id, t0)
-                return resp
-            except RateLimitError as e:
-                first, last = first or e, e
-                break                                   # a refused model is not retried: the next model has its own allowance
-            except Timeout as e:
-                first, last = first or e, e
-                break                                   # a stuck model is not retried either
-            except LLMError as e:
-                first, last = first or e, e
-                if e.status and e.status < 500 and e.status != 408:
-                    break                               # a bad request or a bad key will not get better by repeating it
-                if attempt + 1 < attempts:
-                    time.sleep(min(2.0 * (attempt + 1), 6.0))
-    _meter_error(primary, _feature, _user_id, t0)
-    raise first or LLMError("no model to call")          # the first model's reason is the informative one
+                _sp.set_attribute("ai.outcome", "error")
+            except Exception:
+                pass
+        raise first or LLMError("no model to call")          # the first model's reason is the informative one
