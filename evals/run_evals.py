@@ -111,9 +111,13 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     mode = "online" if args.online else "offline"
-    if args.online and not (os.getenv("GROQ_API_KEY") or os.getenv("OPENAI_API_KEY")):
-        print("refusing --online: no GROQ_API_KEY / OPENAI_API_KEY set (would bill nothing, produce only errors)",
-              file=sys.stderr)
+    # The egress (utils.llm_client) authenticates with GROQ_API_KEY / OPENAI_API_KEY.
+    # AI_GATEWAY_KEY is also accepted as a recognized name: CI exposes the gateway
+    # secret to the egress by mapping it onto OPENAI_API_KEY (see evals-online.yml),
+    # so if only AI_GATEWAY_KEY is set here we still go online rather than refuse.
+    if args.online and not (os.getenv("GROQ_API_KEY") or os.getenv("OPENAI_API_KEY") or os.getenv("AI_GATEWAY_KEY")):
+        print("refusing --online: no GROQ_API_KEY / OPENAI_API_KEY / AI_GATEWAY_KEY set "
+              "(would bill nothing, produce only errors)", file=sys.stderr)
         return 2
 
     paths = args.suites or sorted(glob.glob(_DEFAULT_GLOB))

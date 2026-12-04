@@ -21,6 +21,12 @@ layer later if needed):
   equals              {"value": "..."}  (trimmed, case-sensitive)
   json_valid          output parses as JSON
   json_has_keys       {"keys": [...]}   output is a JSON object with these top-level keys
+  json_path           {"path": "a.b.0", ...one comparator} — descend a dotted path into the
+                      parsed JSON (dict keys + integer list indices), then apply ONE optional
+                      comparator: "equals": v (==), "contains": s (substring of str(value)),
+                      "min_count": n (len(value) >= n for a list/dict/str). With no comparator
+                      it only asserts the path exists. Lets a case check a nested/typed value
+                      (e.g. status=="clear", findings has >=1 item) without a brittle regex.
   min_length          {"value": n}      len(output) >= n
   max_length          {"value": n}      len(output) <= n
   max_latency_ms      {"value": n}      result.latency_ms <= n
@@ -87,6 +93,32 @@ def _check_one(a: dict, result: EvalResult) -> tuple[bool, str]:
                 return (False, "JSON is not an object")
             missing = [k for k in (a.get("keys") or []) if k not in obj]
             return (not missing, f"missing keys: {missing}" if missing else "all keys present")
+        if t == "json_path":
+            try:
+                cur = json.loads(text)
+            except Exception as e:
+                return (False, f"invalid JSON: {e}")
+            path = str(a.get("path", "")).strip()
+            for seg in [s for s in path.split(".") if s != ""]:
+                if isinstance(cur, list):
+                    try:
+                        cur = cur[int(seg)]
+                    except (ValueError, IndexError):
+                        return (False, f"path {path!r}: bad list index {seg!r}")
+                elif isinstance(cur, dict):
+                    if seg not in cur:
+                        return (False, f"path {path!r}: key {seg!r} missing")
+                    cur = cur[seg]
+                else:
+                    return (False, f"path {path!r}: cannot descend into {type(cur).__name__}")
+            if "equals" in a:
+                return (cur == a["equals"], f"path {path!r} is {cur!r}, expected {a['equals']!r}")
+            if "contains" in a:
+                return (str(a["contains"]) in str(cur), f"path {path!r} ({cur!r}) expected to contain {a['contains']!r}")
+            if "min_count" in a:
+                n = len(cur) if isinstance(cur, (list, dict, str)) else -1
+                return (n >= int(a["min_count"]), f"path {path!r} count {n} < {a['min_count']}")
+            return (True, f"path {path!r} present")
         if t == "min_length":
             return (len(text) >= int(a["value"]), f"len {len(text)} < {a['value']}")
         if t == "max_length":

@@ -64,3 +64,27 @@ jobs:
           --deselect "tests/test_lpms_flow.py::test_hearings_cause_list_and_warnings"
           --deselect "tests/test_redteam_phase3.py::test_a_second_analysis_cannot_read_the_first_ones_text_through_the_job_store"
           -p no:cacheprovider
+
+  # Deterministic AI-eval gate. Runs the golden suites OFFLINE (stub outputs,
+  # zero network, zero spend) and fails the build on a non-zero exit when the
+  # pass rate drops below each suite's gate. Isolated, pyyaml-only job so it is
+  # fast and needs none of the app's runtime deps or OCR engine. The --online
+  # path (real models) is a separate, manual, key-gated workflow (evals-online.yml).
+  evals-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install eval deps (pyyaml only — offline harness is stdlib + PyYAML)
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml
+
+      - name: Run golden eval suites (offline, deterministic gate)
+        run: python -m evals.run_evals

@@ -101,7 +101,17 @@ jobs:
           pip install -r requirements.txt
           pip install pytest pytest-xdist pytest-timeout
       - name: Unit tests — deterministic regression suite (non-blocking signal)
-        # Exclusions (pre-existing flakes / known issues, not deploy regressions):
+        # Runs SERIALLY on purpose. The bulk of the "~70 failures" that used to
+        # make this job red were NOT test drift or code bugs — they were cross-worker
+        # contention under `pytest-xdist -n auto`: tests are individually isolated
+        # (each gets its own tmp SQLite DB + cwd via tests/helpers_app.make_app), but
+        # separate xdist worker PROCESSES collide on shared on-box file state, so the
+        # same tests pass serially and fail in parallel. Serial is the correct, low-risk
+        # fix for a trustworthy signal; the genuine drift (route/gate snapshots) is
+        # already fixed. Re-introducing `-n auto` needs real per-worker isolation first
+        # (tracked in docs/LEXAMPLIFY_REMAINING_WORK.md).
+        #
+        # Exclusions (genuine pre-existing flakes, not deploy regressions):
         #  - tests/test_corpus.py: AI/fixture-dependent (gitignored .pdf fixtures absent in CI)
         #  - ..._cause_list_and_warnings: order-dependent state leak (409 DUPLICATE_HEARING)
         #  - ..._through_the_job_store: job-store timing flake
@@ -109,13 +119,10 @@ jobs:
         #    (collab_routes.py `while True: sleep`) with no guard -> hangs forever; the
         #    --timeout below is the backstop, this deselect is belt-and-braces.
         # --timeout=120 (signal method, Linux) cancels a single hung test instead of
-        # letting it eat the whole job budget. -n auto parallelizes across cores
-        # (pytest-xdist); serial wall-clock is ~30m, parallel ~9m.
-        # NOTE: ~70 drift failures remain (stale route/source/snapshot fixtures the
-        # evolving app outgrew), tracked in docs/LEXAMPLIFY_REMAINING_WORK.md. This job
-        # is non-blocking until that cleanup lands; then re-gate deploy on it.
+        # letting it eat the whole job budget. Serial wall-clock is ~30m (fits the 45m
+        # budget). Once this is reliably green, deploy can be re-gated on it.
         run: >
-          pytest tests -q -n auto --dist loadscope --timeout=120 --timeout-method=signal
+          pytest tests -q --timeout=120 --timeout-method=signal
           --ignore=tests/e2e --ignore=tests/test_corpus.py
           --deselect "tests/test_lpms_flow.py::test_hearings_cause_list_and_warnings"
           --deselect "tests/test_redteam_phase3.py::test_a_second_analysis_cannot_read_the_first_ones_text_through_the_job_store"

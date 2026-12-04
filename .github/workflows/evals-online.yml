@@ -1,0 +1,72 @@
+name: evals-online
+
+# OPT-IN / MANUAL online eval run against REAL models. This is intentionally NOT
+# on push/PR: it spends tokens and is non-deterministic, so it must never gate the
+# normal CI hot path. Trigger it by hand (Actions -> evals-online -> Run workflow),
+# or wire the `schedule:` block below once a provider key is configured as a repo
+# secret.
+#
+# REQUIRED SECRET (configure under Settings -> Secrets and variables -> Actions):
+#   AI_GATEWAY_KEY   preferred — the LexAmplify AI gateway key
+#   OPENAI_API_KEY   fallback provider key the harness also accepts
+# The runner REFUSES --online (exit 2) when no key is present, so this workflow is
+# inert and safe until a real key is set. Never hardcode a key value in this file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_pass_rate:
+        description: 'Quality gate (0..1). Default uses each suite''s own gate.'
+        required: false
+        default: '0.8'
+  # Uncomment to run nightly ONCE a provider key secret is configured:
+  # schedule:
+  #   - cron: '0 2 * * *'   # 02:00 UTC daily
+
+jobs:
+  online-evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Map the repo secrets to the env vars the egress (utils/llm_client.py) reads:
+      # it authenticates with OPENAI_API_KEY or GROQ_API_KEY. The AI gateway is
+      # OpenAI-wire-compatible, so the gateway secret is exposed AS OPENAI_API_KEY
+      # (falling back to a dedicated OPENAI_API_KEY secret if that is what you set).
+      # All resolve to empty strings when unset — the guard step then fails loudly
+      # instead of billing nothing. Never hardcode a key value here.
+      OPENAI_API_KEY: ${{ secrets.AI_GATEWAY_KEY || secrets.OPENAI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      AI_GATEWAY_KEY: ${{ secrets.AI_GATEWAY_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Guard — require a provider key before going online
+        run: |
+          if [ -z "$AI_GATEWAY_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$GROQ_API_KEY" ]; then
+            echo "::error::No provider key secret set (AI_GATEWAY_KEY / OPENAI_API_KEY / GROQ_API_KEY). Online evals are opt-in; set a secret to enable."
+            exit 1
+          fi
+
+      - name: Run golden eval suites (online, real models)
+        run: >
+          python -m evals.run_evals --online
+          --min-pass-rate ${{ github.event.inputs.min_pass_rate || '0.8' }}
+          --json evals-online-report.json
+
+      - name: Upload JSON report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-online-report
+          path: evals-online-report.json
+          if-no-files-found: ignore
