@@ -16,6 +16,16 @@ def celery_init_app(app):
             with app.app_context():
                 return self.run(*args, **kwargs)
 
+        def on_failure(self, exc, task_id, args, kwargs, einfo):
+            # Dead-letter a terminally-failed task so it isn't lost silently.
+            # METADATA ONLY — never pass args/kwargs (they carry contract text).
+            try:
+                from utils import dead_letter
+                dead_letter.record(task_name=self.name, task_id=task_id, exc=exc)
+            except Exception:
+                pass
+            return super().on_failure(exc, task_id, args, kwargs, einfo)
+
     celery_app = Celery(app.name, task_cls=FlaskTask)
     celery_app.config_from_object(dict(
         broker_url=app.config["CELERY_BROKER_URL"],

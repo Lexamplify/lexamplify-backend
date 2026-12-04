@@ -15,6 +15,8 @@ import time
 
 import requests
 
+from utils import circuit_breaker as _cb
+
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
@@ -96,15 +98,27 @@ def _one_call(model, messages, timeout, params):
     carried = None
     for i, (url, api_key, resolved_model) in enumerate(providers):
         more = i + 1 < len(providers)   # is there another provider to fall through to?
+        prov = "groq" if url == GROQ_URL else "openai"
+        cb_key = f"ai:{prov}"
+        # Circuit breaker (flag-gated, no-op when disabled): skip a provider whose
+        # breaker is open so we fail fast / move to the next provider instead of
+        # hammering a dead or hard-rate-limited one.
+        if not _cb.allow(cb_key):
+            carried = LLMError(f"circuit open for {prov}", status=503)
+            if more:
+                continue
+            raise carried
         body = {"model": resolved_model, "messages": messages}
         body.update({k: v for k, v in params.items() if k in _ALLOWED and v is not None})
         try:
             res = requests.post(url, json=body, headers={"Authorization": f"Bearer {api_key}"}, timeout=(8, max(5.0, float(timeout))))
         except requests.exceptions.Timeout as e:
+            _cb.record_failure(cb_key)
             if more:
                 carried = Timeout(f"request timed out after {timeout}s"); continue
             raise Timeout(f"request timed out after {timeout}s") from e
         except requests.exceptions.RequestException as e:
+            _cb.record_failure(cb_key)
             if more:
                 carried = LLMError(f"connection problem: {type(e).__name__}"); continue
             raise LLMError(f"connection problem: {type(e).__name__}") from e
@@ -112,16 +126,22 @@ def _one_call(model, messages, timeout, params):
             try:
                 obj = _wrap(res.json())
                 # Record which provider actually answered so completion() can meter it.
-                obj.provider = "groq" if url == GROQ_URL else "openai"
+                obj.provider = prov
                 # Record the model id ACTUALLY sent to the provider (already resolved
                 # above, e.g. gpt-4o-mini on an OpenAI-only box) so _meter can label
                 # the ai_events row + cost with the real model, not the groq chain id.
                 obj.used_model = resolved_model
+                _cb.record_success(cb_key)
                 return obj
             except ValueError as e:
+                _cb.record_failure(cb_key)      # a 200 we can't parse is a provider-health issue
                 raise LLMError("the AI service returned an unreadable answer", status=502) from e
         text = res.text[:600]
         is_rate = res.status_code == 429 or "rate_limit_exceeded" in text
+        # Count only provider-health failures toward the breaker: 5xx, 429, auth.
+        # A 4xx bad-request (our own malformed call) must NOT trip it.
+        if is_rate or res.status_code >= 500 or res.status_code in (401, 403):
+            _cb.record_failure(cb_key)
         if more and (res.status_code in (401, 403) or is_rate):
             # bad/expired key or a busy provider — try the next provider instead
             carried = (RateLimitError(f"rate_limit_exceeded: {text}", status=429) if is_rate
