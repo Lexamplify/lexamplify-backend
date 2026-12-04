@@ -254,6 +254,21 @@ def auto_draft():
     if precedent:
         system_prompt += f"\n\nPRECEDENT TO INCORPORATE:\n{precedent}"
 
+    # Advocate-brain grounding (flag-gated RAG_RETRIEVE_ENABLED; default off).
+    # Additive: the advocate's OWN prior-document chunks are prepended as extra
+    # grounding, strictly scoped to their own user_id, never replacing the
+    # inline instructions/context above. A complete no-op when the flag is off.
+    try:
+        from utils.rag_pipeline import retrieve_advocate_grounding
+        _uid = get_jwt_identity()
+        _grounding = retrieve_advocate_grounding(
+            instructions or context, int(_uid) if _uid else None, scope="all_cases", top_k=4
+        )
+        if _grounding:
+            system_prompt = _grounding + system_prompt
+    except Exception as _ge:  # noqa: BLE001 - grounding is optional, never fatal
+        current_app.logger.warning(f"[Auto-Draft] advocate-brain grounding skipped: {_ge}")
+
     try:
         # 4096, not 8192 — this Groq account's on_demand tier caps
         # openai/gpt-oss-120b at an 8000 *tokens-per-minute* budget, and
@@ -658,6 +673,19 @@ def autodraft_assistant():
         from utils.workspace_scope import current_workspace_id
         from utils.workspace_context import build_workspace_context
         _sys = build_workspace_context(current_workspace_id()) + _AD_ASSIST_SYSTEM
+        # Advocate-brain grounding (flag-gated RAG_RETRIEVE_ENABLED; default off).
+        # Additive and scoped strictly to the asking advocate's own user_id;
+        # no-op when the flag is off, so default behaviour is unchanged.
+        try:
+            from utils.rag_pipeline import retrieve_advocate_grounding
+            _uid = get_jwt_identity()
+            _grounding = retrieve_advocate_grounding(
+                question, int(_uid) if _uid else None, scope="all_cases", top_k=4
+            )
+            if _grounding:
+                _sys = _grounding + _sys
+        except Exception as _ge:  # noqa: BLE001 - grounding is optional, never fatal
+            print(f"[autodraft-assistant] advocate-brain grounding skipped: {_ge}")
         answer = (_ai.ask_groq(_sys, prompt) or "").strip()
         if not answer:
             raise ValueError("empty answer")

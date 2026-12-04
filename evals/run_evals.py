@@ -149,6 +149,18 @@ def main(argv=None) -> int:
         "suites": suite_reports,
     }
     _print_report(report, gate)
+
+    # Evaluation layer -> Langfuse (Scores). Best-effort, flag-gated, and a
+    # complete no-op when LANGFUSE_ENABLED is off / keys are unset / the optional
+    # `langfuse` package is absent — so offline and CI behaviour is unchanged.
+    # Pushes each case's pass/fail and the suite + overall pass rates as scores.
+    # Metadata only (suite/case ids, mode) — never prompt/response text.
+    try:
+        from utils import langfuse_client
+        langfuse_client.record_eval_report(report)
+    except Exception:
+        pass
+
     if args.json_path:
         with open(args.json_path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)

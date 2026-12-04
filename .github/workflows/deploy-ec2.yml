@@ -166,12 +166,34 @@ jobs:
           ignore-unfixed: true
 
   # ---------------------------------------------------------------------------
-  # DEPLOY — gated on the two BLOCKING checks (boot + security). The regression
-  # suite runs alongside as a non-blocking signal and is intentionally NOT listed
-  # here. Re-add `regression` once that suite is green.
+  # GATE 3 (BLOCKING) — Release Quality Gate. Runs the offline AI evaluation
+  # suite (evals/, deterministic stubs, pyyaml-only — no app deps, no network)
+  # and fails the deploy if the quality pass-rate is below the suite's gate.
+  # This is the architecture's "Deploy Only if Quality Thresholds Pass". The
+  # richer dimensions (hallucinations/latency/cost/security via Langfuse + the
+  # ai_events/OTel feeds) layer onto this same gate as they come online.
+  # ---------------------------------------------------------------------------
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install eval deps (pyyaml only — offline harness)
+        run: python -m pip install --upgrade pip pyyaml
+      - name: AI evaluation suite — quality gate (offline, deterministic)
+        run: python -m evals.run_evals
+
+  # ---------------------------------------------------------------------------
+  # DEPLOY — gated on the BLOCKING checks: boot + security + the eval quality
+  # gate. The full regression suite runs alongside as a non-blocking signal and
+  # is intentionally NOT listed here. Re-add `regression` once it is green.
   # ---------------------------------------------------------------------------
   deploy:
-    needs: [boot, security]
+    needs: [boot, security, evals]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

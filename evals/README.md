@@ -98,6 +98,47 @@ by name only. Once a key is set, uncomment the `schedule:` block in
 OPENAI_API_KEY=sk-... python -m evals.run_evals --online --min-pass-rate 0.9
 ```
 
+## Langfuse (Evaluation Layer -> Traces & Scores) — opt-in, inert by default
+
+The architecture's "Evaluation Layer -> Langfuse (Traces & Scores)" leg is wired
+as an **optional, flag-off** observability sink (`utils/langfuse_client.py`). When
+enabled it does two things, both best-effort:
+
+- **Traces (generations)** — a Langfuse *generation* per metered LLM call. The
+  hook lives in the single metering seam `utils/ai_events.record_ai_event`, so
+  **every** metered call is covered: `utils/llm_client.completion()` and the
+  raw-SDK `utils/ai_events.meter()` context manager alike.
+- **Scores** — when `python -m evals.run_evals` finishes, each case's pass/fail
+  (`eval.case` = 1/0), each suite's `eval.suite.pass_rate`, and the overall
+  `eval.overall.pass_rate` are pushed as Langfuse scores.
+
+**It is OFF by default and inert unless you opt in.** With the flag off, keys
+unset, or the optional `langfuse` package not installed, every call is a complete
+no-op that never raises — metering and eval behaviour are byte-identical to a
+build without it. The dependency is **lazy**: `langfuse` is imported inside the
+functions, never at module top or app boot (this app has a memory-pressure
+history).
+
+To enable (local `.env` or the box `/etc/lexamplify/backend.env`, then restart):
+
+```bash
+pip install langfuse                      # optional dep — NOT in requirements.txt
+LANGFUSE_ENABLED=1
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_HOST=https://cloud.langfuse.com  # optional; SDK default used if unset
+```
+
+To disable/roll back: unset `LANGFUSE_ENABLED` (or set it to `0`). No code change.
+
+**What gets sent — METADATA ONLY (ZDR/DPDP-critical).** Same discipline as
+`utils/ai_events.py` and `utils/otel.py`. Generations carry only: feature, model,
+provider, token COUNTS, latency, outcome. Scores carry only suite/case ids and the
+run mode. **The prompt text, completion text, document content, and matter data
+are NEVER sent** — the payload builders have no field for them, and
+`tests/test_langfuse_integration.py` asserts the payload shape stays metadata-only
+(and that disabled / no-keys / package-absent are all safe no-ops).
+
 ## Privacy
 
 Suites must not contain real client/matter content. Keep inputs synthetic. The

@@ -155,6 +155,26 @@ def record_ai_event(
             conn.close()
     except Exception as exc:  # noqa: BLE001
         print(f"[ai_events] record failed: {exc}")
+    # Evaluation layer: best-effort Langfuse generation per metered call. This is
+    # the SINGLE trace hook — llm_client.completion() and the raw-SDK meter()
+    # context manager both funnel here, so every metered call is covered. It is a
+    # complete no-op (and never raises) unless LANGFUSE_ENABLED=1 + keys are set
+    # and the optional `langfuse` package is installed, so metering behaviour is
+    # byte-identical when disabled. METADATA ONLY — counts, never prompt/response.
+    try:
+        from utils import langfuse_client
+        langfuse_client.record_generation(
+            feature=feature,
+            model=model,
+            provider=provider,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            latency_ms=latency_ms,
+            outcome=outcome,
+        )
+    except Exception:
+        pass
 
 
 @contextmanager
