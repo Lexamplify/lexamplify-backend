@@ -6,12 +6,23 @@ RLS makes a *missed* filter fail closed at the database.
 
 ## The one thing that makes this work
 The app connects to Postgres as **one pooled role**, authorized by its own
-Flask JWT — the DB can't see who's asking. So `pg_compat` pushes the caller's
-identity into session GUCs on every connection checkout
-(`utils/request_identity.py` → `app.user_id` / `app.workspace_id` /
-`app.firm_id`), and every policy reads them as
-`NULLIF(current_setting('app.user_id', true), '')::int` (empty → NULL → fail
-closed; never `''::int`).
+Flask JWT — the DB can't see who's asking. So the caller's identity is pushed
+into the GUC **`app.user_id`** (+ `app.workspace_id` / `app.firm_id`), and every
+policy reads it as `NULLIF(current_setting('app.user_id', true), '')::int`
+(empty → NULL → fail closed; never `''::int`).
+
+### Two injectors, one GUC — pick one at cutover
+The identity reaches that GUC by **one of two** mechanisms; both set the same
+`app.user_id`, so the policies here work with either:
+- **Session-GUC (default):** `utils/pg_compat.py` calls `set_config('app.user_id', …)`
+  on every pooled-connection checkout, reading `utils/request_identity.py`.
+  Requires the **session pooler** (a session GUC must outlive the statement).
+- **`SET LOCAL` per transaction:** `utils/rls.py` (flag `RLS_ENABLED`, default OFF,
+  fail-open, **not wired into `app.py`**) attaches a SQLAlchemy `begin` listener
+  that issues `SET LOCAL app.user_id = <uid>` per transaction. Because `SET LOCAL`
+  is transaction-scoped it is correct on Supabase's **transaction pooler (:6543)** —
+  the pooler prod runs today — so it avoids a pooler switch at cutover. Same GUC,
+  same policies. See `docs/RLS.md`.
 
 ## Why applying the SQL is safe before cutover
 While the app connects as the Supabase **superuser** `postgres`, RLS is
@@ -26,10 +37,19 @@ non-superuser `app_rls` role — a separate, deliberate step.
 4. `clients`  — owner_user_id (nullable)
 5. `calendar_events` — owner_user_id **TEXT** (no ::int cast — per-table predicate)
 6. `case_vault` — user_id nullable + is_public carve-out (read wider than write)
-7. `dms_docs` — workspace_id only (no owner); child tables none → EXISTS joins
+7. `dms_docs` — workspace_id only (no owner); child tables none → EXISTS joins  ← **003 (cutover prep)**
 8. `time_entries` — **no owner column** → scope via workspace_id / join clients. **Last.**
 
+Additional owner-keyed tables (**004**, policies defined but **NOT** auto-enabled):
+`draft_versions`, `letterheads`, `teams`, `tracked_cases` (TEXT), `invoices` (TEXT),
+`contract_analyses` (TEXT), `vault_folders`, `chat_history`, `document_chunks`.
+004 defines policies only — enable each deliberately per its Section B (it must run
+**after** 003, and enabling `chat_history`/`contract_analyses` reverses 003's DISABLE
+of them, intentionally, once verified).
+
 Each step: `ENABLE` + `FORCE` RLS, add policies, validate as `app_rls`, then move on.
+(001–003 enable inline, inert under the bypassing `postgres` superuser; 004 leaves
+ENABLE commented so applying it changes nothing until a deliberate per-table step.)
 
 ## Apply + validate (per step)
 1. Create the role once (set a real password; keep it out of git):
