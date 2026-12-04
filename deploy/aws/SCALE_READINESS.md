@@ -100,6 +100,47 @@ infrastructure and two targeted refactors. In priority order:
 
 ---
 
+## 3b. The near-term target: 25+ concurrent users (runbook)
+
+10k is the horizon above; the **immediate** ask is a solid **25+ concurrent
+users** on the current box. That is gated by exactly one thing — the SSE
+streams (blocker #1), not throughput. 25 users with the app open = 25 held
+notification streams = far more than the 6 gthread threads. Two ways there:
+
+**Option A — gevent (recommended; no new hardware).** One gevent worker holds
+thousands of idle SSE streams on greenlets. Prerequisite is that the web tier
+runs no CPU-bound work (`GEVENT_ROLLOUT.md` §3). Status:
+
+1. `ANALYSIS_REQUIRE_CELERY=1` — makes `/analyze` Celery-only (no in-process
+   fallback). **Shipped, flag-gated, default off.**
+2. `/analyze-file` worker-side offload — **the one remaining code item** before
+   the flip is fully safe (`GEVENT_ROLLOUT.md` §3 item 1). Until it lands, either
+   finish it or accept file-upload analysis is unavailable while gevent is on.
+3. Ensure the `lexamplify-celery` worker is up (systemd), then set
+   `GUNICORN_WORKER_CLASS=gevent` + `GUNICORN_WORKER_CONNECTIONS=1000` and
+   restart. Rollback = unset the var (instant, no rebuild).
+4. **Prove it** with the SSE scenario — hold 30 streams while health pings:
+   ```
+   k6 run -e BASE_URL=https://staging.example.com \
+     -e TEST_EMAIL=… -e TEST_PASSWORD=… \
+     -e STREAMS=30 -e HOLD=40 -e DURATION=1m deploy/aws/loadtest/loadtest.js
+   ```
+   Pass = `health_ms_under_load` p95 < 1s and `http_req_failed` < 2% with 30
+   streams held. Run the same against a gthread box first to SEE it wedge.
+
+**Option B — more gthread threads (interim, blunt).** 25+ held streams need
+25+ threads: e.g. `WEB_CONCURRENCY=3`, `GUNICORN_THREADS=12` (36 slots). Costs
+~3× the RAM and DB connections of one process — only safe on a right-sized or
+dedicated box, and it scales linearly (every new concurrent user = another
+pinned thread), so it is a stopgap, not the fix. Size `PG_POOL_MAX` against the
+pooler cap (see §5 step 5) before raising workers.
+
+> Recommendation: finish the `/analyze-file` offload, then Option A. It reaches
+> 25+ (and well beyond) on the current box with a reversible one-line flip,
+> proven by the load test above — no extra infrastructure.
+
+---
+
 ## 4. One-paragraph summary for the standup
 
 > The product is built and the code is now horizontally-scalable: shared-Redis

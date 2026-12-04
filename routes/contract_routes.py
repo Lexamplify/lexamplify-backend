@@ -120,6 +120,14 @@ def _celery_worker_alive():
     _celery_probe.update(at=time.time(), alive=alive)
     return alive
 
+
+def _analysis_requires_celery():
+    """Scale mode: when set, contract analysis MUST run on a Celery worker and
+    the web tier never falls back to in-process (CPU-bound) execution. This is a
+    prerequisite for safely running the gevent worker (see
+    deploy/aws/GEVENT_ROLLOUT.md). Default OFF — behaviour unchanged."""
+    return os.environ.get("ANALYSIS_REQUIRE_CELERY", "").strip().lower() in ("1", "true", "yes", "on")
+
 # Matches worker.py's ingestion model exactly. Querying Pinecone with any
 # other embedding model produces a vector in a different semantic space —
 # the query would still return 3 results with no error, but they'd be
@@ -706,6 +714,16 @@ def analyze():
                 pass
         return jsonify({"job_id": task.id, "status_url": f"/api/contract/stream/{task.id}"}), 202
     except Exception as e:
+        # Scale mode (ANALYSIS_REQUIRE_CELERY): the web tier must NOT run
+        # CPU-bound analysis in-process — that is the exact thing that makes the
+        # gevent worker unsafe (one OCR/extraction greenlet freezes every SSE
+        # stream and request in the process). When the flag is set we refuse the
+        # in-process fallback and fail soft: the document is kept, the user
+        # retries once a Celery worker is answering. Default OFF = unchanged.
+        if _analysis_requires_celery():
+            print(f"[analyze] Celery unavailable and ANALYSIS_REQUIRE_CELERY set — refusing in-process run: {e}")
+            return jsonify({"error": True, "code": "WORKER_UNAVAILABLE",
+                            "message": "The analysis service is starting up. Your document is saved — please try again in a moment."}), 503
         print(f"[analyze] Celery not usable, running in this server: {e}")
         try:
             owner_id = int(get_jwt_identity())

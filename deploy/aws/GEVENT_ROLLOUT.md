@@ -102,21 +102,37 @@ still monopolizes the one event-loop thread.
 | Flip `GUNICORN_WORKER_CLASS=gevent` on the **current process** (web + in-process analysis + doc-gen) | **NO-GO.** CPU-bound OCR/extraction/grounding/LibreOffice on the greenlet loop would freeze all concurrent streams and requests. Worse than gthread. |
 | gevent on a web tier that does **only** fast request/response + SSE relay, with **all** heavy work on Celery | **GO**, and it is the correct fix for the SSE ceiling — *provided* `psycogreen` is applied and `monkey.patch_all()` precedes app import (both wired here). |
 
-### What must be true before the GO case holds (none are in this task's owned files)
+### What must be true before the GO case holds
 
-1. **`/analyze-file` and the `/analyze` fallback must stop running analysis
-   in-process** — route analysis exclusively through Celery (`routes/contract_routes.py`,
-   not owned here). A Celery worker must be guaranteed running so there is no
-   in-process fallback.
-2. **Doc generation** (`dms_bundle`/`docx_preview` LibreOffice) likewise moved
-   off the web worker.
+1. **No contract analysis runs in-process on the web tier.** Progress:
+   - **`/analyze` (text) — DONE, flag-gated.** Setting **`ANALYSIS_REQUIRE_CELERY=1`**
+     removes the in-process fallback: with no Celery worker answering, the route
+     returns `503 WORKER_UNAVAILABLE` (document saved; user retries) instead of
+     running the CPU-bound pipeline on the web process. Default OFF = unchanged.
+     See `routes/contract_routes.py::_analysis_requires_celery`.
+   - **`/analyze-file` (upload) — STILL IN-PROCESS; the one remaining blocker.**
+     It extracts text (incl. OCR of scanned PDFs — the heaviest CPU in the app)
+     and analyses it in a `threading.Thread` on the web process, with **no Celery
+     path yet**. Moving it off needs a worker-side file task (bytes handed over
+     via a shared path or S3) reusing the existing `utils.job_store.update_job`
+     progress channel `/stream` reads, **plus** worker-side persistence (today
+     only the route persists, via `_save_contract_analysis` under Flask app
+     context — the Celery `/analyze` path does not persist worker-side, so use
+     the `celery_app.FlaskTask` app-context pattern). Needs OCR deps on the
+     worker and validation on the real box — a dedicated follow-up, not a flip.
+2. **Doc generation** (`dms_bundle`/`docx_preview` LibreOffice) runs the heavy
+   work in an **external `soffice` process**; under gevent the `subprocess` wait
+   yields, so it does not block the event loop (unlike in-process OCR). Lower
+   priority than (1).
 3. Then `psycogreen` (mandatory) and `monkey.patch_all()` — already built into
    `gunicorn.conf.py`.
 
-Because (1) and (2) require editing files outside this task's scope and an
-operational guarantee that Celery is always up, **gevent cannot be made safe
-from the gunicorn config alone.** The mechanism is shipped inert so the box can
-flip it the moment the Celery cutover lands.
+With `ANALYSIS_REQUIRE_CELERY=1` **and** a guaranteed-up Celery worker, the
+`/analyze` path is gevent-safe today. The GO is gated on item (1)'s
+`/analyze-file` offload landing (or on accepting that file uploads are disabled
+in scale mode until it does). The mechanism is shipped inert so the box can flip
+the moment that lands. Prove the win with the `streams` scenario in
+`deploy/aws/loadtest/loadtest.js`.
 
 ---
 
