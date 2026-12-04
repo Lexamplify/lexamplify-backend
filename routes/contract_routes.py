@@ -1338,6 +1338,28 @@ def _not_my_job(job_data):
         return True
 
 
+def _owns_tracked_job(job_id):
+    """Strict, FAIL-CLOSED ownership for a Celery (non-local_) job id.
+
+    Unlike _not_my_job (which returns False — i.e. "allow" — when no record is
+    found, to tolerate the local_ startup grace window), this requires a stored
+    ownership record that belongs to the caller. A missing/owner-less record is
+    denied, so a guessed or expired Celery task UUID can never stream another
+    user's analysis result when its ownership row was never written or has aged
+    out of the job store. Use this on the Celery branches of /stream and
+    /analysis-status."""
+    rec = get_local_job(job_id)
+    if not rec:
+        return False
+    owner = rec.get("user_id")
+    if owner is None:
+        return False
+    try:
+        return int(owner) == int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return False
+
+
 @contract_bp.route("/stream/<job_id>", methods=["GET"])
 def stream_job(job_id):
     """SSE endpoint — relays the Celery or atomic local job's live state as EventSource expects."""
@@ -1421,9 +1443,10 @@ def stream_job(job_id):
     # Only query Celery for non-local jobs if broker is explicitly configured
     broker_url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL")
     if broker_url:
-        # Ownership gate — mirror the local_ branch's _not_my_job check so one
-        # user cannot stream another user's Celery analysis by its task id.
-        if _not_my_job(get_local_job(job_id)):
+        # Ownership gate — FAIL CLOSED: a Celery task's state/result is streamed
+        # only to the user who owns its recorded job. A missing ownership record
+        # (never written, or aged out) is denied, not allowed.
+        if not _owns_tracked_job(job_id):
             return jsonify({"success": False, "status": "not_found", "error": "Job not found"}), 404
         celery_app = current_app.extensions.get("celery")
         if celery_app:
@@ -1526,9 +1549,10 @@ def analysis_status(job_id):
         # Only check Celery if explicitly configured with external broker
         broker_url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL")
         if broker_url:
-            # Ownership gate — mirror the local_ branch so one user cannot poll
-            # another user's Celery analysis (and read its full result) by id.
-            if _not_my_job(get_local_job(job_id)):
+            # Ownership gate — FAIL CLOSED: poll another user's Celery analysis
+            # (and read its full result) by id is denied, and so is a task id
+            # with no ownership record on file.
+            if not _owns_tracked_job(job_id):
                 return jsonify({"success": False, "status": "not_found", "error": "Job not found"}), 404
             from flask import current_app
             celery_app = current_app.extensions.get("celery")

@@ -1304,8 +1304,16 @@ def create_app():
     # celery_init_app itself, to avoid a celery_app<->app.py import cycle at
     # module load time) is what lets routes reach current_app.extensions
     # 'celery' without re-importing app.py from inside a task module.
-    app.config['CELERY_BROKER_URL'] = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
-    app.config['CELERY_RESULT_BACKEND'] = os.getenv('CELERY_RESULT_BACKEND', 'redis://localhost:6379/0')
+    # Default Celery to the SAME Redis the rest of the app uses (REDIS_URL),
+    # not a bare localhost URL. In prod REDIS_URL carries auth (redis://:pw@…);
+    # the old 'redis://localhost:6379/0' default has no password, so the worker
+    # silently failed to connect to an auth-required Redis and durable jobs never
+    # ran — the app then fell back to in-process threads (lost on restart).
+    # Explicit CELERY_BROKER_URL/CELERY_RESULT_BACKEND still override this.
+    _redis_default = (os.getenv('REDIS_URL') or os.getenv('RATELIMIT_STORAGE_URI')
+                      or 'redis://localhost:6379/0')
+    app.config['CELERY_BROKER_URL'] = os.getenv('CELERY_BROKER_URL', _redis_default)
+    app.config['CELERY_RESULT_BACKEND'] = os.getenv('CELERY_RESULT_BACKEND', _redis_default)
     from celery_app import celery_init_app
     celery_init_app(app)
 

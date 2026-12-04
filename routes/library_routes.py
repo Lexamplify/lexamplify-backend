@@ -124,6 +124,13 @@ def generate_headnote(doc_id):
     try:
         from tasks.library_tasks import generate_headnote_task
         task = generate_headnote_task.delay(doc_id)
+        # Record ownership so /headnote/stream/<job_id> can reject another user's
+        # task id (the result is the generated headnote text). Best-effort.
+        try:
+            from utils.job_store import save_local_job
+            save_local_job(task.id, {"job_id": task.id, "user_id": _uid(), "kind": "headnote"})
+        except Exception:
+            pass
         return jsonify({"job_id": task.id, "status_url": f"/api/library/headnote/stream/{task.id}"}), 202
     except Exception as e:
         print(f"[generate_headnote] Failed to dispatch Celery task: {e}")
@@ -137,6 +144,16 @@ def stream_headnote_job(job_id):
     be destabilized by a future change aimed at the contract-analysis job
     stream, or vice versa."""
     from celery.result import AsyncResult
+
+    # Ownership gate (FAIL CLOSED), checked BEFORE anything else so it never
+    # leaks existence via a 503 timing difference: a headnote job's result is
+    # streamed only to the user who dispatched it. A task id with no ownership
+    # record on file (guessed, or from before this gate) is denied.
+    from utils.job_store import get_local_job
+    _rec = get_local_job(job_id)
+    _me = _uid()
+    if not _rec or _rec.get("user_id") is None or _me is None or int(_rec["user_id"]) != _me:
+        return jsonify({"error": True, "code": "NOT_FOUND", "message": "Summary not found."}), 404
 
     celery_app = current_app.extensions.get("celery")
     if celery_app is None or not _worker_reachable():

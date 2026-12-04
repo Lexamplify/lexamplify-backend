@@ -1,0 +1,42 @@
+# /etc/systemd/system/lexamplify-celery.service
+# Celery worker that runs contract analysis (and library) jobs durably, so an
+# in-flight analysis is NOT lost when the web app or this worker restarts.
+# The Flask app auto-detects a live worker (contract_routes._celery_worker_alive)
+# and routes jobs to it; with no worker it falls back to in-process threads
+# (which DO lose on restart). Starting this unit is what flips prod to durable.
+#
+#   sudo cp deploy/aws/lexamplify-celery.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now lexamplify-celery
+#   sudo systemctl status lexamplify-celery
+#   journalctl -u lexamplify-celery -f    # logs
+#
+# REQUIRED: CELERY_BROKER_URL and CELERY_RESULT_BACKEND in backend.env must
+# point at the SAME Redis the app uses (the managed REDIS_URL), not localhost —
+# otherwise the worker listens on a different broker than the app enqueues to.
+[Unit]
+Description=LexAmplify Celery worker (durable contract jobs)
+After=network.target
+# If Redis runs on this box as a unit, uncomment: Requires=redis-server.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/lexamplify
+EnvironmentFile=/etc/lexamplify/backend.env
+# --concurrency=2: OCR/LLM work is CPU-heavy; one heavy job already saturates
+# the cores, so a small pool avoids thrashing on the t4g.xlarge. Raise only if
+# the box is scaled up. --max-tasks-per-child recycles a worker periodically to
+# cap memory growth from fitz/RapidOCR.
+ExecStart=/opt/lexamplify/venv/bin/celery -A celery_worker.celery worker \
+    --loglevel=info --concurrency=2 --max-tasks-per-child=20 -n lex-worker@%%h
+Restart=always
+RestartSec=5
+# On stop (deploy), let a running task finish (warm shutdown); after this,
+# systemd SIGKILLs and the broker redelivers the task to the next worker
+# (task_acks_late + task_reject_on_worker_lost in celery_app.py).
+TimeoutStopSec=300
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
