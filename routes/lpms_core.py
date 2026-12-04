@@ -374,6 +374,99 @@ def register(env):
             env.audit("mfa_reset", "member", member_id, f"Two-step sign-in reset for {t['name']}")
         return jsonify({"ok": True})
 
+    # ── granular access: per-resource grants ─────────────────────────────────────────
+    # A Senior Advocate (the firm's admin/owner role, perm="manage_team") can hand one
+    # teammate a view- or edit-grant on a single case or client-workspace WITHOUT
+    # changing their firm role. The grant only WIDENS access and is enforced by
+    # utils.access.can_access (consulted as an allow-override). Firm ownership of the
+    # resource is verified HERE on write, so a grant can never be issued across firms.
+    # Kill switch: RESOURCE_GRANTS_ENABLED=0 makes every grant inert at read time.
+    _GRANTABLE = {           # portal resource_type -> (table, title column)
+        "lpms_case": ("lpms_cases", "title"),
+        "workspace": ("workspaces", "name"),
+    }
+
+    def _resolve_grant_resource(rtype, rid):
+        """Verify the resource exists AND belongs to the caller's firm; return its
+        display title. Raises ApiError (404) otherwise — so a grant is never issued
+        on another firm's resource or a non-existent id."""
+        spec = _GRANTABLE.get(rtype)
+        if not spec:
+            raise ApiError("That resource type cannot be shared this way.", 400, code="BAD_RESOURCE_TYPE")
+        table, title_col = spec
+        rid_i = as_int(rid)
+        if not rid_i:
+            raise ApiError("A valid resource id is required.", 400)
+        try:
+            row = L.one(env.conn(), f"SELECT firm_id, {title_col} AS title FROM {table} WHERE id = ?", (rid_i,))
+        except Exception:
+            row = None
+        if not row or row["firm_id"] != env.m["firm_id"]:
+            raise ApiError("That resource is not part of your practice.", 404)
+        return rid_i, (row["title"] or f"{rtype} #{rid_i}")
+
+    def _grant_view(g_row, titles=None):
+        d = dict(g_row)
+        if titles is not None:
+            d["resource_title"] = titles.get((d["resource_type"], str(d["resource_id"])))
+        return d
+
+    @env.api("/members/<int:member_id>/grants", perm="manage_team")
+    def list_member_grants(member_id):
+        from utils import resource_grants as RG
+        t = _target_member(member_id)
+        rows = RG.list_for_user(env.m["firm_id"], t["user_id"])
+        # Best-effort resource titles for the ones we can name.
+        titles = {}
+        for r in rows:
+            spec = _GRANTABLE.get(r["resource_type"])
+            if not spec:
+                continue
+            table, title_col = spec
+            tr = L.one(env.conn(), f"SELECT {title_col} AS title FROM {table} WHERE id = ?", (as_int(r["resource_id"]),))
+            if tr:
+                titles[(r["resource_type"], str(r["resource_id"]))] = tr["title"]
+        return jsonify({"grants": [_grant_view(r, titles) for r in rows],
+                        "grantable": [{"type": k} for k in _GRANTABLE]})
+
+    @env.api("/members/<int:member_id>/grants", methods=("POST",), perm="manage_team")
+    def create_member_grant(member_id):
+        from utils import resource_grants as RG
+        b = request.get_json(silent=True) or {}
+        t = _target_member(member_id)
+        if not t["active"]:
+            raise ApiError("That person is not an active member of your practice.", 409)
+        rtype = (b.get("resource_type") or "").strip()
+        level = (b.get("level") or "").strip().lower()
+        if level not in RG.LEVELS:
+            raise ApiError("Access level must be ‘view’ or ‘edit’.", 400, code="BAD_LEVEL")
+        rid, title = _resolve_grant_resource(rtype, b.get("resource_id"))
+        if not RG.grant(env.m["firm_id"], t["user_id"], rtype, rid, level, granted_by=env.m["user_id"]):
+            raise ApiError("Could not save that access grant.", 500)
+        with env.tx():
+            env.audit("grant_add", "member", member_id,
+                      f"{t['name']} granted {level} on {title}",
+                      {"resource_type": rtype, "resource_id": rid, "level": level})
+        return jsonify({"ok": True, "grant": {"resource_type": rtype, "resource_id": rid,
+                                              "level": level, "resource_title": title}}), 201
+
+    @env.api("/members/<int:member_id>/grants", methods=("DELETE",), perm="manage_team")
+    def revoke_member_grant(member_id):
+        from utils import resource_grants as RG
+        b = request.get_json(silent=True) or {}
+        t = _target_member(member_id)
+        rtype = (b.get("resource_type") or "").strip()
+        rid = as_int(b.get("resource_id"))
+        if rtype not in _GRANTABLE or not rid:
+            raise ApiError("Specify which grant to remove.", 400)
+        removed = RG.revoke(env.m["firm_id"], t["user_id"], rtype, rid, revoked_by=env.m["user_id"])
+        if removed:
+            with env.tx():
+                env.audit("grant_revoke", "member", member_id,
+                          f"{t['name']}: access to {rtype} #{rid} removed",
+                          {"resource_type": rtype, "resource_id": rid})
+        return jsonify({"ok": True, "removed": bool(removed)})
+
     @env.api("/members/leave", methods=("POST",))
     def leave_practice():
         t, c = env.m, env.conn()
