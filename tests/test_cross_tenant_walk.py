@@ -18,6 +18,13 @@ from tests.helpers_app import make_app, register
 CANARY = "ZXQCANARYA7f3a"
 SKIP = re.compile(r"^/api/(auth/|proxy|ai/|legal-research|generate-arguments|firm-library/external-search|kanoon|causelist/fetch|ecourts|court-data|court-globals|districts|upload-case)")
 PUBLIC = re.compile(r"^/api/(auth/|ping$)")
+# Routes the app intentionally exempts from the SESSION gate because they carry
+# their OWN auth/validation (app.py `_PUBLIC_API_EXACT`): the court-sync endpoints
+# authenticate with a ?token= shared secret (ADMIN_SYNC_TOKEN) and the public demo
+# form validates + Turnstile-checks its body. A signed-out visitor must still be
+# REJECTED by them (fail closed) — just not necessarily with the gate's 401: a
+# tokenless sync is 403, an empty demo POST is 400. They must never 2xx or 5xx.
+SELF_AUTHED_PUBLIC = {"/api/admin/sync-court-data", "/api/admin/daily-refresh", "/api/demo-requests"}
 
 
 @pytest.fixture()
@@ -196,9 +203,16 @@ def test_a_signed_out_visitor_gets_401_from_every_non_public_api_route(world):
         if not rule.rule.startswith("/api/") or PUBLIC.match(rule.rule):
             continue
         url = re.sub(r"<[^>]+>", "1", rule.rule)
+        self_authed = rule.rule in SELF_AUTHED_PUBLIC
         for m in rule.methods - {"HEAD", "OPTIONS"}:
             r = anon.open(url, method=m, json={})
-            if r.status_code != 401:
+            if self_authed:
+                # Token-authed / public-form routes: must fail closed with a 4xx
+                # (their own auth/validation rejecting the anonymous caller) and
+                # must never leak data (2xx) or error (5xx).
+                if not (400 <= r.status_code < 500):
+                    bad.append((m, url, r.status_code))
+            elif r.status_code != 401:
                 bad.append((m, url, r.status_code))
     assert not bad, bad[:15]
 
