@@ -21,6 +21,7 @@ body before the event leaves the process. Do not flip send_default_pii on.
 from __future__ import annotations
 
 import os
+import re
 import logging
 
 # Header/field names scrubbed from every event before it leaves the process.
@@ -90,10 +91,33 @@ def init_sentry(app) -> bool:
     _prof = _rate("SENTRY_PROFILES_SAMPLE_RATE")
     if _prof > 0:
         init_kwargs["profiles_sample_rate"] = _prof
-    try:
-        sentry_sdk.init(**init_kwargs)
-    except TypeError:
-        init_kwargs.pop("profiles_sample_rate", None)
-        sentry_sdk.init(**init_kwargs)
+    # Boot robustly across sentry-sdk versions. Newer majors (the box ships 3.0.2)
+    # reject several options this code passes — not only `profiles_sample_rate` but
+    # also `send_default_pii` and `max_request_body_size` — each as
+    # TypeError("Unknown option '<name>'"). A single pop only strips the first and
+    # the retry re-raises on the next, so Sentry never initialised. Instead, strip
+    # whichever option the SDK names and retry (bounded; each pass removes exactly
+    # one key). PII stays protected regardless of what gets dropped: `_before_send`
+    # scrubs every event and `send_default_pii` already defaults to False upstream.
+    _init_ok = False
+    for _ in range(len(init_kwargs) + 1):
+        try:
+            sentry_sdk.init(**init_kwargs)
+            _init_ok = True
+            break
+        except TypeError as _e:
+            _m = re.search(r"Unknown option '([^']+)'", str(_e))
+            if not _m or _m.group(1) not in init_kwargs:
+                app.logger.warning("observability: Sentry init TypeError (%s); leaving Sentry off", _e)
+                return False
+            _dropped = _m.group(1)
+            init_kwargs.pop(_dropped, None)
+            app.logger.warning("observability: sentry-sdk rejected %r; dropped it and retrying", _dropped)
+        except Exception as _e:  # never let telemetry setup take down app boot
+            app.logger.warning("observability: Sentry init failed (%s); leaving Sentry off", _e)
+            return False
+    if not _init_ok:
+        app.logger.warning("observability: Sentry init still failing after stripping unknown options; left off")
+        return False
     app.logger.info("observability: Sentry enabled (env=%s release=%s)", environment, release or "-")
     return True
