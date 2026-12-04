@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LexAmplify — As-Built Architecture &amp; Hardening Roadmap</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0f172a; --ink-2:#334155; --muted:#64748b; --faint:#94a3b8;
+    --paper:#f7f8fa; --card:#ffffff; --line:#e6e9ef;
+    --accent:#6d28d9; --accent-soft:#f3effd;
+    --live:#0f9d6b; --live-bg:#eafaf2; --live-bd:#b6ecd3;
+    --part:#c2820a; --part-bg:#fdf6e6; --part-bd:#f3dfa6;
+    --none:#8a96a6; --none-bg:#f1f4f8; --none-bd:#dde3ec;
+    --risk:#c0392b;
+    --shadow:0 1px 2px rgba(15,23,42,.04),0 6px 20px rgba(15,23,42,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:"IBM Plex Sans",system-ui,sans-serif;line-height:1.5;
+    -webkit-font-smoothing:antialiased;}
+  .wrap{max-width:1180px;margin:0 auto;padding:40px 24px 72px}
+  h1,h2,h3{margin:0;font-weight:600}
+  .display{font-family:"Fraunces",Georgia,serif;letter-spacing:-.01em}
+
+  /* header */
+  header.hero{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-end;justify-content:space-between;
+    border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:28px}
+  .brand{display:flex;align-items:center;gap:12px}
+  .mark{width:40px;height:40px;border-radius:10px;background:var(--accent);color:#fff;
+    display:grid;place-items:center;font-family:"Fraunces",serif;font-weight:600;font-size:20px;box-shadow:var(--shadow)}
+  .brand h1{font-size:26px}.brand h1 b{color:var(--accent);font-weight:600}
+  .sub{color:var(--muted);font-size:13.5px;margin-top:3px}
+  .stamp{text-align:right;font-size:12.5px;color:var(--muted)}
+  .stamp b{color:var(--ink)}
+  .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:600;
+    background:var(--accent-soft);color:var(--accent);margin-bottom:6px}
+
+  /* legend */
+  .legend{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:0 0 26px}
+  .lg{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-2)}
+  .dot{width:11px;height:11px;border-radius:50%}
+  .dot.live{background:var(--live)} .dot.part{background:var(--part)} .dot.none{background:var(--none)}
+  .riskkey{color:var(--risk);font-weight:700}
+
+  /* layer bands */
+  .band{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    box-shadow:var(--shadow);padding:14px 16px;margin-bottom:12px;
+    display:grid;grid-template-columns:168px 1fr;gap:16px;align-items:center}
+  .band .lbl{font-weight:600;font-size:13.5px;color:var(--ink)}
+  .band .lbl span{display:block;font-weight:400;font-size:11.5px;color:var(--faint);margin-top:2px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:9px;
+    font-size:12.5px;font-weight:500;border:1px solid;position:relative}
+  .chip.live{background:var(--live-bg);border-color:var(--live-bd);color:#0b5f43}
+  .chip.part{background:var(--part-bg);border-color:var(--part-bd);color:#7a5207}
+  .chip.none{background:var(--none-bg);border-color:var(--none-bd);color:#55637a}
+  .chip .d{width:8px;height:8px;border-radius:50%;flex:none}
+  .chip.live .d{background:var(--live)} .chip.part .d{background:var(--part)} .chip.none .d{background:var(--none)}
+  .chip .risk{color:var(--risk);font-weight:800;margin-left:1px}
+  .arrow{height:14px;display:grid;place-items:center;margin:-4px 0}
+  .arrow svg{opacity:.35}
+  .sidelayer{border-left:3px solid var(--accent)}
+  .sidelayer.sec{border-left-color:#c0392b}
+
+  /* callouts */
+  h2.sec{font-size:15px;color:var(--muted);text-transform:uppercase;letter-spacing:.09em;
+    font-weight:700;margin:34px 0 14px}
+  .truths{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-bottom:8px}
+  .truth{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 15px;box-shadow:var(--shadow)}
+  .truth b{display:block;font-size:13px;margin-bottom:4px;color:var(--ink)}
+  .truth p{margin:0;font-size:12.5px;color:var(--muted)}
+  .truth.good{border-left:3px solid var(--live)}
+  .truth.watch{border-left:3px solid var(--part)}
+  .truth.gap{border-left:3px solid var(--risk)}
+
+  /* roadmap */
+  .road{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .col{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column}
+  .col h3{padding:13px 16px;font-size:13.5px;color:#fff;display:flex;align-items:center;justify-content:space-between}
+  .col.p0 h3{background:#b5342a}.col.p1 h3{background:#c2820a}.col.p2 h3{background:#5b6b86}
+  .col h3 small{font-weight:400;opacity:.9;font-size:11px}
+  .col ul{list-style:none;margin:0;padding:8px 0}
+  .col li{padding:11px 16px;border-top:1px solid var(--line);font-size:12.6px}
+  .col li:first-child{border-top:none}
+  .col li b{display:block;color:var(--ink);font-size:12.9px;margin-bottom:3px}
+  .col li p{margin:0;color:var(--muted)}
+  .eff{display:inline-block;font-family:"IBM Plex Mono",monospace;font-size:10.5px;font-weight:500;
+    padding:1px 6px;border-radius:5px;background:var(--none-bg);border:1px solid var(--none-bd);color:#55637a;margin-top:5px}
+  .eff.s{background:var(--live-bg);border-color:var(--live-bd);color:#0b5f43}
+  .eff.m{background:var(--part-bg);border-color:var(--part-bd);color:#7a5207}
+
+  footer{margin-top:34px;padding-top:18px;border-top:1px solid var(--line);
+    font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between}
+  footer .riskkey{color:var(--risk)}
+  @media(max-width:860px){.band{grid-template-columns:1fr;gap:9px}.road{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="brand">
+      <div class="mark">L</div>
+      <div>
+        <div class="pill">As-built · reality check</div>
+        <h1 class="display">Lex<b>Amplify</b> — As-Built Architecture</h1>
+        <div class="sub">What is actually running today, not the target/vision blueprint. Grounded against the codebase.</div>
+      </div>
+    </div>
+    <div class="stamp">
+      <div>Status as of <b>4 Dec 2026</b></div>
+      <div>Single <b>t4g.xlarge</b> EC2 · ap-south-1</div>
+      <div>Flask monolith · RDS Postgres · Redis</div>
+    </div>
+  </header>
+
+  <div class="legend">
+    <span class="lg"><span class="dot live"></span> Live &amp; in production</span>
+    <span class="lg"><span class="dot part"></span> Partial / coded but not fully wired or running</span>
+    <span class="lg"><span class="dot none"></span> Not built yet (vision only)</span>
+    <span class="lg"><span class="riskkey">⚠</span>&nbsp;= risky to present as "current" (due-diligence exposure)</span>
+  </div>
+
+  <!-- USERS -->
+  <div class="band">
+    <div class="lbl">Users &amp; Clients</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>Web App (dashboard)</span>
+      <span class="chip part"><span class="d"></span>API clients</span>
+      <span class="chip part"><span class="d"></span>Enterprise / multi-tenant</span>
+      <span class="chip none"><span class="d"></span>Mobile app (iOS/Android)</span>
+    </div>
+  </div>
+  <div class="arrow"><svg width="20" height="14"><path d="M10 0v10M5 7l5 5 5-5" stroke="#0f172a" fill="none" stroke-width="1.5"/></svg></div>
+
+  <!-- EDGE -->
+  <div class="band">
+    <div class="lbl">Edge Security</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>Cloudflare Turnstile (bot on forms)</span>
+      <span class="chip live"><span class="d"></span>TLS via Caddy</span>
+      <span class="chip none"><span class="d"></span>WAF <span class="risk">⚠</span></span>
+      <span class="chip none"><span class="d"></span>DDoS / CDN <span class="risk">⚠</span></span>
+      <span class="chip none"><span class="d"></span>Edge rate limiting</span>
+    </div>
+  </div>
+  <div class="arrow"><svg width="20" height="14"><path d="M10 0v10M5 7l5 5 5-5" stroke="#0f172a" fill="none" stroke-width="1.5"/></svg></div>
+
+  <!-- APP -->
+  <div class="band">
+    <div class="lbl">Application Layer<span>Modular Flask monolith</span></div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>Legal Research &amp; Q&amp;A</span>
+      <span class="chip live"><span class="d"></span>Document Analysis</span>
+      <span class="chip live"><span class="d"></span>Case Law Insights</span>
+      <span class="chip live"><span class="d"></span>Contract Review</span>
+      <span class="chip live"><span class="d"></span>AI Assistant (Copilot)</span>
+      <span class="chip part"><span class="d"></span>Analytics &amp; Reports</span>
+    </div>
+  </div>
+  <div class="arrow"><svg width="20" height="14"><path d="M10 0v10M5 7l5 5 5-5" stroke="#0f172a" fill="none" stroke-width="1.5"/></svg></div>
+
+  <!-- AI GATEWAY -->
+  <div class="band">
+    <div class="lbl">AI Gateway<span>thin, in-process</span></div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>Model fallback chains</span>
+      <span class="chip live"><span class="d"></span>Token &amp; cost metering (ai_events)</span>
+      <span class="chip live"><span class="d"></span>Token budgets / spike guardrails</span>
+      <span class="chip live"><span class="d"></span>Model-ID centralization</span>
+      <span class="chip none"><span class="d"></span>Circuit breakers</span>
+      <span class="chip none"><span class="d"></span>Smart routing</span>
+    </div>
+  </div>
+  <div class="arrow"><svg width="20" height="14"><path d="M10 0v10M5 7l5 5 5-5" stroke="#0f172a" fill="none" stroke-width="1.5"/></svg></div>
+
+  <!-- AI & RETRIEVAL + CORE + ASYNC + DATA -->
+  <div class="band">
+    <div class="lbl">AI &amp; Retrieval</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>OpenAI</span>
+      <span class="chip live"><span class="d"></span>Gemini</span>
+      <span class="chip part"><span class="d"></span>Claude</span>
+      <span class="chip none"><span class="d"></span>Local models</span>
+      <span class="chip part"><span class="d"></span>RAG pipeline</span>
+      <span class="chip none"><span class="d"></span>Qdrant / pgvector <span class="risk">⚠</span></span>
+    </div>
+  </div>
+  <div class="band">
+    <div class="lbl">Core Business</div>
+    <div class="chips">
+      <span class="chip part"><span class="d"></span>Agents / tool-calling</span>
+      <span class="chip part"><span class="d"></span>Tools (actions/APIs)</span>
+      <span class="chip none"><span class="d"></span>Temporal workflows <span class="risk">⚠</span></span>
+    </div>
+  </div>
+  <div class="band">
+    <div class="lbl">Async Processing</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>Redis (cache/queue)</span>
+      <span class="chip part"><span class="d"></span>Celery (coded, not running in prod)</span>
+      <span class="chip none"><span class="d"></span>DLQ / retries / priorities</span>
+    </div>
+  </div>
+  <div class="band">
+    <div class="lbl">Data Layer</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>PostgreSQL on RDS</span>
+      <span class="chip live"><span class="d"></span>Redis cache</span>
+      <span class="chip part"><span class="d"></span>Documents = local SQLite → Drive backup</span>
+      <span class="chip none"><span class="d"></span>S3 documents / versioning / retention <span class="risk">⚠</span></span>
+    </div>
+  </div>
+
+  <!-- EVAL + OBS -->
+  <h2 class="sec">Cross-cutting</h2>
+  <div class="band">
+    <div class="lbl">Evaluation &amp; Quality</div>
+    <div class="chips">
+      <span class="chip part"><span class="d"></span>Pytest suite + CI</span>
+      <span class="chip none"><span class="d"></span>Eval harness (DeepEval/Ragas) <span class="risk">⚠</span></span>
+      <span class="chip none"><span class="d"></span>Promptfoo security tests</span>
+      <span class="chip none"><span class="d"></span>Quality gates (block deploy)</span>
+    </div>
+  </div>
+  <div class="band">
+    <div class="lbl">Observability</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>Sentry (errors) — new</span>
+      <span class="chip part"><span class="d"></span>Grafana / Loki (shared box)</span>
+      <span class="chip none"><span class="d"></span>Langfuse (LLM traces)</span>
+      <span class="chip none"><span class="d"></span>OpenTelemetry</span>
+    </div>
+  </div>
+  <div class="band">
+    <div class="lbl">DevOps &amp; Release</div>
+    <div class="chips">
+      <span class="chip part"><span class="d"></span>GitHub Actions (deploy gate broken → manual SSH)</span>
+      <span class="chip part"><span class="d"></span>Trivy scans</span>
+      <span class="chip part"><span class="d"></span>Feature flags (env vars)</span>
+      <span class="chip none"><span class="d"></span>Terraform (IaC)</span>
+      <span class="chip none"><span class="d"></span>Blue-green deploys</span>
+      <span class="chip none"><span class="d"></span>Unleash</span>
+    </div>
+  </div>
+  <div class="band">
+    <div class="lbl">Reliability &amp; DR</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>RDS automated backups / PITR (Postgres)</span>
+      <span class="chip live"><span class="d"></span>Document offsite backup (Drive) — new</span>
+      <span class="chip part"><span class="d"></span>Health check (/api/ping) + systemd restart</span>
+      <span class="chip none"><span class="d"></span>Multi-region backup <span class="risk">⚠</span></span>
+      <span class="chip none"><span class="d"></span>Defined RTO / RPO · auto-healing</span>
+    </div>
+  </div>
+
+  <!-- GOVERNANCE -->
+  <div class="band sidelayer">
+    <div class="lbl">Identity &amp; Governance</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>JWT auth (HttpOnly + CSRF)</span>
+      <span class="chip live"><span class="d"></span>PII scrubbing (Sentry) — new</span>
+      <span class="chip part"><span class="d"></span>Clerk OAuth (optional)</span>
+      <span class="chip part"><span class="d"></span>RBAC/ABAC (Phase 1, partly wired)</span>
+      <span class="chip part"><span class="d"></span>Audit logs</span>
+      <span class="chip none"><span class="d"></span>Tenant isolation (RLS) <span class="risk">⚠</span></span>
+      <span class="chip none"><span class="d"></span>Secrets mgmt (Vault/KMS) <span class="risk">⚠</span></span>
+    </div>
+  </div>
+  <div class="band sidelayer sec">
+    <div class="lbl">Security &amp; Compliance</div>
+    <div class="chips">
+      <span class="chip live"><span class="d"></span>DPDP erasure endpoint</span>
+      <span class="chip part"><span class="d"></span>Prompt-injection hardening</span>
+      <span class="chip part"><span class="d"></span>Input sanitization</span>
+      <span class="chip part"><span class="d"></span>Compliance logs</span>
+      <span class="chip none"><span class="d"></span>DLP &amp; redaction</span>
+    </div>
+  </div>
+
+  <!-- TRUTHS -->
+  <h2 class="sec">The honest headlines</h2>
+  <div class="truths">
+    <div class="truth good"><b>The product is real</b><p>Every core feature in the vision diagram's Application Layer is genuinely built and serving users.</p></div>
+    <div class="truth good"><b>The AI gateway is further along than it looks</b><p>Metering, token budgets and fallbacks are live — the backbone of the "measurably better AI" claim exists.</p></div>
+    <div class="truth watch"><b>Async is a single point of failure</b><p>Contract jobs run fire-and-forget in the one gunicorn worker. Celery is coded but not running; jobs are lost on restart.</p></div>
+    <div class="truth gap"><b>Documents were on one disk</b><p>No S3. The Document Hub is a local SQLite file; now backed up nightly off-box to Google Drive. S3 is still the proper end state.</p></div>
+    <div class="truth gap"><b>Tenant isolation is app-level only</b><p>No database RLS. Isolation depends on app checks (RBAC Phase 1 partly wired) — the IDOR class must be fully closed.</p></div>
+    <div class="truth watch"><b>Secrets sit in a plaintext env file</b><p>No Vault/KMS. Secrets live in /etc/lexamplify/backend.env on the box; several still pending rotation.</p></div>
+  </div>
+
+  <!-- ROADMAP -->
+  <h2 class="sec">Hardening roadmap — sequenced by risk × effort</h2>
+  <div class="road">
+    <div class="col p0">
+      <h3>P0 · Now <small>correctness &amp; security</small></h3>
+      <ul>
+        <li><b>Durable async jobs</b><p>Run real Celery workers (or a durable job store + restart recovery) so contract analysis survives a restart. Closes the top reliability risk.</p><span class="eff m">effort · M</span></li>
+        <li><b>Finish tenant isolation</b><p>Wire can_access/@requires across all object routes; close the IDOR class. App-level until RLS lands.</p><span class="eff m">effort · M</span></li>
+        <li><b>Secrets hygiene</b><p>Rotate the pending secrets, lock down backend.env, move toward SSM Parameter Store / Secrets Manager.</p><span class="eff s">effort · S→M</span></li>
+        <li><b>Backup verified</b><p>Document offsite backup is live (Drive). Add a monthly restore drill. <b>Done + drill.</b></p><span class="eff s">effort · S</span></li>
+      </ul>
+    </div>
+    <div class="col p1">
+      <h3>P1 · Next <small>reliability &amp; scale</small></h3>
+      <ul>
+        <li><b>Repair the CI deploy gate</b><p>Fix the Trivy tag + test-timeout so deploys stop being manual SSH. Removes a human-error outage source.</p><span class="eff s">effort · S</span></li>
+        <li><b>Real edge protection</b><p>Put Cloudflare (WAF + rate limiting + CDN) in front of the app, not just Turnstile on forms.</p><span class="eff s">effort · S→M</span></li>
+        <li><b>Documents → object storage</b><p>Move the Document Hub to S3/R2 with versioning + lifecycle; supersedes the Drive interim.</p><span class="eff m">effort · M</span></li>
+        <li><b>Observability depth</b><p>LexAmplify Grafana dashboards + alerts on the cost/latency already captured in ai_events.</p><span class="eff s">effort · S</span></li>
+      </ul>
+    </div>
+    <div class="col p2">
+      <h3>P2 · Platform maturity <small>the differentiator</small></h3>
+      <ul>
+        <li><b>Eval harness + quality gates</b><p>Promptfoo/Ragas on golden sets, gating deploys. This <i>is</i> the "measurably better AI" promise — strategic, not just hygiene.</p><span class="eff m">effort · M→L</span></li>
+        <li><b>RAG → pgvector / Qdrant</b><p>Proper vector store for retrieval quality and scale.</p><span class="eff m">effort · M</span></li>
+        <li><b>Zero-downtime + IaC</b><p>Blue-green deploys, Terraform, defined RTO/RPO, multi-region backup.</p><span class="eff m">effort · L</span></li>
+        <li><b>Managed flags &amp; tracing</b><p>Unleash, Langfuse/OTel, and Temporal only if workflow complexity grows.</p><span class="eff m">effort · L</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <footer>
+    <span>LexAmplify · as-built vs. target · grounded against the codebase on 4 Dec 2026.</span>
+    <span><span class="riskkey">⚠</span> items are in the vision diagram but not real today — label that diagram "target architecture" before any investor or security review.</span>
+  </footer>
+
+</div>
+</body>
+</html>

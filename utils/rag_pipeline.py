@@ -212,6 +212,16 @@ def ingest_document(document_id: int, case_id: int, user_id: int, text: str) -> 
     chunks = chunk_document_text(text)
     if not chunks:
         return 0
+    # Optional pgvector backend (flag-gated; default sqlite_json falls straight
+    # through to the legacy path below, unchanged). On any pgvector write error we
+    # fall through to SQLite so ingestion never silently loses data.
+    from utils import vector_store
+    if vector_store.active_backend() == "pgvector":
+        items = [(idx, ct, get_embedding(ct)) for idx, ct in enumerate(chunks)]
+        res = vector_store.upsert_chunks(user_id, case_id, document_id, items)
+        if res.get("written", 0) > 0 and not res.get("error"):
+            return res["written"]
+        # else: pgvector wrote nothing / errored -> fall back to SQLite below.
     conn = sqlite3.connect(os.path.join('instance', 'database.db'))
     c = conn.cursor()
     try:
@@ -248,6 +258,21 @@ def cosine_similarity(vec1: list[float], vec2: list[float]) -> float:
 
 def search_chunks(query: str, user_id: int, case_id: int = None, document_id: int = None, scope: str = "all_cases", top_k: int = 5) -> list[dict]:
     import sqlite3
+    # Optional pgvector backend: indexed cosine ANN search done in Postgres.
+    # If it returns hits, use them. If it returns NOTHING, fall through to the
+    # legacy SQLite scan below — ingest_document falls back to SQLite when a
+    # pgvector write fails or is skipped (e.g. a dim-mismatched embedding from a
+    # provider outage), so a doc may legitimately live only in SQLite; searching
+    # pgvector alone would make it permanently unretrievable. The embedding is
+    # computed once and reused for both. Default sqlite_json skips pgvector.
+    from utils import vector_store
+    query_emb = None
+    if vector_store.active_backend() == "pgvector":
+        query_emb = get_embedding(query)
+        hits = vector_store.query(query_emb, user_id, case_id, document_id, scope, top_k)
+        if hits:
+            return hits
+        # pgvector empty -> fall through to the SQLite scan (reusing query_emb).
     sql = "SELECT id, document_id, case_id, chunk_index, chunk_text, embedding FROM document_chunks WHERE user_id = ?"
     params = [user_id]
     if scope == "current_case" and case_id is not None:
@@ -273,7 +298,8 @@ def search_chunks(query: str, user_id: int, case_id: int = None, document_id: in
         conn.close()
     if not rows:
         return []
-    query_emb = get_embedding(query)
+    if query_emb is None:                      # not already computed by the pgvector path above
+        query_emb = get_embedding(query)
     scored_chunks = []
     for row in rows:
         try:
