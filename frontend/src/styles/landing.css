@@ -511,7 +511,7 @@
   /* Footer stacks: brand column over the link columns, which drop to two-up. */
   .lx-foot { padding: 48px 20px 24px; }
   .lx-foot__inner { grid-template-columns: 1fr; gap: 36px; }
-  .lx-foot__cols { gap: 28px 20px; }
+  .lx-foot__cols { grid-template-columns: 1fr 1fr; gap: 28px 20px; }
   .lx-foot__bar { margin-top: 32px; }
 }
 

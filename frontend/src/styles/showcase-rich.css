@@ -334,63 +334,61 @@
 @keyframes scFadeIn { from { opacity: 0; } to { opacity: 1; } }
 
 /* ============================================================
-   SHOWCASE — RESPONSIVE (tablet + phone)
-   The device scenes are a 120px-sidebar app-shell built for a ~440px
-   device, so they can't fit a phone at native size. Instead of
-   dropping the device, JS (FeatureShowcase.jsx) scales it to the
-   column width inside a clipping "stage", and here we PIN it to the
-   top so it morphs through all 14 scenes as the feature list scrolls
-   beneath — the desktop pinned-scroll experience, in one column.
-   Loaded AFTER landing-polish.css so these rules win the cascade.
+   SHOWCASE — RESPONSIVE (tablet + phone)   [authoritative mobile block]
+   The device scenes are a 120px-sidebar app-shell built at ~600px wide,
+   so scaling them into a phone column renders them microscopic and
+   unreadable. On mobile we DROP the pinned device + progress meter
+   entirely and present the 14 tools as a clean, legible card list —
+   mobile-first, not a shrunk desktop screenshot.
+   Loaded AFTER landing-polish.css + feature-showcase.css, so these rules
+   win the cascade (this is the single source of truth for mobile).
    ============================================================ */
 @media (max-width: 980px) {
-  .fshow { padding: 64px 18px 80px; }
-  .fshow__head { margin-bottom: 36px; padding-bottom: 28px; }
+  .fshow { padding: 64px 18px 72px; }
+  .fshow__head { margin-bottom: 36px; padding-bottom: 0; }
 
   .fshow__grid { display: block; }
 
-  /* opaque pinned header holding the scaled device + progress meter */
-  .fshow__pin {
-    position: sticky; top: 56px; z-index: 5;
-    align-self: auto;
-    background: var(--paper);
-    padding: 10px 0 14px;
-    margin-bottom: 10px;
-    border-bottom: 1px solid color-mix(in srgb, var(--rule) 70%, transparent);
-  }
+  /* the scaled device pane + progress meter are desktop-only */
+  .fshow__pin { display: none; }
 
-  /* scale stage — JS sets height + the device transform */
-  .fshow__stage { position: relative; width: 100%; overflow: hidden; }
-  .fshow__device {
-    width: 600px;              /* design width; JS scales to fit */
-    transform-origin: top left;
-    margin: 0;
-  }
-
-  /* feature list beneath — clean, dimmed-until-active text rows */
-  .fshow__list { display: block; }
+  /* feature list → readable card grid */
+  .fshow__list { display: grid; grid-template-columns: 1fr; gap: 14px; }
   .fshow__row {
     min-height: 0;
-    padding: 22px 2px;
-    border: 0; border-top: 1px solid var(--rule);
-    border-radius: 0; background: none; box-shadow: none;
-    opacity: .4;
-    transition: opacity .45s ease, transform .45s cubic-bezier(.4,.1,.1,1);
+    padding: 22px 20px;
+    border: 1px solid var(--rule); border-top: 1px solid var(--rule);
+    border-radius: 16px;
+    background: var(--paper-2);
+    box-shadow: var(--lx-shadow-1, 0 1px 2px rgba(26, 46, 34, .06));
+    opacity: 1;                 /* never dim — every card must read */
+    transition: none;
   }
-  .fshow__row:first-child { border-top: 0; }
-  .fshow__row::before { display: none; }
-  .fshow__row.is-on { opacity: 1; padding-left: 2px; }
-  .fshow__row:hover { transform: none; box-shadow: none; border-color: var(--rule); }
-  .fshow__num { margin-bottom: 8px; }
-  .fshow__t { font-size: 24px; }
-  .fshow__s { font-size: 14.5px; margin-top: 10px; max-width: none; }
-
-  /* meter sits under the scaled device on mobile too */
-  .fshow__meter { margin-top: 18px; }
+  .fshow__row:first-child { border-top: 1px solid var(--rule); }
+  .fshow__row::before { display: none; }   /* kill the scroll accent bar */
+  .fshow__row.is-on { opacity: 1; padding-left: 20px; }
+  .fshow__row:hover {
+    transform: none; border-color: var(--rule);
+    box-shadow: var(--lx-shadow-1, 0 1px 2px rgba(26, 46, 34, .06));
+  }
+  /* solid-ink titles on mobile (neutralize the desktop gradient-clip) */
+  .fshow__row .fshow__t,
+  .fshow__row.is-on .fshow__t {
+    background: none; -webkit-text-fill-color: var(--ink); color: var(--ink);
+    transform: none; font-size: 22px; line-height: 1.15;
+  }
+  .fshow__num {
+    display: inline-block; margin-bottom: 12px;
+    padding: 3px 11px; border: 1px solid var(--rule); border-radius: 999px;
+    background: var(--paper); color: var(--accent-ink);
+  }
+  .fshow__s { font-size: 15px; margin-top: 10px; max-width: none; }
 }
 
 @media (max-width: 560px) {
-  .fshow { padding: 52px 16px 68px; }
-  .fshow__pin { top: 52px; }
-  .fshow__t { font-size: 22px; }
+  .fshow { padding: 52px 16px 64px; }
+  .fshow__row { padding: 20px 18px; }
+  .fshow__row.is-on { padding-left: 18px; }
+  .fshow__row .fshow__t,
+  .fshow__row.is-on .fshow__t { font-size: 20px; }
 }
