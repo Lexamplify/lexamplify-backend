@@ -92,7 +92,7 @@ export default function Research() {
         <p className="ph__sub">Ask in plain language. Every answer is grounded in verifiable authority — search 50M+ judgments, statutes and rules.</p>
       </div>
 
-      <form className="lx-field" style={{ height: 60 }} onSubmit={(e) => { e.preventDefault(); runSearch(); }}>
+      <form className="lx-field lx-searchbar" style={{ height: 60 }} onSubmit={(e) => { e.preventDefault(); runSearch(); }}>
         <Ic.Search size={18} />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask a question of law…" disabled={loading} />
         <MicButton scope="form" spokenCommands={false} disabled={loading} />

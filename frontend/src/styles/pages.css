@@ -177,3 +177,31 @@ textarea.inp { height: auto; min-height: 90px; padding: 12px 14px; resize: verti
   .cr-ip-item { flex-wrap: wrap; row-gap: 10px; }
   .cr-ip-item .lx-item__body { flex: 1 1 100% !important; }
 }
+
+/* Any list row (.lx-item) carrying a trailing action group (a .lx-row of
+   buttons) crushed its title to a few chars on phones because the buttons held
+   the row width — e.g. Court Resources showed "Court 1" as "Co…". Let it wrap:
+   title + meta take a full line, the buttons drop beneath (aligned under the
+   text, past the icon). */
+@media (max-width: 640px) {
+  .lx-item:has(> .lx-row) { flex-wrap: wrap; row-gap: 10px; }
+  .lx-item:has(> .lx-row) .lx-item__body { flex: 1 1 100% !important; min-width: 0; }
+  .lx-item:has(> .lx-row) .lx-item__title { white-space: normal; }
+  .lx-item:has(> .lx-row) > .lx-row { margin-left: 52px; } /* icon (38) + gap (14) */
+}
+
+/* Search bars with an inline action button (.lx-searchbar = .lx-field + icon +
+   input + mic + submit) can't fit the submit on one 375px line — it clipped
+   ("Res…" on Research). Let the field wrap: input row stays on top, the submit
+   button drops to its own full-width row. height:auto overrides the inline 60. */
+@media (max-width: 560px) {
+  .lx-searchbar { height: auto !important; flex-wrap: wrap; padding-top: 10px; padding-bottom: 10px; row-gap: 10px; }
+  .lx-searchbar input { flex: 1 1 auto; min-width: 0; }
+  .lx-searchbar > button[type="submit"] { flex: 1 1 100%; justify-content: center; }
+}
+
+/* Scrolling tab strips (.tabs, e.g. Court Resources' 11 tabs) keep their
+   horizontal scroll on phones but hide the scrollbar track — the next tab
+   peeking past the edge is the affordance; the grey track just looked broken. */
+.tabs { scrollbar-width: none; -ms-overflow-style: none; }
+.tabs::-webkit-scrollbar { display: none; }
