@@ -486,3 +486,55 @@
 /* ── Shared keyframes ─────────────────────────────────── */
 @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+/* ============================================================
+   MOBILE / TABLET (≤980px) — drop the scaled desktop device.
+   The pinned mock is a 600px-wide workspace; scaled into a phone
+   column it reads as microscopic. On smaller screens we hide it
+   entirely and present the 14 tools as a clean, legible card
+   list in the same luxury language — mobile-first, not shrunk.
+   This block comes last so it wins on equal specificity.
+   ============================================================ */
+@media (max-width: 980px) {
+  .fshow { padding: 72px 20px; }
+  .fshow__head { margin-bottom: 40px; }
+  .fshow__sub { font-size: 15px; }
+
+  /* The scaled device pane + progress meter are desktop-only. */
+  .fshow__pin { display: none; }
+
+  .fshow__grid { gap: 0; }
+  .fshow__list { display: grid; grid-template-columns: 1fr; gap: 14px; }
+
+  .fshow__row {
+    min-height: 0;             /* kill the 44vh scroll-stage height */
+    opacity: 1;                /* never dim — every card must read */
+    padding: 22px 20px;
+    border-top: 0;             /* card borders replace the hairline */
+    background: var(--paper-2);
+    border: 1px solid var(--rule);
+    border-radius: 16px;
+    box-shadow: var(--lx-shadow-1, 0 1px 2px rgba(26, 46, 34, .06));
+  }
+  .fshow__row:first-child { border-top: 0; }
+
+  .fshow__num {
+    display: inline-block;
+    padding: 3px 11px;
+    margin-bottom: 12px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: var(--paper);
+    color: var(--accent-ink);
+  }
+  .fshow__t { font-size: 22px; line-height: 1.15; }
+  .fshow__s { margin-top: 10px; font-size: 15px; line-height: 1.6; max-width: none; }
+}
+
+/* Phones specifically — a touch tighter. */
+@media (max-width: 560px) {
+  .fshow { padding: 56px 16px; }
+  .fshow__h { font-size: clamp(26px, 8vw, 34px); }
+  .fshow__row { padding: 20px 18px; }
+  .fshow__t { font-size: 20px; }
+}
