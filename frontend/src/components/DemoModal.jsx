@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Turnstile from './Turnstile.jsx';
 import * as Ic from '../icons.jsx';
 
@@ -119,7 +120,12 @@ function DemoModal({ onClose }) {
   );
 }
 
-/** Mount once per page (inside Navbar). Opens on the global openDemo() event. */
+/**
+ * Mount once per page (inside Navbar). Opens on the global openDemo() event.
+ * Rendered through a portal into <body> so the fixed overlay anchors to the
+ * viewport, not to the nav header (a transformed ancestor would otherwise
+ * become its containing block and the modal would spill down the page).
+ */
 export default function DemoModalHost() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -127,6 +133,6 @@ export default function DemoModalHost() {
     window.addEventListener(OPEN_EVENT, handler);
     return () => window.removeEventListener(OPEN_EVENT, handler);
   }, []);
-  if (!open) return null;
-  return <DemoModal onClose={() => setOpen(false)} />;
+  if (!open || typeof document === 'undefined') return null;
+  return createPortal(<DemoModal onClose={() => setOpen(false)} />, document.body);
 }
