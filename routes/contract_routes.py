@@ -13,6 +13,7 @@ import json
 import difflib
 import uuid
 import threading
+import tempfile
 import time
 from flask import Blueprint, request, jsonify, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
@@ -847,6 +848,125 @@ def _diagnose_llm_failure(err):
     return None
 
 
+# ─── Uploaded-file analysis pipeline (extract → analyze → persist) ───
+# Factored out of the /analyze-file route so the SAME body runs whether it
+# is called in a background thread on the web process (legacy/fallback) or
+# inside a Celery worker task (scale mode — ANALYSIS_REQUIRE_CELERY). All
+# progress and the final result go through the shared on-disk job_store
+# (update_job), which the /stream SSE relays regardless of which process
+# produced them; persistence happens HERE so a worker run saves without the
+# web tier. The live-job slot is freed in `finally` in every path.
+#
+# No closures: every input is an explicit parameter so the function is
+# picklable-argument-free and identical across processes. The OCR gate is a
+# per-process semaphore, which is sufficient because the Celery worker runs
+# one analysis at a time (worker_prefetch_multiplier=1).
+_UPLOAD_STAGING_DIR = os.path.join(tempfile.gettempdir(), "lexamplify_uploads")
+
+
+def _stage_upload_bytes(job_id, data):
+    """Write the uploaded bytes to a shared staging path the Celery worker
+    (same box, same filesystem as job_store) can read. Returns the path, or
+    None on failure. The contract bytes travel via disk, never the broker."""
+    try:
+        os.makedirs(_UPLOAD_STAGING_DIR, exist_ok=True)
+        # job_id is `local_<uuid>` — filesystem-safe by construction.
+        path = os.path.join(_UPLOAD_STAGING_DIR, f"{job_id}.bin")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+    except Exception as e:  # noqa: BLE001
+        print(f"[analyze-file] staging write failed: {e}")
+        return None
+
+
+def _run_analyze_file_pipeline(*, data, filename, filetype, rule_book_text,
+                               scan_strategy, job_id, owner_id,
+                               firm_master_text, document_name, workspace_id):
+    """Extract text from `data` (OCR for scanned PDFs), run the same analysis
+    body /analyze uses, persist the result, and stream progress throughout.
+    Safe to call from a web background thread or a Celery worker."""
+    _hb_done = threading.Event()
+
+    def _heartbeat():
+        # Bump updated_at every 10s so the stall detector never kills a job
+        # that is mid-OCR (page callbacks can be >75s apart on the first run).
+        while not _hb_done.wait(10):
+            try:
+                update_job(job_id)
+            except Exception:
+                pass
+
+    def _progress_cb(done, total, stage_text):
+        # OCR page counter → overall 2–40% band (40–100% left for the LLM).
+        if total <= 0:
+            return
+        pct = 2 + int(38 * (done / total))
+        update_job(job_id, status="processing", progress=pct, stage=stage_text)
+
+    hb_thread = threading.Thread(target=_heartbeat, daemon=True, name=f"hb-{job_id[:10]}")
+    hb_thread.start()
+    try:
+        # 1. Extraction — raw bytes → text. Progress callback fires per OCR page.
+        if filetype == "txt":
+            full_text = decode_text(data)
+        elif _pdf_is_scanned(data, filetype):
+            # Scanned PDF → OCR-heavy. Serialize through the global gate so two
+            # scans never fight over the CPU; a second scan shows "Queued".
+            got = _OCR_GATE.acquire(blocking=False)
+            if not got:
+                update_job(job_id, status="processing", progress=2,
+                           stage="Queued — waiting for the review ahead to finish…")
+                _OCR_GATE.acquire()
+            try:
+                update_job(job_id, status="processing", progress=2, stage=f"Reading {filename}…")
+                full_text = extract_text_for_summary(data, filetype, progress_cb=_progress_cb)
+            finally:
+                _OCR_GATE.release()
+        else:
+            # Digital PDF / DOCX — fast, no OCR, never blocked.
+            full_text = extract_text_for_summary(data, filetype, progress_cb=_progress_cb)
+        if not full_text or not full_text.strip():
+            _fail_job(job_id, message="No readable text found. If this is a scanned image, try a text-based PDF or Word file instead.")
+            return
+        _max_chars = int(os.getenv("ANALYSIS_MAX_INPUT_CHARS", "2000000"))
+        if len(full_text) > _max_chars:
+            pages_est = len(full_text) // 2000
+            _fail_job(job_id, message=(
+                f"This contract is roughly {pages_est} pages ({len(full_text):,} characters). "
+                f"The analyzer handles up to ~1000 pages per upload. Split and analyse separately."
+            ))
+            return
+
+        # 2. Analysis — hand off to the same body /analyze uses. progress_scale
+        # stretches the task's 5–95% into 40–98% so the bar never jumps back.
+        update_job(job_id, status="processing", progress=40, stage="Starting the review…",
+                   progress_scale=[40, 98])
+        from tasks.contract_tasks import analyze_contract_task, JobCancelled
+        try:
+            res = analyze_contract_task(full_text, rule_book_text, scan_strategy,
+                                        job_id=job_id, firm_master_text=firm_master_text)
+            job = update_job(job_id, status="complete", progress=100, stage="Complete",
+                             results=res, result=res, error=None)
+            LOCAL_JOBS[job_id] = job
+            try:
+                _save_contract_analysis(owner_id, job_id, full_text, res, scan_strategy,
+                                        document_name=document_name, workspace_id=workspace_id)
+            except Exception as save_exc:
+                print(f"[analyze-file] DB persist failed (results still in memory): {save_exc}")
+        except JobCancelled:
+            _fail_job(job_id, message="You cancelled this analysis. Nothing was checked.")
+    except Exception as err:  # noqa: BLE001
+        print(f"[analyze-file] job {job_id} failed: {err}")
+        import traceback; traceback.print_exc()
+        msg = _diagnose_llm_failure(err) or "The analysis could not be completed. Please try again."
+        _fail_job(job_id, message=msg)
+    finally:
+        _hb_done.set()           # stop the heartbeat
+        LOCAL_JOBS.pop(job_id, None)
+        _lj.live_job_remove(job_id)
+
+
 # ─── /analyze-file — one call, immediate job_id, OCR in background ───
 # Before this endpoint existed the frontend had to POST /extract-text,
 # wait for the (potentially multi-minute) OCR to return the text, and
@@ -957,40 +1077,12 @@ def analyze_file():
     save_local_job(job_id, initial_job)
     LOCAL_JOBS[job_id] = initial_job
 
-    def _progress_cb(done, total, stage_text):
-        """Called from inside extract_text_for_summary → ocr_pdf_bytes
-        once per OCR page. Maps the OCR page counter into the overall
-        progress band 2–40% (OCR), leaving 40–100% for the LLM analysis
-        stage, which calls report() with its own 15–95 range."""
-        if total <= 0:
-            return
-        pct = 2 + int(38 * (done / total))
-        update_job(job_id, status="processing", progress=pct, stage=stage_text)
-
-    # Heartbeat: a job is judged "stalled" when its updated_at is older
-    # than ANALYSIS_STALE_SECONDS (75s). During OCR the only heartbeat
-    # was a completed-page callback — but the FIRST OCR batch pays the
-    # one-time RapidOCR model download + load, and a slow page can take
-    # tens of seconds, so the gap between page callbacks routinely blew
-    # past 75s and the stall detector KILLED a job that was working fine
-    # ("stopped responding at 2%"). This daemon bumps updated_at every
-    # 10s for the whole run, decoupling liveness from OCR page cadence.
-    _hb_done = threading.Event()
-
-    def _heartbeat():
-        while not _hb_done.wait(10):
-            try:
-                update_job(job_id)   # no kwargs → just refreshes updated_at
-            except Exception:
-                pass
-
-    # Resolve the firm master checklist text HERE on the request thread
-    # (Flask app context is only valid in this scope). The background
-    # _run thread doesn't have it, so if we did the lookup there,
-    # current_app.extensions would throw and the matcher would get an
-    # empty string — which is exactly why the Firm rule badge wasn't
-    # firing even though all the plumbing was in place.
-    _firm_master_text_outer = ""
+    # Resolve the firm master checklist text HERE on the request thread —
+    # it needs the Flask request/app context (lpms_db_path extension). Both
+    # the Celery task and the in-process fallback receive it as a plain arg,
+    # so neither has to do the lookup without context (which silently
+    # returned '' and starved the firm-rule matcher).
+    firm_master_text = ""
     try:
         from utils.contract_checklist import get_firm_master as _gfm
         import sqlite3 as _sqlite3
@@ -1001,91 +1093,95 @@ def analyze_file():
             (owner_id,),
         ).fetchone()
         _c_outer.close()
-        _firm_master_text_outer = _gfm(int(_r_outer[0])) if _r_outer else ""
-        print(f"[analyze-file] firm_master_text resolved: firm_id={_r_outer[0] if _r_outer else None}, len={len(_firm_master_text_outer)}")
+        firm_master_text = _gfm(int(_r_outer[0])) if _r_outer else ""
+        print(f"[analyze-file] firm_master_text resolved: firm_id={_r_outer[0] if _r_outer else None}, len={len(firm_master_text)}")
     except Exception as _e:
         print(f"[analyze-file] firm_master lookup failed: {_e}")
-        _firm_master_text_outer = ""
+        firm_master_text = ""
 
-    def _run():
-        hb_thread = threading.Thread(target=_heartbeat, daemon=True, name=f"hb-{job_id[:10]}")
-        hb_thread.start()
-        try:
-            # 1. Extraction — raw bytes → text. Progress callback fires per OCR page.
-            if filetype == "txt":
-                full_text = decode_text(data)
-            elif _pdf_is_scanned(data, filetype):
-                # Scanned PDF → OCR-heavy. Serialize through the global
-                # gate so two scans never fight over the CPU. If another
-                # scan holds the gate, show a Queued state until it frees.
-                got = _OCR_GATE.acquire(blocking=False)
-                if not got:
-                    update_job(job_id, status="processing", progress=2,
-                               stage="Queued — waiting for the review ahead to finish…")
-                    _OCR_GATE.acquire()   # block until the gate is free
-                try:
-                    update_job(job_id, status="processing", progress=2, stage=f"Reading {filename}…")
-                    full_text = extract_text_for_summary(data, filetype, progress_cb=_progress_cb)
-                finally:
-                    _OCR_GATE.release()
-            else:
-                # Digital PDF / DOCX — fast, no OCR, never blocked.
-                full_text = extract_text_for_summary(data, filetype, progress_cb=_progress_cb)
-            if not full_text or not full_text.strip():
-                _fail_job(job_id, message="No readable text found. If this is a scanned image, try a text-based PDF or Word file instead.")
-                return
-            _max_chars = int(os.getenv("ANALYSIS_MAX_INPUT_CHARS", "2000000"))
-            if len(full_text) > _max_chars:
-                pages_est = len(full_text) // 2000
-                _fail_job(job_id, message=(
-                    f"This contract is roughly {pages_est} pages ({len(full_text):,} characters). "
-                    f"The analyzer handles up to ~1000 pages per upload. Split and analyse separately."
-                ))
-                return
+    document_name = f.filename or filename
 
-            # 2. Analysis — hand off to the same body /analyze uses, so a
-            # future change to the LLM pipeline doesn't need a two-site
-            # update. Set progress_scale so the task's own 5–95% range
-            # stretches into 40–98%, meaning the progress bar NEVER
-            # jumps backwards when the task's first report() lands.
-            update_job(job_id, status="processing", progress=40, stage="Starting the review…",
-                       progress_scale=[40, 98])
-            from tasks.contract_tasks import analyze_contract_task, JobCancelled
-            # Use the firm_master_text resolved ABOVE on the request
-            # thread via closure — doing the lookup here (background
-            # thread, no Flask app context) silently returned '' and
-            # starved the firm-rule matcher.
-            try:
-                res = analyze_contract_task(full_text, rule_book_text, scan_strategy,
-                                            job_id=job_id, firm_master_text=_firm_master_text_outer)
-                job = update_job(job_id, status="complete", progress=100, stage="Complete",
-                                 results=res, result=res, error=None)
-                LOCAL_JOBS[job_id] = job
-                try:
-                    # Thread the real uploaded filename through so the Past
-                    # Reviews list shows 'Master Draft Agreement P2P.docx'
-                    # instead of the generic 'Contract analysis'.
-                    _save_contract_analysis(owner_id, job_id, full_text, res, scan_strategy,
-                                            document_name=(f.filename or filename))
-                except Exception as save_exc:
-                    print(f"[analyze-file] DB persist failed (results still in memory): {save_exc}")
-            except JobCancelled:
-                _fail_job(job_id, message="You cancelled this analysis. Nothing was checked.")
-        except Exception as err:  # noqa: BLE001
-            print(f"[analyze-file] job {job_id} failed: {err}")
-            import traceback; traceback.print_exc()
-            msg = _diagnose_llm_failure(err) or "The analysis could not be completed. Please try again."
-            _fail_job(job_id, message=msg)
-        finally:
-            _hb_done.set()           # stop the heartbeat
-            LOCAL_JOBS.pop(job_id, None)
+    # ── Prefer the Celery worker (scale mode) ────────────────────────────
+    # Running the CPU-bound OCR/analysis on a worker instead of the web
+    # process is the prerequisite for the gevent SSE worker that lifts the
+    # concurrency ceiling (deploy/aws/GEVENT_ROLLOUT.md §3). The contract
+    # BYTES go to a shared staging file the worker reads — never the broker;
+    # only small metadata travels as task args. Mirrors /analyze's dispatch:
+    # fast broker socket probe + a worker-alive ping, then apply_async. If no
+    # worker answers we fall back to the in-process thread — UNLESS
+    # ANALYSIS_REQUIRE_CELERY is set, in which case we refuse the in-process
+    # run and fail soft (503), exactly like /analyze.
+    try:
+        import socket
+        broker_url = current_app.config.get('CELERY_BROKER_URL', 'redis://localhost:6379/0')
+        host, port = 'localhost', 6379
+        if 'redis://' in broker_url:
+            parts = broker_url.split('redis://')[1].split('/')[0].split(':')
+            if len(parts) >= 1 and parts[0]:
+                host = parts[0]
+            if len(parts) >= 2:
+                port = int(parts[1])
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(0.1)
+        s.connect((host, port))
+        s.close()
+        if not _celery_worker_alive():
+            raise RuntimeError("no Celery worker is answering")
+
+        staged_path = _stage_upload_bytes(job_id, data)
+        if not staged_path:
+            raise RuntimeError("could not stage upload for the worker")
+
+        # The job runs in the worker process, not here — clear worker_pid so
+        # the web tier's stale-detector relies on the heartbeat (updated_at),
+        # letting the job survive a web-tier restart instead of being wrongly
+        # marked "restarted" because the recorded pid vanished.
+        initial_job["worker_pid"] = None
+        save_local_job(job_id, initial_job)
+
+        from tasks.contract_tasks import analyze_file_task
+        analyze_file_task.apply_async(args=(
+            staged_path, filename, filetype, rule_book_text, scan_strategy,
+            job_id, owner_id, firm_master_text, document_name, active_ws,
+        ), retry=False)
+        print(f"[analyze-file] job {job_id[:14]} dispatched to Celery ({filename}, {len(data)/1e6:.1f} MB)")
+        return jsonify({
+            "job_id": job_id, "status": "QUEUED",
+            "document_name": document_name,
+            "scan_strategy": scan_strategy,
+            "status_url": f"/api/contract/stream/{job_id}",
+        }), 202
+    except Exception as e:  # noqa: BLE001 — broker unreachable / no worker
+        if _analysis_requires_celery():
+            print(f"[analyze-file] Celery unavailable and ANALYSIS_REQUIRE_CELERY set — refusing in-process run: {e}")
             _lj.live_job_remove(job_id)
+            try:
+                os.remove(os.path.join(_UPLOAD_STAGING_DIR, f"{job_id}.bin"))
+            except OSError:
+                pass
+            update_job(job_id, status="failed", progress=0, stage="Failed",
+                       error="The analysis service is starting up. Your document is saved — please try again in a moment.")
+            return jsonify({"error": True, "code": "WORKER_UNAVAILABLE",
+                            "message": "The analysis service is starting up. Your document is saved — please try again in a moment."}), 503
+        print(f"[analyze-file] Celery not usable, running in this server: {e}")
 
-    print(f"[analyze-file] job {job_id[:14]} queued ({filename}, {len(data)/1e6:.1f} MB)")
+    # ── In-process fallback (default) ────────────────────────────────────
+    # No worker and ANALYSIS_REQUIRE_CELERY unset: run the SAME pipeline in a
+    # background thread on the web process, as before. This is the exact path
+    # the gevent rollout removes by setting ANALYSIS_REQUIRE_CELERY=1.
+    def _run():
+        _run_analyze_file_pipeline(
+            data=data, filename=filename, filetype=filetype,
+            rule_book_text=rule_book_text, scan_strategy=scan_strategy,
+            job_id=job_id, owner_id=owner_id, firm_master_text=firm_master_text,
+            document_name=document_name, workspace_id=active_ws,
+        )
+
+    print(f"[analyze-file] job {job_id[:14]} queued in-process ({filename}, {len(data)/1e6:.1f} MB)")
     threading.Thread(target=_run, daemon=True, name=f"analyze-file-{job_id[:14]}").start()
     return jsonify({
         "job_id": job_id, "status": "QUEUED",
-        "document_name": f.filename or filename,
+        "document_name": document_name,
         "scan_strategy": scan_strategy,
         "status_url": f"/api/contract/stream/{job_id}",
     }), 202
@@ -2821,7 +2917,15 @@ def _analyses_conn():
     return conn
 
 
-def _save_contract_analysis(owner_user_id, job_id, raw_text, results, scan_strategy, document_name=None):
+def _save_contract_analysis(owner_user_id, job_id, raw_text, results, scan_strategy, document_name=None,
+                            workspace_id="__request__"):
+    """Persist a finished analysis. `workspace_id` defaults to the sentinel
+    "__request__", meaning "resolve it from the current request" (the
+    original behaviour). A background thread or Celery worker has no request
+    context, so current_workspace_id() would silently return None and the
+    row would lose workspace scoping — callers off the request thread pass
+    the id they resolved ON the request thread instead. Pass None to force
+    an unscoped (legacy) row explicitly."""
     import json as _json
     from utils.workspace_scope import current_workspace_id
     if owner_user_id is None:
@@ -2837,11 +2941,14 @@ def _save_contract_analysis(owner_user_id, job_id, raw_text, results, scan_strat
     # Phase 4 scoping: stamp new rows with the active workspace. Older rows
     # keep workspace_id = NULL and remain visible in every workspace until
     # Phase 7 migrates them. Reads using the active workspace see both.
-    ws_id = None
-    try:
-        ws_id = current_workspace_id()
-    except Exception:
-        pass
+    if workspace_id == "__request__":
+        ws_id = None
+        try:
+            ws_id = current_workspace_id()
+        except Exception:
+            pass
+    else:
+        ws_id = workspace_id
     conn = _analyses_conn()
     try:
         conn.execute(

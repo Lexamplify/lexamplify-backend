@@ -820,3 +820,61 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
             ),
         },
     }
+
+
+@shared_task(bind=True)
+def analyze_file_task(self, staged_path, filename, filetype, rule_book_text,
+                      scan_strategy, job_id, owner_id, firm_master_text,
+                      document_name, workspace_id=None):
+    """Worker-side counterpart of the /analyze-file route's in-process thread.
+
+    Reads the uploaded bytes from the shared staging path (written by the web
+    tier — contract bytes never travel through the broker), then runs the exact
+    same extract → analyze → persist pipeline the route uses. Progress and the
+    final result flow through the shared on-disk job_store, which the /stream SSE
+    relays, so the browser sees identical behaviour whether the work ran on the
+    web process or here. Persistence happens inside the pipeline (direct sqlite,
+    no app context needed), and the FlaskTask wrapper gives app context anyway.
+
+    Moving this off the web process is the §3 prerequisite in GEVENT_ROLLOUT.md:
+    with ANALYSIS_REQUIRE_CELERY=1 the route stops running OCR/analysis
+    in-process, which is what makes the gevent SSE worker safe.
+    """
+    # Deferred import — routes.contract_routes dispatches this task via a
+    # deferred import too, so neither module needs the other fully loaded
+    # (see this module's header note on the circular-import avoidance).
+    from routes.contract_routes import _run_analyze_file_pipeline
+    from utils.job_store import update_job
+
+    try:
+        with open(staged_path, "rb") as fh:
+            data = fh.read()
+    except Exception as e:  # noqa: BLE001 — staging file missing/unreadable
+        print(f"[analyze_file_task] could not read staged upload {staged_path}: {e}")
+        # Fail the job so the stream/stall-detector doesn't leave it spinning;
+        # also free the cross-worker slot the web tier reserved.
+        try:
+            update_job(job_id, status="failed", progress=0, stage="Failed",
+                       error="The uploaded file could not be read for analysis. Please try again.")
+        except Exception:
+            pass
+        try:
+            from utils import scale_cache as _lj
+            _lj.live_job_remove(job_id)
+        except Exception:
+            pass
+        return
+
+    try:
+        _run_analyze_file_pipeline(
+            data=data, filename=filename, filetype=filetype,
+            rule_book_text=rule_book_text, scan_strategy=scan_strategy,
+            job_id=job_id, owner_id=owner_id, firm_master_text=firm_master_text,
+            document_name=document_name, workspace_id=workspace_id,
+        )
+    finally:
+        # The contract bytes must not linger on disk once analysis is done.
+        try:
+            os.remove(staged_path)
+        except OSError:
+            pass
