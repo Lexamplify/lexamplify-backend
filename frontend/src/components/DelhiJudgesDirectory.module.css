@@ -270,3 +270,18 @@
 .copyLinkBtn:hover {
   background: var(--bg-hover, #F1F5F9);
 }
+
+/* Mobile: the card grid's 360px track min exceeds a phone's usable width,
+   forcing horizontal scroll — collapse to a single column (mirrors the
+   DelhiHighCourtJudges sibling). */
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .searchInputContainer {
+    min-width: 0;
+  }
+  .emailLink {
+    max-width: 160px;
+  }
+}
