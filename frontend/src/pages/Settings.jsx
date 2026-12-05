@@ -1075,6 +1075,124 @@ function AddMemberModal({ onClose, onSaved }) {
 }
 
 /** Edit a member — change role or deactivate. */
+const GRANT_LEVEL_LABEL = { view: 'Can view', edit: 'Can view & edit' };
+
+/* Per-resource access (granular grants): hand ONE member view/edit on a single
+ * case, on top of their role — for a case they wouldn't normally see, or edit
+ * rights on one they can only view. Backed by GET/POST/DELETE
+ * /api/practice/members/:id/grants (routes/lpms_core.py, perm=manage_team) and
+ * utils/resource_grants.py. Senior-only by construction — only a Senior ever
+ * opens the Edit modal. Enforced live by can_access() when RESOURCE_GRANTS_ENABLED
+ * (default on). */
+function MemberGrantsSection({ member }) {
+  const [grants, setGrants] = useState(null);   // null = loading
+  const [cases, setCases] = useState([]);
+  const [rid, setRid] = useState('');
+  const [level, setLevel] = useState('view');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    const [gr, cr] = await Promise.all([
+      fetch(`${API_BASE}/api/practice/members/${member.id}/grants`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : { grants: [] })).catch(() => ({ grants: [] })),
+      fetch(`${API_BASE}/api/practice/cases?per_page=200&sort=updated`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : { cases: [] })).catch(() => ({ cases: [] })),
+    ]);
+    setGrants(Array.isArray(gr.grants) ? gr.grants : []);
+    setCases(Array.isArray(cr.cases) ? cr.cases : (cr.items || []));
+  }, [member.id]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const grantedCaseIds = new Set((grants || [])
+    .filter((g) => g.resource_type === 'lpms_case').map((g) => String(g.resource_id)));
+  const pickable = cases.filter((c) => !grantedCaseIds.has(String(c.id)));
+
+  const add = async () => {
+    if (!rid) { setErr('Choose a case to share.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/members/${member.id}/grants`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify({ resource_type: 'lpms_case', resource_id: Number(rid), level }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Could not grant access.');
+      setRid(''); setLevel('view'); await load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const remove = async (g) => {
+    setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/members/${member.id}/grants`, {
+        method: 'DELETE', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify({ resource_type: g.resource_type, resource_id: g.resource_id }),
+      });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.message || 'Could not remove access.'); }
+      await load();
+    } catch (e) { setErr(e.message); }
+  };
+
+  return (
+    <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--rule)' }}>
+      <div style={{ fontWeight: 600, fontSize: 14 }}>Case access</div>
+      <div className="lx-muted" style={{ fontSize: 12.5, marginBottom: 10 }}>
+        Give {member.name || 'this member'} access to a specific case on top of their role — a case
+        they wouldn't normally see, or edit rights on one they can only view.
+      </div>
+      {err && <div role="alert" style={{ marginBottom: 10, color: 'var(--risk)', fontSize: 12.5 }}>{err}</div>}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 12 }}>
+        <div style={{ flex: '1 1 180px' }}>
+          <label className="lbl">Case</label>
+          <select className="inp" value={rid} onChange={(e) => setRid(e.target.value)}
+                  disabled={busy || !cases.length} style={{ background: 'var(--bg-card)' }}>
+            <option value="">{cases.length ? 'Choose a case…' : 'No cases yet'}</option>
+            {pickable.map((c) => (
+              <option key={c.id} value={c.id}>{c.case_no ? `${c.case_no} — ` : ''}{c.title || `Case #${c.id}`}</option>
+            ))}
+          </select>
+        </div>
+        <div style={{ flex: '0 0 150px' }}>
+          <label className="lbl">Access</label>
+          <select className="inp" value={level} onChange={(e) => setLevel(e.target.value)}
+                  disabled={busy} style={{ background: 'var(--bg-card)' }}>
+            <option value="view">Can view</option>
+            <option value="edit">Can view & edit</option>
+          </select>
+        </div>
+        <button type="button" className="lx-btn lx-btn--primary lx-btn--sm" onClick={add} disabled={busy || !rid}>
+          {busy ? 'Granting…' : 'Grant'}
+        </button>
+      </div>
+      {grants === null ? (
+        <div className="lx-muted" style={{ fontSize: 12.5 }}>Loading access…</div>
+      ) : grants.length ? (
+        <div className="lx-list">
+          {grants.map((g) => (
+            <div key={`${g.resource_type}:${g.resource_id}`} className="lx-item" style={{ padding: '10px 2px' }}>
+              <div className="lx-item__body" style={{ minWidth: 0 }}>
+                <div className="lx-item__title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {g.resource_title || `Case #${g.resource_id}`}
+                </div>
+                <div className="lx-item__meta">{GRANT_LEVEL_LABEL[g.level] || g.level}</div>
+              </div>
+              <button type="button" className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => remove(g)}>Remove</button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="lx-muted" style={{ fontSize: 12.5 }}>
+          No extra access granted. {member.name || 'They'} sees only what their role allows.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EditMemberModal({ member, onClose, onSaved }) {
   const [role, setRole] = useState(member.role);
   const [active, setActive] = useState(member.active !== false);
@@ -1139,6 +1257,7 @@ function EditMemberModal({ member, onClose, onSaved }) {
           }} />
         </button>
       </div>
+      {member.active !== false && <MemberGrantsSection member={member} />}
     </Modal>
   );
 }
