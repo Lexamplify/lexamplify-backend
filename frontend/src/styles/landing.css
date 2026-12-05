@@ -366,6 +366,8 @@
   text-decoration: none; font-family: var(--font-mono);
   font-size: 12px; letter-spacing: .18em; text-transform: uppercase;
   transition: color .2s;
+  /* also rendered as a <button> (opens the demo modal) — reset native chrome */
+  background: none; border: 0; padding: 0; cursor: pointer;
 }
 .lx-finalcta__link:hover { color: var(--accent); }
 .lx-finalcta__foot {
@@ -375,26 +377,125 @@
 }
 
 /* ── Footer ───────────────────────────────────────────────── */
-.lx-landing-foot {
+.lx-foot {
   background: var(--paper-2); border-top: 1px solid var(--rule);
-  padding: 32px;
+  padding: 64px 32px 28px;
 }
-.lx-landing-foot__inner {
+.lx-foot__inner {
   max-width: 1200px; margin: 0 auto;
-  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+  display: grid; grid-template-columns: 1.4fr 2fr; gap: 56px;
+  align-items: start;
 }
-.lx-landing-foot__links {
-  margin-left: auto; display: flex; gap: 22px; flex-wrap: wrap;
+.lx-foot__brandcol { max-width: 380px; }
+.lx-foot__brandcol .lx-landing-brand { margin-bottom: 16px; }
+.lx-foot__blurb {
+  font-size: 14px; line-height: 1.75; color: var(--ink-soft); margin: 0 0 22px;
 }
-.lx-landing-foot__links a {
-  color: var(--ink-soft); text-decoration: none; font-size: 13px;
+.lx-foot__cols {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px;
 }
-.lx-landing-foot__links a:hover { color: var(--accent-ink); }
-.lx-landing-foot__meta {
-  width: 100%; margin-top: 16px; padding-top: 16px;
+.lx-foot__col { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.lx-foot__col h4 {
+  margin: 0 0 4px; font-family: var(--font-mono);
+  font-size: 11px; letter-spacing: .16em; text-transform: uppercase;
+  color: var(--muted); font-weight: 600;
+}
+.lx-foot__col a,
+.lx-foot__linkbtn {
+  color: var(--ink-soft); text-decoration: none; font-size: 13.5px;
+  background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
+  font: inherit; text-align: left; transition: color .15s ease;
+}
+.lx-foot__col a:hover,
+.lx-foot__linkbtn:hover { color: var(--accent-ink); }
+.lx-foot__bar {
+  max-width: 1200px; margin: 48px auto 0; padding-top: 22px;
   border-top: 1px solid var(--rule);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   font-size: 12px; color: var(--muted); letter-spacing: .04em;
 }
+.lx-foot__sep { color: var(--rule); }
+
+/* ── Hero sign-in text link (under the split-hero CTAs) ───── */
+.lx-hero__signin { margin-top: 16px; font-size: 14px; color: var(--ink-soft); }
+.lx-hero__signin a { color: var(--accent-ink); text-decoration: none; font-weight: 600; }
+.lx-hero__signin a:hover { text-decoration: underline; }
+
+/* ── Book-a-demo modal (lx-demo) ──────────────────────────── */
+.lx-demo {
+  position: fixed; inset: 0; z-index: 3000;
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.lx-demo__scrim {
+  position: absolute; inset: 0;
+  background: color-mix(in srgb, var(--ink) 55%, transparent);
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  animation: lxDemoFade .25s ease;
+}
+.lx-demo__card {
+  position: relative; z-index: 1;
+  width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto;
+  background: var(--paper); border: 1px solid var(--rule);
+  border-radius: 20px; box-shadow: 0 30px 80px rgba(26, 46, 34, .28);
+  padding: 32px 32px 28px;
+  animation: lxDemoRise .3s cubic-bezier(.2, .7, .3, 1);
+}
+.lx-demo__x {
+  position: absolute; top: 14px; right: 16px;
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid var(--rule); background: var(--paper);
+  color: var(--ink-soft); font-size: 20px; line-height: 1; cursor: pointer;
+  transition: border-color .15s, color .15s;
+}
+.lx-demo__x:hover { border-color: var(--accent); color: var(--accent-ink); }
+.lx-demo__head { margin-bottom: 20px; padding-right: 36px; }
+.lx-demo__h {
+  font-family: var(--font-serif); font-weight: 600;
+  font-size: 26px; line-height: 1.12; color: var(--ink); margin: 12px 0 0;
+}
+.lx-demo__h em { font-style: italic; color: var(--accent-ink); }
+.lx-demo__sub { margin: 10px 0 0; font-size: 14.5px; line-height: 1.6; color: var(--ink-soft); }
+.lx-demo__form { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.lx-demo__field { display: flex; flex-direction: column; gap: 6px; }
+.lx-demo__field--full { grid-column: 1 / -1; }
+.lx-demo__field > span {
+  font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--muted); font-family: var(--font-mono);
+}
+.lx-demo__field i { color: var(--accent-ink); font-style: normal; }
+.lx-demo__field input,
+.lx-demo__field select,
+.lx-demo__field textarea {
+  width: 100%; box-sizing: border-box;
+  padding: 11px 13px; border: 1px solid var(--rule); border-radius: 10px;
+  background: var(--paper-2); color: var(--ink);
+  font-family: inherit; font-size: 14px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.lx-demo__field textarea { resize: vertical; min-height: 64px; }
+.lx-demo__field input:focus,
+.lx-demo__field select:focus,
+.lx-demo__field textarea:focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.lx-demo__err { grid-column: 1 / -1; margin: 0; font-size: 13px; color: #b42318; }
+.lx-demo__submit { grid-column: 1 / -1; margin-top: 2px; }
+.lx-demo__submit .lx-btn { width: 100%; justify-content: center; height: 48px; }
+.lx-demo__note {
+  grid-column: 1 / -1; margin: 2px 0 0; text-align: center;
+  font-size: 12px; color: var(--muted);
+}
+.lx-demo__done { text-align: center; padding: 20px 6px 10px; }
+.lx-demo__seal {
+  width: 56px; height: 56px; margin: 0 auto 16px;
+  display: grid; place-items: center; border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, var(--paper));
+  border: 1px solid var(--accent); color: var(--accent-ink); font-size: 26px;
+}
+.lx-demo__done .lx-btn { margin-top: 20px; }
+@keyframes lxDemoFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes lxDemoRise { from { opacity: 0; transform: translateY(16px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
 /* ── Mobile-first spacing + layout (phones) ───────────────── */
 @media (max-width: 640px) {
@@ -407,9 +508,20 @@
   .lx-india,
   .lx-finalcta { padding: 72px 20px; }
   .lx-section__head { margin-bottom: 36px; }
-  /* Footer stacks; the link row wraps instead of forcing a 480px line that
-     overflowed the viewport. */
-  .lx-landing-foot { padding: 28px 20px; }
-  .lx-landing-foot__inner { flex-direction: column; align-items: flex-start; gap: 16px; }
-  .lx-landing-foot__links { margin-left: 0; gap: 12px 18px; }
+  /* Footer stacks: brand column over the link columns, which drop to two-up. */
+  .lx-foot { padding: 48px 20px 24px; }
+  .lx-foot__inner { grid-template-columns: 1fr; gap: 36px; }
+  .lx-foot__cols { gap: 28px 20px; }
+  .lx-foot__bar { margin-top: 32px; }
+}
+
+/* Demo modal becomes a bottom sheet on phones — single-column, thumb-reachable. */
+@media (max-width: 560px) {
+  .lx-demo { padding: 0; align-items: flex-end; }
+  .lx-demo__card {
+    max-width: 100%; max-height: 92vh;
+    border-radius: 20px 20px 0 0; padding: 26px 20px calc(22px + env(safe-area-inset-bottom));
+  }
+  .lx-demo__form { grid-template-columns: 1fr; }
+  .lx-demo__h { font-size: 22px; }
 }

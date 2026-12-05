@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
 import BrandMark from '../components/BrandMark.jsx';
+import DemoModalHost, { openDemo } from '../components/DemoModal.jsx';
 import FeatureShowcase from './FeatureShowcase.jsx';
 import HeroFilm from './HeroFilm.jsx';
 
@@ -73,6 +74,7 @@ export function Navbar() {
         </nav>
         <div className="lx-landing-nav__cta">
           <Link to="/login" className="lx-btn lx-btn--ghost lx-btn--sm">Sign in</Link>
+          <button type="button" className="lx-btn lx-btn--ghost lx-btn--sm" onClick={openDemo}>Book a demo</button>
           <Link to="/signup" className="lx-btn lx-btn--gold lx-btn--sm">Start free</Link>
         </div>
         <button
@@ -91,9 +93,11 @@ export function Navbar() {
           <Link to="/how">How it works</Link>
           <Link to="/faq">FAQ</Link>
           <Link to="/login" className="lx-btn lx-btn--ghost">Sign in</Link>
+          <button type="button" className="lx-btn lx-btn--ghost" onClick={openDemo}>Book a demo</button>
           <Link to="/signup" className="lx-btn lx-btn--gold">Start free</Link>
         </nav>
       )}
+      <DemoModalHost />
     </header>
   );
 }
@@ -119,10 +123,13 @@ function Hero() {
             <Link to="/signup" className="lx-btn lx-btn--gold">
               <Ic.Sparkle size={15} /> Start free
             </Link>
-            <Link to="/login" className="lx-btn lx-btn--ghost">
-              I already have an account
-            </Link>
+            <button type="button" className="lx-btn lx-btn--ghost" onClick={openDemo}>
+              Book a demo
+            </button>
           </div>
+          <p className="lx-hero__signin lx-hero__signin--l">
+            Already have an account? <Link to="/login">Sign in</Link>
+          </p>
           <div className="lx-hero__trust lx-hero__trust--l">
             <span>Hosted in India</span>
             <span className="dot" />
@@ -397,9 +404,9 @@ export function FinalCTA() {
           <Link to="/signup" className="lx-btn lx-btn--gold">
             Create your account <Ic.Arrow size={14} />
           </Link>
-          <a href={`mailto:${CONTACT_EMAIL}?subject=LexAmplify%20walkthrough`} className="lx-finalcta__link">
-            Request a walkthrough →
-          </a>
+          <button type="button" className="lx-finalcta__link" onClick={openDemo}>
+            Book a demo →
+          </button>
         </div>
         <p className="lx-finalcta__foot">Made in India · For Indian advocates</p>
       </div>
@@ -421,23 +428,53 @@ export function AmbientMotion({ count = 3, seed = 'a' }) {
 
 export function Footer() {
   return (
-    <footer className="lx-landing-foot">
-      <div className="lx-landing-foot__inner">
-        <div className="lx-landing-brand">
-          <span className="lx-landing-brand__mark"><BrandMark size={22} /></span>
-          <span className="lx-landing-brand__word">Lexamplify</span>
+    <footer className="lx-foot">
+      <div className="lx-foot__inner">
+        <div className="lx-foot__brandcol">
+          <div className="lx-landing-brand">
+            <span className="lx-landing-brand__mark"><BrandMark size={24} /></span>
+            <span className="lx-landing-brand__word">Lexamplify</span>
+          </div>
+          <p className="lx-foot__blurb">
+            The AI practice platform for Indian advocates. Court-ready drafts,
+            clause-by-clause contract review, and your whole practice in one place.
+            The tool prepares — you sign.
+          </p>
+          <button type="button" className="lx-btn lx-btn--gold lx-btn--sm" onClick={openDemo}>
+            <Ic.Sparkle size={14} /> Book a demo
+          </button>
         </div>
-        <nav className="lx-landing-foot__links">
-          <Link to="/features">What it does</Link>
-          <Link to="/how">How it works</Link>
-          <Link to="/faq">FAQ</Link>
-          <a href={`mailto:${CONTACT_EMAIL}`}>Contact</a>
-          <Link to="/privacy">Privacy</Link>
-          <Link to="/terms">Terms</Link>
-          <Link to="/data-handling">Data handling</Link>
-          <Link to="/refunds">Refunds</Link>
+
+        <nav className="lx-foot__cols" aria-label="Footer">
+          <div className="lx-foot__col">
+            <h4>Product</h4>
+            <Link to="/features">What it does</Link>
+            <Link to="/how">How it works</Link>
+            <Link to="/signup">Start free</Link>
+            <button type="button" className="lx-foot__linkbtn" onClick={openDemo}>Book a demo</button>
+          </div>
+          <div className="lx-foot__col">
+            <h4>Company</h4>
+            <Link to="/faq">FAQ</Link>
+            <a href={`mailto:${CONTACT_EMAIL}`}>Contact</a>
+            <a href={`mailto:${CONTACT_EMAIL}?subject=LexAmplify%20Firm`}>Talk to sales</a>
+          </div>
+          <div className="lx-foot__col">
+            <h4>Legal</h4>
+            <Link to="/privacy">Privacy</Link>
+            <Link to="/terms">Terms</Link>
+            <Link to="/data-handling">Data handling</Link>
+            <Link to="/refunds">Refunds</Link>
+          </div>
         </nav>
-        <div className="lx-landing-foot__meta">© {new Date().getFullYear()} Lexamplify · Hosted in India</div>
+      </div>
+
+      <div className="lx-foot__bar">
+        <span>© {new Date().getFullYear()} Lexamplify</span>
+        <span className="lx-foot__sep" aria-hidden="true">·</span>
+        <span>Hosted in India</span>
+        <span className="lx-foot__sep" aria-hidden="true">·</span>
+        <span>Advocate-signed, not AI-signed</span>
       </div>
     </footer>
   );
