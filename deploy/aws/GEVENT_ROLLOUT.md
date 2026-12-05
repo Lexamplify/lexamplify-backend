@@ -110,16 +110,19 @@ still monopolizes the one event-loop thread.
      returns `503 WORKER_UNAVAILABLE` (document saved; user retries) instead of
      running the CPU-bound pipeline on the web process. Default OFF = unchanged.
      See `routes/contract_routes.py::_analysis_requires_celery`.
-   - **`/analyze-file` (upload) — STILL IN-PROCESS; the one remaining blocker.**
-     It extracts text (incl. OCR of scanned PDFs — the heaviest CPU in the app)
-     and analyses it in a `threading.Thread` on the web process, with **no Celery
-     path yet**. Moving it off needs a worker-side file task (bytes handed over
-     via a shared path or S3) reusing the existing `utils.job_store.update_job`
-     progress channel `/stream` reads, **plus** worker-side persistence (today
-     only the route persists, via `_save_contract_analysis` under Flask app
-     context — the Celery `/analyze` path does not persist worker-side, so use
-     the `celery_app.FlaskTask` app-context pattern). Needs OCR deps on the
-     worker and validation on the real box — a dedicated follow-up, not a flip.
+   - **`/analyze-file` (upload) — DONE, flag-gated.** The extract→analyze→persist
+     body is factored into `routes.contract_routes._run_analyze_file_pipeline`
+     and now runs in a Celery task (`tasks.contract_tasks.analyze_file_task`):
+     the web tier stages the uploaded bytes to a shared file (bytes never cross
+     the broker — only small metadata as args), dispatches with the same
+     broker-socket + worker-alive probe `/analyze` uses, and the worker runs OCR
+     + analysis, streams progress through `utils.job_store.update_job`, and
+     persists worker-side via `_save_contract_analysis` (given an explicit
+     `workspace_id` since the worker has no request context) under the
+     `celery_app.FlaskTask` app context. With **`ANALYSIS_REQUIRE_CELERY=1`** and
+     no worker it fails soft (`503 WORKER_UNAVAILABLE`); without the flag it still
+     falls back to the in-process thread (unchanged default). Remaining box-side:
+     ensure the worker has the OCR deps and validate on the real box.
 2. **Doc generation** (`dms_bundle`/`docx_preview` LibreOffice) runs the heavy
    work in an **external `soffice` process**; under gevent the `subprocess` wait
    yields, so it does not block the event loop (unlike in-process OCR). Lower
@@ -127,11 +130,12 @@ still monopolizes the one event-loop thread.
 3. Then `psycogreen` (mandatory) and `monkey.patch_all()` — already built into
    `gunicorn.conf.py`.
 
-With `ANALYSIS_REQUIRE_CELERY=1` **and** a guaranteed-up Celery worker, the
-`/analyze` path is gevent-safe today. The GO is gated on item (1)'s
-`/analyze-file` offload landing (or on accepting that file uploads are disabled
-in scale mode until it does). The mechanism is shipped inert so the box can flip
-the moment that lands. Prove the win with the `streams` scenario in
+With `ANALYSIS_REQUIRE_CELERY=1` **and** a guaranteed-up Celery worker, both
+`/analyze` and `/analyze-file` are gevent-safe: all contract OCR/analysis now
+runs on the worker, so no CPU-bound work remains on the web tier (item 1
+complete). The remaining gate is operational, not code: a worker with the OCR
+deps, validated on the real box. The mechanism is shipped inert so the box can
+flip the moment that is confirmed. Prove the win with the `streams` scenario in
 `deploy/aws/loadtest/loadtest.js`.
 
 ---

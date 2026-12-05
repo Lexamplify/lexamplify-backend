@@ -113,9 +113,10 @@ runs no CPU-bound work (`GEVENT_ROLLOUT.md` §3). Status:
 
 1. `ANALYSIS_REQUIRE_CELERY=1` — makes `/analyze` Celery-only (no in-process
    fallback). **Shipped, flag-gated, default off.**
-2. `/analyze-file` worker-side offload — **the one remaining code item** before
-   the flip is fully safe (`GEVENT_ROLLOUT.md` §3 item 1). Until it lands, either
-   finish it or accept file-upload analysis is unavailable while gevent is on.
+2. `/analyze-file` worker-side offload — **DONE** (`GEVENT_ROLLOUT.md` §3 item 1):
+   uploads now run OCR + analysis on the Celery worker, so no CPU-bound work is
+   left on the web tier. The remaining prerequisite is operational — a worker
+   with the OCR deps, validated on the real box.
 3. Ensure the `lexamplify-celery` worker is up (systemd), then set
    `GUNICORN_WORKER_CLASS=gevent` + `GUNICORN_WORKER_CONNECTIONS=1000` and
    restart. Rollback = unset the var (instant, no rebuild).
@@ -135,7 +136,9 @@ dedicated box, and it scales linearly (every new concurrent user = another
 pinned thread), so it is a stopgap, not the fix. Size `PG_POOL_MAX` against the
 pooler cap (see §5 step 5) before raising workers.
 
-> Recommendation: finish the `/analyze-file` offload, then Option A. It reaches
+> Recommendation: Option A. With the `/analyze-file` offload now landed, the
+> path is: confirm the Celery worker has the OCR deps, set
+> `ANALYSIS_REQUIRE_CELERY=1`, then `GUNICORN_WORKER_CLASS=gevent`. It reaches
 > 25+ (and well beyond) on the current box with a reversible one-line flip,
 > proven by the load test above — no extra infrastructure.
 
