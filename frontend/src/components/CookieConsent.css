@@ -164,9 +164,18 @@
 .lxcc__btn--primary:hover { filter: brightness(0.96); }
 
 @media (max-width: 560px) {
-  .lxcc { padding: 10px; }
-  .lxcc__card { padding: 16px; }
-  .lxcc__actions { flex-direction: column; align-items: stretch; }
-  .lxcc__actions-right { margin-left: 0; flex-direction: column; align-items: stretch; }
+  .lxcc { padding: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .lxcc__card {
+    padding: 16px;
+    /* Never cover the whole phone screen — cap height and scroll inside. */
+    max-height: 80vh; overflow-y: auto;
+  }
+  .lxcc__title { font-size: 15px; }
+  .lxcc__text { font-size: 13px; }
+  .lxcc__actions { flex-direction: column; align-items: stretch; gap: 8px; }
+  .lxcc__actions-right { margin-left: 0; flex-direction: column; align-items: stretch; gap: 8px; }
   .lxcc__btn { width: 100%; }
+  /* Primary action first on mobile (thumb reach), ghost actions after. */
+  .lxcc__actions .lxcc__btn--primary,
+  .lxcc__actions-right .lxcc__btn--primary { order: -1; }
 }

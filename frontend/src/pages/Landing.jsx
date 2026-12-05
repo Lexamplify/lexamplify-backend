@@ -57,10 +57,12 @@ function useInView(threshold = 0.2) {
 }
 
 export function Navbar() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const close = () => setMenuOpen(false);
   return (
     <header className="lx-landing-nav">
       <div className="lx-landing-nav__inner">
-        <Link to="/" className="lx-landing-brand">
+        <Link to="/" className="lx-landing-brand" onClick={close}>
           <span className="lx-landing-brand__mark"><BrandMark size={26} /></span>
           <span className="lx-landing-brand__word">Lexamplify</span>
         </Link>
@@ -73,7 +75,25 @@ export function Navbar() {
           <Link to="/login" className="lx-btn lx-btn--ghost lx-btn--sm">Sign in</Link>
           <Link to="/signup" className="lx-btn lx-btn--gold lx-btn--sm">Start free</Link>
         </div>
+        <button
+          type="button"
+          className="lx-landing-nav__burger"
+          aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          <span /><span /><span />
+        </button>
       </div>
+      {menuOpen && (
+        <nav className="lx-landing-nav__mobile" aria-label="Mobile" onClick={close}>
+          <Link to="/features">What it does</Link>
+          <Link to="/how">How it works</Link>
+          <Link to="/faq">FAQ</Link>
+          <Link to="/login" className="lx-btn lx-btn--ghost">Sign in</Link>
+          <Link to="/signup" className="lx-btn lx-btn--gold">Start free</Link>
+        </nav>
+      )}
     </header>
   );
 }
