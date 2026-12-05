@@ -148,11 +148,27 @@
   .dez-head-r .lx-btn span { display: none; }
   .ced-paper { padding: 32px 22px; }
 }
-/* Phones: the editor header action row holds PresenceBar + up to 7 buttons,
-   some with bare-text labels (Export / Share / Finalise) the 900px rule can't
-   hide — let the row wrap instead of overflowing/clipping off-screen. */
+/* Phones: the editor header action row holds PresenceBar + up to 7 buttons.
+   Their labels are BARE TEXT NODES (not <span>), so the 900px `span{display:none}`
+   rule couldn't hide them — Co-edit / History / Word / PDF / Share overflowed the
+   fixed-height header and clipped off-screen. Collapse them to icon-only here:
+   font-size:0 drops the bare-text label while the explicit-size SVG icon stays
+   (and the text remains in the DOM, so the accessible name is preserved). Keep
+   Finalise (the primary gold action) labelled. Single row, horizontally
+   scrollable as a safety so nothing is ever clipped off-screen. */
 @media (max-width: 640px) {
-  .dez-head-r { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+  .dez-head-r {
+    flex-wrap: nowrap; justify-content: flex-end;
+    overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .dez-head-r::-webkit-scrollbar { display: none; }
+  .dez-head-r .lx-btn { font-size: 0; gap: 0; padding: 0 9px; flex-shrink: 0; }
+  .dez-head-r .lx-btn svg { flex-shrink: 0; }
+  /* keep the primary action readable */
+  .dez-head-r .lx-btn--gold { font-size: 12px; gap: 6px; padding: 0 12px; }
+  /* a touch more room for the document title now that the actions are compact */
+  .dez-title { max-width: 52vw; }
 }
 
 /* ── AI panel: chat-first redesign — suggestions in the empty state, a
