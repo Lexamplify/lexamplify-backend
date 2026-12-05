@@ -404,7 +404,11 @@ def _uid() -> Optional[int]:
 def requires(resource_type: str, action: str, id_param: str = "id"):
     """Decorator: 404 unless the caller may `action` the resource named by the
     URL parameter `id_param`. Apply BELOW @jwt_required(). Deny == 404 to hide
-    existence (the convention `_get_matter_or_404` already uses)."""
+    existence (the convention `_get_matter_or_404` already uses).
+
+    This is the HARD gate — it always enforces. For rolling authorization out
+    across many routes without risking a wrong-deny outage, use `guard` below,
+    which logs-only until you flip `ACCESS_ENFORCE=1`."""
     def deco(fn):
         @wraps(fn)
         def wrapper(*args, **kwargs):
@@ -417,8 +421,67 @@ def requires(resource_type: str, action: str, id_param: str = "id"):
     return deco
 
 
+def _access_enforced() -> bool:
+    """Whether `guard` enforces (404 on deny) vs observes (log-only). Default
+    OFF — a newly-wired `guard` changes NOTHING until the firm sets
+    `ACCESS_ENFORCE=1`, so coverage can be rolled out route-by-route and
+    watched in the logs first."""
+    return os.environ.get("ACCESS_ENFORCE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _log_access_denial(uid, resource_type, action, rid, enforced: bool):
+    """Structured, greppable denial record. In observe mode this is the ONLY
+    effect — the request still proceeds — so the firm gets a real-world list of
+    what enforcement WOULD block before it is switched on."""
+    try:
+        tag = "ENFORCED" if enforced else "OBSERVE"
+        current_app.logger.warning(
+            "access_denied[%s] uid=%s resource=%s#%s action=%s path=%s",
+            tag, uid, resource_type, rid, action,
+            getattr(request, "path", "?"),
+        )
+    except Exception:
+        pass
+
+
+def guard(resource_type: str, action: str, id_param: str = "id"):
+    """Observe-first authorization decorator — the safe way to roll `can_access`
+    across existing by-id routes.
+
+    Behaviour on a DENY depends on one env flag:
+      * `ACCESS_ENFORCE=1`  → 404 (same as `requires`), AND logs the denial.
+      * default (unset)     → **logs the denial and lets the request through**
+                              (observe / log-only).
+    An ALLOW always proceeds silently. Apply BELOW `@jwt_required()`.
+
+    Rollout: wire `@guard(...)` onto the by-id routes, deploy with the flag
+    unset, watch `access_denied[OBSERVE]` in the logs for false positives, fix
+    any, then set `ACCESS_ENFORCE=1` to turn the whole set into hard 404s. One
+    flip, instantly reversible, no per-route redeploy. See docs/ACCESS_ROLLOUT.md."""
+    def deco(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            # Never gate a CORS preflight — it carries no identity.
+            try:
+                if request.method == "OPTIONS":
+                    return fn(*args, **kwargs)
+            except Exception:
+                pass
+            rid = kwargs.get(id_param)
+            uid = _uid()
+            allowed = uid is not None and rid is not None and can_access(uid, resource_type, rid, action)
+            if not allowed:
+                enforced = _access_enforced()
+                _log_access_denial(uid, resource_type, action, rid, enforced)
+                if enforced:
+                    return jsonify({"error": True, "code": "not_found", "message": "Not found."}), 404
+            return fn(*args, **kwargs)
+        return wrapper
+    return deco
+
+
 __all__ = [
     "VIEW", "EDIT", "DELETE", "SHARE", "CREATE", "MANAGE",
     "WORKSPACE", "LPMS_CASE", "MATTER", "VAULT_DOC",
-    "can_access", "requires", "firm_member",
+    "can_access", "requires", "guard", "firm_member",
 ]

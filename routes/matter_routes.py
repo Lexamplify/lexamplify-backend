@@ -16,6 +16,7 @@ import os
 import sqlite3
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
+from utils.access import guard, MATTER, VIEW, EDIT  # observe-first central authz (log-only until ACCESS_ENFORCE=1)
 
 matter_bp = Blueprint('matter', __name__)
 
@@ -363,6 +364,7 @@ def create_matter():
 
 @matter_bp.route('/api/matters/<int:matter_id>', methods=['GET', 'OPTIONS'])
 @jwt_required()
+@guard(MATTER, VIEW, id_param='matter_id')
 def get_matter(matter_id):
     if request.method == 'OPTIONS':
         return jsonify({}), 200
@@ -379,6 +381,7 @@ def get_matter(matter_id):
 
 @matter_bp.route('/api/matters/<int:matter_id>', methods=['PATCH', 'OPTIONS'])
 @jwt_required()
+@guard(MATTER, EDIT, id_param='matter_id')
 def update_matter(matter_id):
     if request.method == 'OPTIONS':
         return jsonify({}), 200
