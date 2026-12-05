@@ -1101,59 +1101,58 @@ def analyze_file():
 
     document_name = f.filename or filename
 
-    # ── Prefer the Celery worker (scale mode) ────────────────────────────
-    # Running the CPU-bound OCR/analysis on a worker instead of the web
-    # process is the prerequisite for the gevent SSE worker that lifts the
-    # concurrency ceiling (deploy/aws/GEVENT_ROLLOUT.md §3). The contract
-    # BYTES go to a shared staging file the worker reads — never the broker;
-    # only small metadata travels as task args. Mirrors /analyze's dispatch:
-    # fast broker socket probe + a worker-alive ping, then apply_async. If no
-    # worker answers we fall back to the in-process thread — UNLESS
-    # ANALYSIS_REQUIRE_CELERY is set, in which case we refuse the in-process
-    # run and fail soft (503), exactly like /analyze.
-    try:
-        import socket
-        broker_url = current_app.config.get('CELERY_BROKER_URL', 'redis://localhost:6379/0')
-        host, port = 'localhost', 6379
-        if 'redis://' in broker_url:
-            parts = broker_url.split('redis://')[1].split('/')[0].split(':')
-            if len(parts) >= 1 and parts[0]:
-                host = parts[0]
-            if len(parts) >= 2:
-                port = int(parts[1])
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(0.1)
-        s.connect((host, port))
-        s.close()
-        if not _celery_worker_alive():
-            raise RuntimeError("no Celery worker is answering")
+    # ── Scale mode: offload to the Celery worker (ANALYSIS_REQUIRE_CELERY) ──
+    # The flag is the SINGLE switch. When set, uploads run OCR + analysis on the
+    # worker instead of the web process — the prerequisite for the gevent SSE
+    # worker that lifts the concurrency ceiling (deploy/aws/GEVENT_ROLLOUT.md §3).
+    # The contract BYTES go to a shared staging file the worker reads — never the
+    # broker; only small metadata travels as task args. With the flag set but no
+    # worker answering we fail soft (503). The DEFAULT (flag unset) falls straight
+    # through to the old in-process path below — byte-for-byte unchanged — so this
+    # does NOT silently move OCR onto the worker before it's validated on the box.
+    if _analysis_requires_celery():
+        try:
+            import socket
+            broker_url = current_app.config.get('CELERY_BROKER_URL', 'redis://localhost:6379/0')
+            host, port = 'localhost', 6379
+            if 'redis://' in broker_url:
+                parts = broker_url.split('redis://')[1].split('/')[0].split(':')
+                if len(parts) >= 1 and parts[0]:
+                    host = parts[0]
+                if len(parts) >= 2:
+                    port = int(parts[1])
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.1)
+            s.connect((host, port))
+            s.close()
+            if not _celery_worker_alive():
+                raise RuntimeError("no Celery worker is answering")
 
-        staged_path = _stage_upload_bytes(job_id, data)
-        if not staged_path:
-            raise RuntimeError("could not stage upload for the worker")
+            staged_path = _stage_upload_bytes(job_id, data)
+            if not staged_path:
+                raise RuntimeError("could not stage upload for the worker")
 
-        # The job runs in the worker process, not here — clear worker_pid so
-        # the web tier's stale-detector relies on the heartbeat (updated_at),
-        # letting the job survive a web-tier restart instead of being wrongly
-        # marked "restarted" because the recorded pid vanished.
-        initial_job["worker_pid"] = None
-        save_local_job(job_id, initial_job)
+            # The job runs in the worker process, not here — clear worker_pid so
+            # the web tier's stale-detector relies on the heartbeat (updated_at),
+            # letting the job survive a web-tier restart instead of being wrongly
+            # marked "restarted" because the recorded pid vanished.
+            initial_job["worker_pid"] = None
+            save_local_job(job_id, initial_job)
 
-        from tasks.contract_tasks import analyze_file_task
-        analyze_file_task.apply_async(args=(
-            staged_path, filename, filetype, rule_book_text, scan_strategy,
-            job_id, owner_id, firm_master_text, document_name, active_ws,
-        ), retry=False)
-        print(f"[analyze-file] job {job_id[:14]} dispatched to Celery ({filename}, {len(data)/1e6:.1f} MB)")
-        return jsonify({
-            "job_id": job_id, "status": "QUEUED",
-            "document_name": document_name,
-            "scan_strategy": scan_strategy,
-            "status_url": f"/api/contract/stream/{job_id}",
-        }), 202
-    except Exception as e:  # noqa: BLE001 — broker unreachable / no worker
-        if _analysis_requires_celery():
-            print(f"[analyze-file] Celery unavailable and ANALYSIS_REQUIRE_CELERY set — refusing in-process run: {e}")
+            from tasks.contract_tasks import analyze_file_task
+            analyze_file_task.apply_async(args=(
+                staged_path, filename, filetype, rule_book_text, scan_strategy,
+                job_id, owner_id, firm_master_text, document_name, active_ws,
+            ), retry=False)
+            print(f"[analyze-file] job {job_id[:14]} dispatched to Celery ({filename}, {len(data)/1e6:.1f} MB)")
+            return jsonify({
+                "job_id": job_id, "status": "QUEUED",
+                "document_name": document_name,
+                "scan_strategy": scan_strategy,
+                "status_url": f"/api/contract/stream/{job_id}",
+            }), 202
+        except Exception as e:  # noqa: BLE001 — broker unreachable / no worker
+            print(f"[analyze-file] ANALYSIS_REQUIRE_CELERY set but no worker — failing soft: {e}")
             _lj.live_job_remove(job_id)
             try:
                 os.remove(os.path.join(_UPLOAD_STAGING_DIR, f"{job_id}.bin"))
@@ -1163,12 +1162,11 @@ def analyze_file():
                        error="The analysis service is starting up. Your document is saved — please try again in a moment.")
             return jsonify({"error": True, "code": "WORKER_UNAVAILABLE",
                             "message": "The analysis service is starting up. Your document is saved — please try again in a moment."}), 503
-        print(f"[analyze-file] Celery not usable, running in this server: {e}")
 
-    # ── In-process fallback (default) ────────────────────────────────────
-    # No worker and ANALYSIS_REQUIRE_CELERY unset: run the SAME pipeline in a
-    # background thread on the web process, as before. This is the exact path
-    # the gevent rollout removes by setting ANALYSIS_REQUIRE_CELERY=1.
+    # ── In-process (default, flag unset): unchanged behaviour ──────────────
+    # Runs the SAME pipeline in a background thread on the web process, exactly
+    # as before this offload existed. The gevent rollout flips
+    # ANALYSIS_REQUIRE_CELERY=1 to move this onto the worker (above).
     def _run():
         _run_analyze_file_pipeline(
             data=data, filename=filename, filetype=filetype,
