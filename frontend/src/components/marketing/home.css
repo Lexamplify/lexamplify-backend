@@ -290,6 +290,8 @@
   .mk .stage__window { max-height: 520px; }
   .mk .strip__inner { padding-block: 20px; }
   .mk .footer__grid { grid-template-columns: 1fr 1fr; }
+  /* Cap the 600px mega-menu dropdown to the viewport so it can't overflow a phone */
+  .mk .mega__panel { width: min(600px, calc(100vw - 24px)); }
 }
 
 /* The product's global stylesheet pads every <main> by 20px on phones; the public

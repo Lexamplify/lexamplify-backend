@@ -50,7 +50,7 @@ const DV_STYLES = `
 
   /* ── Task 2: Right-column layout ────────────────────── */
   .dv-right-col {
-    width: 400px;
+    width: min(400px, calc(100vw - 32px));
     flex-shrink: 0;
     display: flex;
     flex-direction: column;

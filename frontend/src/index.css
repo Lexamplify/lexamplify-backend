@@ -457,7 +457,9 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .command-palette-card {
-  width: 600px;
+  /* Cap to the viewport on phones (desktop stays 600px): a fixed 600px card
+     centered in the overlay would overflow any <632px screen. */
+  width: min(600px, calc(100vw - 32px));
   background-color: var(--bg-dark-panel);
   border: 1px solid var(--border-dark-subtle);
   border-radius: 12px;
