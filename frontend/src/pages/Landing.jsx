@@ -86,14 +86,14 @@ function Hero() {
         <div className="lx-hero__col">
           <span className="ph__eyebrow">The AI practice platform for Indian advocates</span>
           <h1 className="lx-hero__title lx-hero__title--l">
-            The brief, prepared<br />in minutes.<br />
-            The signature, <em>always yours</em>.
+            Draft like a senior.<br />
+            On <em>your</em> first year.
           </h1>
           <p className="lx-hero__sub lx-hero__sub--l">
-            Lexamplify turns your case file into court-ready drafts, reads a contract
-            against Indian law clause by clause, and keeps every matter, hearing and
-            document in one place. Your chambers moves faster — you stay in control of
-            every word.
+            Lexamplify gives a first-year the drafting weight of a senior: your case
+            file becomes court-ready drafts, a contract is read against Indian law
+            clause by clause, and every matter, hearing and document stays in one
+            place. Your chambers moves faster — you keep control of every word.
           </p>
           <div className="lx-hero__cta lx-hero__cta--l">
             <Link to="/signup" className="lx-btn lx-btn--gold">
