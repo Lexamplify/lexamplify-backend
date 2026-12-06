@@ -61,7 +61,7 @@ def _stamp_headers(msg, list_unsubscribe: str | None, reply_to: str | None):
 
 def send_email(to_email: str, subject: str, body: str, html: str | None = None,
                inline_images: dict | None = None, list_unsubscribe: str | None = None,
-               reply_to: str | None = None) -> bool:
+               reply_to: str | None = None, extra_headers: dict | None = None) -> bool:
     """Send an email. If `html` is given, sends multipart/alternative with the
     plain-text `body` as fallback. If `inline_images` ({cid: filepath}) is
     given, the HTML part is wrapped in multipart/related and each image is
@@ -99,6 +99,12 @@ def send_email(to_email: str, subject: str, body: str, html: str | None = None,
             msg["From"] = _from_header()
             msg["To"] = to_email
         _stamp_headers(msg, list_unsubscribe, reply_to)
+        # Arbitrary custom headers (e.g. X-Entity-Ref-ID = "lead:3:seq:1" so the
+        # Resend webhook can map engagement events back to a lead + sequence
+        # step). Additive — existing callers pass nothing and are unaffected.
+        for _hk, _hv in (extra_headers or {}).items():
+            if _hv is not None:
+                msg[_hk] = str(_hv)
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
             server.ehlo()
             server.starttls()

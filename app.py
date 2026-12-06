@@ -1621,6 +1621,11 @@ def create_app():
     app.register_blueprint(demo_bp)  # /api/demo-requests (public "Book a demo" form)
     from routes.admin_routes import admin_bp
     app.register_blueprint(admin_bp)  # /api/admin/* (operator console; each route @admin_required)
+    from routes.marketing_routes import marketing_bp
+    # Outreach CRM: admin API (/api/admin/marketing/*, @admin_required — same
+    # canonical utils.admin gate as the rest of /api/admin), the public Resend
+    # webhook (/api/webhooks/resend) and the public /unsubscribe page.
+    app.register_blueprint(marketing_bp)
     from routes.admin_platform_routes import admin_platform_bp
     app.register_blueprint(admin_platform_bp)  # /api/admin/platform/* (health/dlq/circuit; @admin_required)
 
@@ -1868,6 +1873,13 @@ def create_app():
         conn = sqlite3.connect(os.path.join('instance', 'database.db'))
         from utils.schema_bootstrap import bootstrap_core_schema
         bootstrap_core_schema(conn, backfill_public_vault_rows=_backfill_public_vault_rows)
+        # Outreach CRM (marketing_leads / marketing_sends /
+        # marketing_email_events) — metadata-only tables for the founder's
+        # internal email-tracking + drip. Bootstrapped on this SAME connection
+        # (and therefore the same DB as usage_events/ai_events/ai_credit_ledger,
+        # via the pg_compat shim in production), idempotent + additive.
+        from utils import marketing_store as _marketing_store
+        _marketing_store.bootstrap(conn)
         conn.close()
         print("Database tables verified successfully!")
     except Exception as e:
@@ -1887,7 +1899,9 @@ def create_app():
     # carry no @jwt_required of their own, so anyone on the internet could read or change firm data and spend AI
     # credits. Instead of trusting every route to remember, every /api/ call needs a valid session unless it is on
     # this short public list. OPTIONS (CORS preflight) always passes.
-    _PUBLIC_API_PREFIXES = ("/api/auth/",)
+    # /api/webhooks/ is public by nature — inbound provider callbacks (e.g.
+    # Resend) carry their own Svix signature instead of a session cookie.
+    _PUBLIC_API_PREFIXES = ("/api/auth/", "/api/webhooks/")
     # The court-data sync routes authenticate with their own ?token= shared
     # secret (ADMIN_SYNC_TOKEN) and are meant to be hit by a browser / cron with
     # no session, so they are exempt from the JWT gate (they fail closed on a
@@ -2177,6 +2191,17 @@ def create_app():
                         "message": "Something went wrong on our side. Please try again. If it keeps happening, quote the reference below."}), 500
 
     # /api/status moved to routes/health_routes.py (health_bp).
+
+    @app.cli.command("marketing-drip-run")
+    @click.option("--dry-run", is_flag=True, default=False, help="Report what would be sent without sending.")
+    @click.option("--force", is_flag=True, default=False, help="Run even if MARKETING_DRIP_ENABLED is off (manual override).")
+    def marketing_drip_run_command(dry_run, force):
+        """Send the next due outreach email to each active lead (0/3/7/14/21/30
+        cadence). Inert unless MARKETING_DRIP_ENABLED is truthy. Meant to be
+        run once daily by cron: `flask marketing-drip-run`."""
+        from tasks.marketing_tasks import run_drip
+        summary = run_drip(dry_run=dry_run, force=force, log=click.echo)
+        click.echo(json.dumps(summary, indent=2, default=str))
 
     @app.cli.command("seed-supreme-court")
     def seed_supreme_court_command():
