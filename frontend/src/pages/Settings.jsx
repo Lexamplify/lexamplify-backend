@@ -18,7 +18,7 @@ function csrf() {
   return m ? decodeURIComponent(m[1]) : '';
 }
 
-const TABS = ['Profile', 'Chambers', 'Team', 'Billing', 'Notifications', 'Contract checklist', 'Integrations', 'Security', 'Appearance'];
+const TABS = ['Profile', 'Chambers', 'Team', 'AI usage', 'Billing', 'Notifications', 'Contract checklist', 'Integrations', 'Security', 'Appearance'];
 
 function Row({ label, hint, children }) {
   return (
@@ -242,6 +242,8 @@ export default function Settings() {
         </>)}
 
         {tab === 'Team' && <TeamSection />}
+
+        {tab === 'AI usage' && <UsageSection />}
 
         {tab === 'Billing' && <BillingSection user={user} />}
 
@@ -1484,5 +1486,225 @@ function ManageGroupModal({ team, firmMembers, canManage, onClose }) {
         })}
       </div>
     </Modal>
+  );
+}
+
+/** AI usage (3 levels) + credit balance. Senior-gated: the endpoints return 403
+    for non-seniors, which we surface as a friendly "ask your Senior Advocate"
+    message. Metadata only — token counts and estimated cost, never content. */
+const USD = (n) => `$${Number(n || 0).toFixed(2)}`;
+const NUM = (n) => Number(n || 0).toLocaleString();
+
+function UsageSection() {
+  const [level, setLevel] = useState('org');     // 'org' | 'teams' | 'members'
+  const [days, setDays] = useState(30);
+  const [org, setOrg] = useState(null);
+  const [teams, setTeams] = useState(null);
+  const [members, setMembers] = useState(null);
+  const [credits, setCredits] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState('ok');      // 'ok' | 'forbidden' | 'nofirm' | 'error'
+
+  const load = useCallback(async () => {
+    setLoading(true); setState('ok');
+    try {
+      const q = `?days=${days}`;
+      const get = (p) => fetch(`${API_BASE}/api/practice/${p}${p === 'usage/credits' ? '' : q}`, { credentials: 'include' });
+      const [ro, rt, rm, rc] = await Promise.all([
+        get('usage/org'), get('usage/teams'), get('usage/members'), get('usage/credits'),
+      ]);
+      if (ro.status === 403) {
+        const d = await ro.json().catch(() => ({}));
+        setState(d.code === 'NO_FIRM' ? 'nofirm' : 'forbidden');
+        return;
+      }
+      if (!ro.ok) throw new Error('load failed');
+      setOrg(await ro.json());
+      setTeams(rt.ok ? await rt.json() : null);
+      setMembers(rm.ok ? await rm.json() : null);
+      setCredits(rc.ok ? await rc.json() : null);
+    } catch {
+      setState('error');
+    } finally {
+      setLoading(false);
+    }
+  }, [days]);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (state === 'nofirm') {
+    return (
+      <div className="lx-empty" style={{ padding: '28px 0' }}>
+        <div className="lx-empty__ico"><Ic.Sparkle size={22} /></div>
+        <h4>Set up your practice first</h4>
+        <p>Create your practice from the Matters page to see AI usage.</p>
+      </div>
+    );
+  }
+  if (state === 'forbidden') {
+    return (
+      <div className="lx-empty" style={{ padding: '28px 0' }}>
+        <div className="lx-empty__ico"><Ic.Shield size={22} /></div>
+        <h4>Senior Advocates only</h4>
+        <p>AI usage and credits are visible to your firm&rsquo;s Senior Advocate. Ask them to share a summary.</p>
+      </div>
+    );
+  }
+
+  const totals = org?.totals || {};
+
+  return (
+    <>
+      {/* Credit balance */}
+      <div className="lx-card lx-card--pad" style={{ marginBottom: 18, background: 'var(--surface-2, transparent)' }}>
+        <div className="lx-between" style={{ alignItems: 'center', marginBottom: 10 }}>
+          <div style={{ fontWeight: 600, fontSize: 14.5 }}>AI credits</div>
+          {credits && (
+            <span className={`lx-badge ${credits.free_trial ? 'lx-badge--muted' : 'lx-badge--ok'}`}>
+              {credits.free_trial ? 'Free trial' : 'Active plan'}
+            </span>
+          )}
+        </div>
+        {credits ? (
+          <>
+            <div className="lx-row" style={{ gap: 28, flexWrap: 'wrap' }}>
+              <Stat label="Balance" value={NUM(credits.balance)} />
+              <Stat label="Allocation" value={NUM(credits.allocation)} />
+              <Stat label="Consumed" value={NUM(credits.consumed)} />
+            </div>
+            {credits.allocation > 0 && (
+              <div style={{ marginTop: 14, height: 8, borderRadius: 4, background: 'var(--rule)', overflow: 'hidden' }}>
+                <div style={{
+                  height: '100%',
+                  width: `${Math.min(100, Math.max(0, 100 * credits.consumed / credits.allocation))}%`,
+                  background: credits.balance <= 0 ? 'var(--risk)' : 'var(--accent, #6b4df0)',
+                }} />
+              </div>
+            )}
+            <div className="lx-muted" style={{ marginTop: 10, fontSize: 12.5, lineHeight: 1.5 }}>
+              {credits.enforcing
+                ? 'Enforcement is on: AI requests are blocked once the balance reaches zero.'
+                : 'Observe mode: usage is tracked but AI requests are never blocked yet.'}
+              {credits.enabled === false && ' Credit tracking is currently disabled.'}
+            </div>
+          </>
+        ) : (
+          <div className="lx-muted">Credit information is unavailable.</div>
+        )}
+      </div>
+
+      {/* Window + level controls */}
+      <div className="lx-between" style={{ alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+        <div className="lx-row" style={{ gap: 6 }}>
+          {[['org', 'Firm'], ['teams', 'Teams'], ['members', 'Members']].map(([id, label]) => (
+            <button key={id} className={`lx-btn lx-btn--sm ${level === id ? 'lx-btn--primary' : 'lx-btn--ghost'}`} onClick={() => setLevel(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="lx-row" style={{ gap: 6 }}>
+          {[7, 30, 90].map((d) => (
+            <button key={d} className={`lx-btn lx-btn--sm ${days === d ? 'lx-btn--primary' : 'lx-btn--ghost'}`} onClick={() => setDays(d)}>
+              {d}d
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="lx-empty"><p>Loading usage…</p></div>
+      ) : state === 'error' ? (
+        <div role="alert" style={{ color: 'var(--risk)', fontSize: 13 }}>Could not load AI usage.</div>
+      ) : (
+        <>
+          {/* Firm totals headline (always shown) */}
+          <div className="lx-row" style={{ gap: 28, flexWrap: 'wrap', marginBottom: 18 }}>
+            <Stat label="Calls" value={NUM(totals.calls)} />
+            <Stat label="Tokens" value={NUM(totals.total_tokens)} />
+            <Stat label="Est. cost" value={USD(totals.est_cost_usd)} />
+            <Stat label="Avg latency" value={`${NUM(totals.avg_latency_ms)} ms`} />
+          </div>
+
+          {level === 'org' && (
+            <>
+              <UsageTable
+                title="By model"
+                cols={['Model', 'Calls', 'Tokens', 'Est. cost']}
+                rows={(org?.by_model || []).map((m) => [m.model || '—', NUM(m.calls), NUM(m.total_tokens), USD(m.est_cost_usd)])}
+              />
+              <UsageTable
+                title="By day"
+                cols={['Day', 'Calls', 'Tokens', 'Est. cost']}
+                rows={(org?.by_day || []).map((m) => [m.day, NUM(m.calls), NUM(m.total_tokens), USD(m.est_cost_usd)])}
+              />
+            </>
+          )}
+
+          {level === 'teams' && (
+            <UsageTable
+              title="By team"
+              note={teams?.overlaps ? 'A member on several teams is counted under each, so team totals can exceed the firm total.' : null}
+              cols={['Team', 'Members', 'Calls', 'Tokens', 'Est. cost']}
+              rows={(teams?.teams || []).map((t) => [t.team_name, NUM(t.members), NUM(t.calls), NUM(t.total_tokens), USD(t.est_cost_usd)])}
+            />
+          )}
+
+          {level === 'members' && (
+            <UsageTable
+              title="By member"
+              cols={['Member', 'Role', 'Calls', 'Tokens', 'Est. cost']}
+              rows={(members?.members || []).map((m) => [m.name || '—', ROLE_LABEL[m.role] || m.role || '—', NUM(m.calls), NUM(m.total_tokens), USD(m.est_cost_usd)])}
+            />
+          )}
+        </>
+      )}
+
+      <p className="lx-muted" style={{ marginTop: 16, fontSize: 12.5, lineHeight: 1.5 }}>
+        Metadata only — call counts, token totals and estimated cost. No prompt or
+        document content is ever recorded.
+      </p>
+    </>
+  );
+}
+
+function Stat({ label, value }) {
+  return (
+    <div>
+      <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'var(--font-sans)' }}>{value}</div>
+      <div className="lx-muted" style={{ fontSize: 12 }}>{label}</div>
+    </div>
+  );
+}
+
+function UsageTable({ title, cols, rows, note }) {
+  return (
+    <div style={{ marginBottom: 20 }}>
+      <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 8 }}>{title}</div>
+      {note && <div className="lx-muted" style={{ fontSize: 12, marginBottom: 8, lineHeight: 1.5 }}>{note}</div>}
+      {rows.length === 0 ? (
+        <div className="lx-muted" style={{ fontSize: 13 }}>No activity in this period.</div>
+      ) : (
+        <div className="lx-table-wrap" style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr>
+                {cols.map((c, i) => (
+                  <th key={c} style={{ textAlign: i === 0 ? 'left' : 'right', padding: '7px 10px', borderBottom: '1px solid var(--rule)', color: 'var(--muted)', fontWeight: 600 }}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri}>
+                  {r.map((cell, ci) => (
+                    <td key={ci} style={{ textAlign: ci === 0 ? 'left' : 'right', padding: '7px 10px', borderBottom: '1px solid var(--rule)', fontVariantNumeric: 'tabular-nums' }}>{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }

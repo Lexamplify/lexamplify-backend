@@ -200,3 +200,44 @@ def estimate_cost(model, prompt_tokens: int, completion_tokens: int):
                      + (int(completion_tokens or 0) / 1_000_000.0) * price[1], 6)
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# Credit decrement rule (tokens -> credits) for the firm-scoped credit ledger
+# (utils/ai_credits.py). ONE function so the scheme can change in one place:
+# today it is a flat token rate; a per-model or per-call-count scheme could
+# replace the body without touching the decrement hook in ai_events.
+#
+# Default: 1 credit per CREDITS_TOKENS_PER_CREDIT tokens (1000 => 1 credit per
+# 1,000 tokens). Fractional credits are kept (rounded to 4 dp) so the running
+# balance is exact. `model` is accepted for a future per-model weighting but is
+# unused by the default flat rule.
+# ---------------------------------------------------------------------------
+DEFAULT_TOKENS_PER_CREDIT = 1000.0
+
+
+def tokens_per_credit() -> float:
+    """Tokens that equal one credit, from env CREDITS_TOKENS_PER_CREDIT; the
+    default (1000) on unset/blank/garbage/<=0."""
+    raw = (os.getenv("CREDITS_TOKENS_PER_CREDIT") or "").strip()
+    if not raw:
+        return DEFAULT_TOKENS_PER_CREDIT
+    try:
+        val = float(raw)
+        return val if val > 0 else DEFAULT_TOKENS_PER_CREDIT
+    except (TypeError, ValueError):
+        return DEFAULT_TOKENS_PER_CREDIT
+
+
+def credits_for(model, prompt_tokens: int = 0, completion_tokens: int = 0, total_tokens: int = 0) -> float:
+    """Credits a single AI call consumes. Never raises; returns 0.0 on garbage.
+
+    Uses total_tokens when given, else prompt+completion. `model` is reserved for
+    a future per-model weighting and is ignored by the default flat rule."""
+    try:
+        tt = int(total_tokens or 0) or (int(prompt_tokens or 0) + int(completion_tokens or 0))
+        if tt <= 0:
+            return 0.0
+        return round(tt / tokens_per_credit(), 4)
+    except Exception:
+        return 0.0

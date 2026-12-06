@@ -1797,6 +1797,34 @@ def create_app():
         except Exception as e:
             app.logger.warning(f"ai_events table check passed or not needed: {e}")
 
+        # AI credit ledger: firm-scoped, soft, auditable. One signed `consume`
+        # row mirrors each metered AI call (see utils/ai_credits.py), plus
+        # allocation/adjustment rows. METADATA ONLY — token counts + a credit
+        # delta, never prompt/response text. created_at is ISO TEXT like above.
+        # Additive and flag-gated (CREDITS_ENABLED / CREDITS_ENFORCE): the table
+        # existing changes no behaviour.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_credit_ledger ("
+                        " id SERIAL PRIMARY KEY, firm_id INTEGER NOT NULL, created_at VARCHAR(32) NOT NULL,"
+                        " kind VARCHAR(20) NOT NULL, credits DOUBLE PRECISION NOT NULL, reason VARCHAR(40),"
+                        " ai_event_id INTEGER, model VARCHAR(80), tokens INTEGER)"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_credit_ledger ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, firm_id INTEGER NOT NULL, created_at VARCHAR(32) NOT NULL,"
+                        " kind VARCHAR(20) NOT NULL, credits REAL NOT NULL, reason VARCHAR(40),"
+                        " ai_event_id INTEGER, model VARCHAR(80), tokens INTEGER)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_credit_firm ON ai_credit_ledger(firm_id)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_credit_firm_created ON ai_credit_ledger(firm_id, created_at)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"ai_credit_ledger table check passed or not needed: {e}")
+
         # Collaboration plan B6: audit_events gets structured target_type /
         # target_id so "shared contract 42 with user 7" is filterable
         # instead of only free-text in the detail column. SQLite-side only
