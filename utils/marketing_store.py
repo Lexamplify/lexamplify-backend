@@ -36,6 +36,23 @@ _STAGE_RANK = {"new": 0, "contacted": 1, "opened": 2, "engaged": 3,
                "replied": 4, "booked": 5}
 SEGMENTS = ("solo", "firm", "corporate")
 
+# Per-lead drip control, independent of the funnel stage. 'active' leads are
+# eligible for the cron drip; 'paused' are held (resumable); 'stopped' are
+# permanently excluded by the founder. Default 'active'.
+LEAD_DRIP_STATUSES = ("active", "paused", "stopped")
+
+# Campaign-level settings live as key/value rows in marketing_settings so the
+# founder controls the engine from the admin UI (persistent state), while the
+# env flag MARKETING_DRIP_ENABLED stays the OUTER server-level master gate.
+# Values are stored as TEXT and coerced on read. An empty send-window means
+# "no window" (send at any hour).
+SETTINGS_DEFAULTS = {
+    "campaign_active":   "0",    # bool: master Start/Pause within the app
+    "daily_send_cap":    "25",   # int:  most drip emails to send per cron day
+    "send_window_start": "",     # int 0–23 (UTC) or "" for no window
+    "send_window_end":   "",     # int 0–23 (UTC) or "" for no window
+}
+
 # Cadence (days since the lead was created) that step N is due on.
 CADENCE_DAYS = {1: 0, 2: 3, 3: 7, 4: 14, 5: 21, 6: 30, 7: 30}
 # email_7 is the demo-spotlight; it rides the same day-30 slot as step 6 but
@@ -114,14 +131,116 @@ def bootstrap(conn=None):
                 meta                TEXT                  -- small json: user-agent/ip only
             )
         """)
+        # Campaign-level controls (persistent, UI-managed). Key/value so new
+        # knobs can be added without a migration.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS marketing_settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
         # Helpful indexes for the webhook mapping + the admin aggregations.
         conn.execute("CREATE INDEX IF NOT EXISTS idx_msend_msgid ON marketing_sends(provider_message_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_msend_lead ON marketing_sends(lead_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mevt_lead ON marketing_email_events(lead_id)")
+
+        # Idempotent migration: add the per-lead drip_status column if an older
+        # DB predates it. ALTER TABLE ADD COLUMN is safe + cheap in sqlite; we
+        # only run it when the column is actually missing.
+        _ensure_lead_columns(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_mlead_drip ON marketing_leads(drip_status)")
+
+        # Seed campaign-setting defaults without clobbering any value the
+        # founder has already set (INSERT OR IGNORE on the primary key).
+        for k, v in SETTINGS_DEFAULTS.items():
+            conn.execute("INSERT OR IGNORE INTO marketing_settings (key, value) VALUES (?, ?)", (k, v))
+
         conn.commit()
     finally:
         if own:
             conn.close()
+
+
+def _lead_columns(conn):
+    """Set of column names on marketing_leads (sqlite PRAGMA)."""
+    try:
+        return {r["name"] for r in conn.execute("PRAGMA table_info(marketing_leads)").fetchall()}
+    except Exception:
+        # PRAGMA rows aren't always Row-mapped depending on driver; fall back
+        # to positional access (name is column index 1).
+        try:
+            return {r[1] for r in conn.execute("PRAGMA table_info(marketing_leads)").fetchall()}
+        except Exception:
+            return set()
+
+
+def _ensure_lead_columns(conn):
+    """Add any marketing_leads columns a newer build expects but an older DB
+    lacks. Idempotent: checks PRAGMA first, only ALTERs what's missing."""
+    cols = _lead_columns(conn)
+    if "drip_status" not in cols:
+        conn.execute(
+            "ALTER TABLE marketing_leads ADD COLUMN drip_status TEXT NOT NULL DEFAULT 'active'"
+        )
+
+
+# ── Campaign settings (key/value) ───────────────────────────────────────────
+def _coerce_settings(raw):
+    """Turn the stored TEXT values into typed Python values with safe fallbacks."""
+    def as_bool(v):
+        return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+    def as_int(v, default):
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return default
+
+    def as_hour(v):
+        s = str(v).strip()
+        if s == "":
+            return None
+        h = as_int(s, None)
+        return h if (h is not None and 0 <= h <= 23) else None
+
+    return {
+        "campaign_active":   as_bool(raw.get("campaign_active", "0")),
+        "daily_send_cap":    max(0, as_int(raw.get("daily_send_cap", "25"), 25)),
+        "send_window_start": as_hour(raw.get("send_window_start", "")),
+        "send_window_end":   as_hour(raw.get("send_window_end", "")),
+    }
+
+
+def get_settings(conn=None):
+    """Return the campaign settings as typed values (see _coerce_settings),
+    layering any stored rows over SETTINGS_DEFAULTS."""
+    own = conn is None
+    if own:
+        conn = _conn()
+    try:
+        raw = dict(SETTINGS_DEFAULTS)
+        try:
+            for r in conn.execute("SELECT key, value FROM marketing_settings").fetchall():
+                raw[r["key"]] = r["value"]
+        except Exception:
+            pass  # table may not exist yet on a pre-bootstrap read
+        return _coerce_settings(raw)
+    finally:
+        if own:
+            conn.close()
+
+
+def set_settings(conn, patch):
+    """Persist a {key: value} patch (only known keys). Values are stringified.
+    Portable upsert (UPDATE then INSERT OR IGNORE) so it works without the
+    ON CONFLICT syntax. Caller commits."""
+    for k, v in patch.items():
+        if k not in SETTINGS_DEFAULTS:
+            continue
+        sval = "" if v is None else str(v)
+        cur = conn.execute("UPDATE marketing_settings SET value = ? WHERE key = ?", (sval, k))
+        if getattr(cur, "rowcount", 0) == 0:
+            conn.execute("INSERT OR IGNORE INTO marketing_settings (key, value) VALUES (?, ?)", (k, sval))
 
 
 def advanced_stage(current, signal_stage):

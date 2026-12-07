@@ -33,6 +33,16 @@ marketing_bp = Blueprint("marketing", __name__)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────
+def _truthy(v):
+    return str(v).strip().lower() in ("1", "true", "yes", "on") if not isinstance(v, bool) else v
+
+
+def _env_drip_enabled():
+    """The OUTER server-level master gate. The in-app Start/Pause is layered
+    on top of this; if this is off, the engine is fully inert regardless."""
+    return (os.getenv("MARKETING_DRIP_ENABLED", "") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _norm_email(v):
     return (v or "").strip().lower()
 
@@ -469,6 +479,15 @@ def update_lead(lead_id):
                 sets.append("replied_from_seq = ?")
                 params.append(int(data["replied_from_seq"]))
 
+        # Per-lead drip control (active | paused | stopped), independent of the
+        # funnel stage. Pause/Resume/Stop row actions patch this.
+        if "drip_status" in data:
+            ds = (data.get("drip_status") or "").strip().lower()
+            if ds not in store.LEAD_DRIP_STATUSES:
+                return jsonify({"error": True, "message": f"Invalid drip_status. One of: {', '.join(store.LEAD_DRIP_STATUSES)}"}), 400
+            sets.append("drip_status = ?")
+            params.append(ds)
+
         if "notes" in data:
             sets.append("notes = ?")
             params.append((data.get("notes") or "").strip() or None)
@@ -541,7 +560,143 @@ def stats():
             "click_rate": rate(leads_clicked, leads_sent),
             "reply_rate": rate(replied, leads_sent),
             "funnel": funnel,
-            "drip_enabled": (os.getenv("MARKETING_DRIP_ENABLED", "") or "").strip().lower() in ("1", "true", "yes", "on"),
+            "drip_enabled": _env_drip_enabled(),
         }), 200
     finally:
         conn.close()
+
+
+# ── Admin: campaign settings (Start/Pause, cap, window) ──────────────────────
+def _settings_payload(conn):
+    """The campaign-control snapshot the UI renders: the two-level gate state
+    (server-enabled + campaign active/paused) plus cap + window, and how many
+    drip emails already went out today against the cap."""
+    from datetime import datetime
+    s = store.get_settings(conn)
+    # Range comparison (not substr on the column) so it works both on the local
+    # sqlite file and through the pg_compat/Postgres shim (timestamp column).
+    day_start = datetime.utcnow().strftime("%Y-%m-%d 00:00:00")
+    sent_today = conn.execute(
+        "SELECT COUNT(*) AS c FROM marketing_sends WHERE status='sent' AND created_at >= ?",
+        (day_start,),
+    ).fetchone()["c"]
+    return {
+        "settings": s,
+        "server_enabled": _env_drip_enabled(),   # MARKETING_DRIP_ENABLED (outer gate)
+        "sent_today": sent_today,
+        "cap_remaining": max(0, s["daily_send_cap"] - sent_today),
+    }
+
+
+@marketing_bp.route("/api/admin/marketing/settings", methods=["GET"])
+@admin_required
+def get_marketing_settings():
+    conn = store._conn()
+    try:
+        return jsonify(_settings_payload(conn)), 200
+    finally:
+        conn.close()
+
+
+@marketing_bp.route("/api/admin/marketing/settings", methods=["PATCH"])
+@admin_required
+def patch_marketing_settings():
+    """Patch campaign controls. Accepts any of:
+       campaign_active (bool), daily_send_cap (int>=0),
+       send_window_start / send_window_end (hour 0–23, or null/'' to clear).
+    The env flag MARKETING_DRIP_ENABLED is NOT settable here — it is the
+    server-level master gate, set in the environment only."""
+    data = request.get_json(silent=True) or {}
+    patch = {}
+
+    if "campaign_active" in data:
+        patch["campaign_active"] = "1" if _truthy(data.get("campaign_active")) else "0"
+
+    if "daily_send_cap" in data:
+        try:
+            cap = int(data["daily_send_cap"])
+            if cap < 0 or cap > 100000:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"error": True, "message": "daily_send_cap must be an integer between 0 and 100000."}), 400
+        patch["daily_send_cap"] = str(cap)
+
+    for k in ("send_window_start", "send_window_end"):
+        if k in data:
+            v = data.get(k)
+            if v in (None, ""):
+                patch[k] = ""
+            else:
+                try:
+                    h = int(v)
+                    if h < 0 or h > 23:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    return jsonify({"error": True, "message": f"{k} must be an hour 0–23, or null to clear."}), 400
+                patch[k] = str(h)
+
+    if not patch:
+        return jsonify({"error": True, "message": "Nothing to update. Send campaign_active, daily_send_cap, or send_window_start/end."}), 400
+
+    conn = store._conn()
+    try:
+        store.set_settings(conn, patch)
+        conn.commit()
+        return jsonify(_settings_payload(conn)), 200
+    finally:
+        conn.close()
+
+
+# ── Admin: bulk lead actions ─────────────────────────────────────────────────
+@marketing_bp.route("/api/admin/marketing/leads/bulk", methods=["POST"])
+@admin_required
+def bulk_leads():
+    """Apply one action to many leads at once:
+       {"ids": [1,2,3], "action": "pause|resume|stop"}        -> set drip_status
+       {"ids": [1,2,3], "action": "stage", "stage": "booked"} -> set funnel stage
+    """
+    data = request.get_json(silent=True) or {}
+    ids = data.get("ids")
+    action = (data.get("action") or "").strip().lower()
+    if not isinstance(ids, list) or not ids:
+        return jsonify({"error": True, "message": "Provide a non-empty 'ids' array."}), 400
+    try:
+        ids = [int(x) for x in ids]
+    except (TypeError, ValueError):
+        return jsonify({"error": True, "message": "ids must be integers."}), 400
+
+    drip_map = {"pause": "paused", "resume": "active", "stop": "stopped"}
+    ph = ",".join("?" for _ in ids)
+    conn = store._conn()
+    try:
+        if action in drip_map:
+            conn.execute(f"UPDATE marketing_leads SET drip_status = ? WHERE id IN ({ph})",
+                         [drip_map[action], *ids])
+        elif action == "stage":
+            stage = (data.get("stage") or "").strip().lower()
+            if stage not in store.ALL_STAGES:
+                return jsonify({"error": True, "message": f"Invalid stage. One of: {', '.join(store.ALL_STAGES)}"}), 400
+            conn.execute(f"UPDATE marketing_leads SET stage = ? WHERE id IN ({ph})", [stage, *ids])
+        else:
+            return jsonify({"error": True, "message": "action must be one of: pause, resume, stop, stage."}), 400
+        conn.commit()
+        updated = conn.execute(f"SELECT COUNT(*) AS c FROM marketing_leads WHERE id IN ({ph})", ids).fetchone()["c"]
+        return jsonify({"ok": True, "action": action, "updated": updated}), 200
+    finally:
+        conn.close()
+
+
+# ── Admin: send a lead's next email now (manual nudge) ───────────────────────
+@marketing_bp.route("/api/admin/marketing/leads/<int:lead_id>/send-next", methods=["POST"])
+@admin_required
+def send_next(lead_id):
+    """Immediately send this lead's next un-sent sequence step. Honors the
+    server-level MARKETING_DRIP_ENABLED gate but bypasses the campaign pause /
+    daily cap / send window (it's an explicit manual action)."""
+    from tasks.marketing_tasks import send_next_now
+    result = send_next_now(lead_id)
+    if result.get("reason") == "not_found":
+        return jsonify(result), 404
+    # Everything else (sent, engine_disabled, stopped, terminal, failed) comes
+    # back 200 with ok=false + a human message the UI surfaces as a toast.
+    return jsonify(result), 200

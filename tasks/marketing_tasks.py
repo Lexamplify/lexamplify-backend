@@ -104,6 +104,75 @@ def _next_due_seq(max_sent, days_elapsed):
     return None
 
 
+def _within_send_window(settings, now):
+    """True if `now` (UTC) falls inside the configured send window, or if no
+    window is configured. A window that wraps midnight (start > end) is honored
+    (e.g. 22–6 means 22:00–05:59 UTC)."""
+    start = settings.get("send_window_start")
+    end = settings.get("send_window_end")
+    if start is None or end is None:
+        return True
+    hour = now.hour
+    if start == end:
+        return True  # degenerate full-day window
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+def _send_lead_email(conn, lead, seq, now, log=print):
+    """Render + send one outreach email to `lead` for sequence step `seq`,
+    then record the send, the 'sent' event, and advance 'new' -> 'contacted'.
+    Shared by the daily drip and the manual "send next now" nudge so both use
+    the identical branded send path + X-Entity-Ref-ID mapping header. Caller
+    opens/commits the connection. Returns a details dict with 'status'."""
+    subject = store.SUBJECTS.get(seq, "LexAmplify")
+    fname = first_name_of(lead["name"])
+    unsub = unsubscribe_url(lead["unsubscribe_token"])
+    ref = f"lead:{lead['id']}:seq:{seq}"
+
+    try:
+        html = render_template(seq, fname, unsub)
+    except Exception as e:
+        log(f"[drip] template render failed for seq {seq}: {e}")
+        return {"lead_id": lead["id"], "email": lead["email"], "seq": seq,
+                "status": "failed", "reason": "template"}
+
+    # Reuse the canonical branded sender (utils.mailer.send_email). It renders
+    # multipart/alternative with the logo inline (cid:att0), sets
+    # List-Unsubscribe, and carries our X-Entity-Ref-ID so the webhook can map
+    # events to this lead+seq. It returns a bool (no provider id is captured
+    # over SMTP), so provider_message_id stays NULL and webhook mapping leans
+    # on the ref header + recipient.
+    from utils.mailer import send_email
+    ok = send_email(
+        lead["email"], subject,
+        body=f"{fname}, this email is best viewed in an HTML-capable client. "
+             f"To stop receiving these, unsubscribe: {unsub}",
+        html=html,
+        inline_images={"att0": LOGO_PATH} if os.path.exists(LOGO_PATH) else None,
+        list_unsubscribe=unsub,
+        extra_headers={"X-Entity-Ref-ID": ref},
+    )
+    provider_id = None
+    status = "sent" if ok else "failed"
+    conn.execute(
+        "INSERT INTO marketing_sends (lead_id, seq_no, subject, provider_message_id, status) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (lead["id"], seq, subject, provider_id, status),
+    )
+    if ok:
+        conn.execute(
+            "INSERT INTO marketing_email_events (lead_id, seq_no, event_type, provider_message_id, meta) "
+            "VALUES (?, ?, 'sent', ?, ?)",
+            (lead["id"], seq, provider_id, json.dumps({"via": "drip"})),
+        )
+        # First contact moves 'new' -> 'contacted'. Never downgrades.
+        if lead["stage"] == "new":
+            conn.execute("UPDATE marketing_leads SET stage = 'contacted' WHERE id = ?", (lead["id"],))
+    return {"lead_id": lead["id"], "email": lead["email"], "seq": seq, "status": status}
+
+
 def run_drip(now=None, dry_run=False, force=False, log=print):
     """One daily pass over the lead list. Returns a summary dict. Sends
     nothing unless the drip is enabled (or force=True, used only by tests /
@@ -112,15 +181,57 @@ def run_drip(now=None, dry_run=False, force=False, log=print):
     enabled = drip_enabled()
     summary = {"enabled": enabled, "dry_run": dry_run, "considered": 0,
                "sent": 0, "failed": 0, "skipped": 0, "details": []}
+
+    # OUTER GATE (server level): MARKETING_DRIP_ENABLED. If off, the engine is
+    # fully inert no matter what the in-app campaign toggle says — the only way
+    # past it here is an explicit force=True (tests / manual override).
     if not enabled and not force:
         log("[drip] MARKETING_DRIP_ENABLED is off — nothing sent (inert).")
         return summary
 
     conn = store._conn()
     try:
+        # INNER GATE (app level): the founder's Start/Pause toggle + daily cap +
+        # optional send window, all persisted in marketing_settings. A dry_run
+        # previews the schedule regardless of these (so the founder can see what
+        # *would* go out); a real run honors every one of them.
+        settings = store.get_settings(conn)
+        summary["campaign_active"] = settings["campaign_active"]
+        summary["daily_send_cap"] = settings["daily_send_cap"]
+
+        if not dry_run:
+            if not settings["campaign_active"]:
+                log("[drip] campaign is PAUSED (campaign_active=0) — nothing sent.")
+                summary["paused"] = True
+                return summary
+            if not _within_send_window(settings, now):
+                log(f"[drip] outside send window "
+                    f"{settings['send_window_start']}–{settings['send_window_end']} UTC "
+                    f"(hour={now.hour}) — nothing sent.")
+                summary["outside_window"] = True
+                return summary
+
+        # Daily cap: count what already went out today (UTC) and only send up to
+        # the remaining budget. dry_run ignores the cap (it's a schedule preview).
+        cap = settings["daily_send_cap"]
+        # Count sends from midnight UTC today. A range comparison (not substr on
+        # the column) is portable across the local sqlite file and the
+        # pg_compat/Postgres shim, where created_at is a real timestamp.
+        day_start = now.strftime("%Y-%m-%d 00:00:00")
+        sent_today = conn.execute(
+            "SELECT COUNT(*) AS c FROM marketing_sends WHERE status='sent' AND created_at >= ?",
+            (day_start,),
+        ).fetchone()["c"]
+        remaining = max(0, cap - sent_today) if not dry_run else 10 ** 9
+        summary["sent_today_before_run"] = sent_today
+        summary["cap_remaining_at_start"] = (None if dry_run else remaining)
+
         placeholders = ",".join("?" for _ in store.ACTIVE_STAGES)
+        # Only 'active' drip_status leads in an active funnel stage are eligible;
+        # 'paused'/'stopped' leads are held even while the campaign runs.
         leads = conn.execute(
-            f"SELECT * FROM marketing_leads WHERE stage IN ({placeholders})",
+            f"SELECT * FROM marketing_leads "
+            f"WHERE stage IN ({placeholders}) AND drip_status = 'active'",
             store.ACTIVE_STAGES,
         ).fetchall()
         for lead in leads:
@@ -137,65 +248,76 @@ def run_drip(now=None, dry_run=False, force=False, log=print):
                 summary["skipped"] += 1
                 continue
 
-            subject = store.SUBJECTS.get(seq, "LexAmplify")
-            fname = first_name_of(lead["name"])
-            unsub = unsubscribe_url(lead["unsubscribe_token"])
-            ref = f"lead:{lead['id']}:seq:{seq}"
-
             if dry_run:
                 summary["sent"] += 1
                 summary["details"].append({"lead_id": lead["id"], "email": lead["email"],
                                            "seq": seq, "would_send": True})
                 continue
 
-            try:
-                html = render_template(seq, fname, unsub)
-            except Exception as e:
-                log(f"[drip] template render failed for seq {seq}: {e}")
-                summary["failed"] += 1
+            # Enforce the daily cap on real sends.
+            if summary["sent"] >= remaining:
+                summary["skipped"] += 1
+                summary["details"].append({"lead_id": lead["id"], "email": lead["email"],
+                                           "seq": seq, "skipped": "daily_cap"})
                 continue
 
-            # Reuse the canonical branded sender (utils.mailer.send_email). It
-            # renders multipart/alternative with the logo inline (cid:att0),
-            # sets List-Unsubscribe, and carries our X-Entity-Ref-ID so the
-            # webhook can map events to this lead+seq. It returns a bool (no
-            # provider id is captured over SMTP), so provider_message_id stays
-            # NULL and webhook mapping leans on the ref header + recipient.
-            from utils.mailer import send_email
-            ok = send_email(
-                lead["email"], subject,
-                body=f"{fname}, this email is best viewed in an HTML-capable client. "
-                     f"To stop receiving these, unsubscribe: {unsub}",
-                html=html,
-                inline_images={"att0": LOGO_PATH} if os.path.exists(LOGO_PATH) else None,
-                list_unsubscribe=unsub,
-                extra_headers={"X-Entity-Ref-ID": ref},
-            )
-            provider_id = None
-            status = "sent" if ok else "failed"
-            conn.execute(
-                "INSERT INTO marketing_sends (lead_id, seq_no, subject, provider_message_id, status) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (lead["id"], seq, subject, provider_id, status),
-            )
-            if ok:
-                conn.execute(
-                    "INSERT INTO marketing_email_events (lead_id, seq_no, event_type, provider_message_id, meta) "
-                    "VALUES (?, ?, 'sent', ?, ?)",
-                    (lead["id"], seq, provider_id, json.dumps({"via": "drip"})),
-                )
-                # First contact moves 'new' -> 'contacted'. Never downgrades.
-                if lead["stage"] == "new":
-                    conn.execute("UPDATE marketing_leads SET stage = 'contacted' WHERE id = ?", (lead["id"],))
+            result = _send_lead_email(conn, lead, seq, now, log=log)
+            if result["status"] == "sent":
                 summary["sent"] += 1
             else:
                 summary["failed"] += 1
             conn.commit()
-            summary["details"].append({"lead_id": lead["id"], "email": lead["email"],
-                                       "seq": seq, "status": status})
+            summary["details"].append(result)
         log(f"[drip] done: considered={summary['considered']} sent={summary['sent']} "
-            f"failed={summary['failed']} skipped={summary['skipped']} dry_run={dry_run}")
+            f"failed={summary['failed']} skipped={summary['skipped']} dry_run={dry_run} "
+            f"campaign_active={summary.get('campaign_active')} cap={cap}")
         return summary
+    finally:
+        conn.close()
+
+
+def send_next_now(lead_id, log=print):
+    """Immediately send a single lead's next un-sent sequence step — a manual
+    nudge for the founder, outside the daily cron and the campaign pause/cap/
+    window. Still honors the OUTER server-level gate MARKETING_DRIP_ENABLED
+    (so a server with the engine disabled sends nothing), and refuses leads
+    that are stopped or in a terminal funnel stage. Returns a result dict."""
+    if not drip_enabled():
+        return {"ok": False, "reason": "engine_disabled",
+                "message": "The outreach engine is disabled at the server level "
+                           "(MARKETING_DRIP_ENABLED is off). No email was sent."}
+    now = datetime.utcnow()
+    conn = store._conn()
+    try:
+        lead = conn.execute("SELECT * FROM marketing_leads WHERE id = ?", (lead_id,)).fetchone()
+        if not lead:
+            return {"ok": False, "reason": "not_found", "message": "Lead not found."}
+        if lead["stage"] in store.TERMINAL_STAGES:
+            return {"ok": False, "reason": "terminal_stage",
+                    "message": f"Lead is '{lead['stage']}' — not contacting."}
+        if lead["drip_status"] == "stopped":
+            return {"ok": False, "reason": "stopped",
+                    "message": "This lead's drip is stopped. Resume it first to send."}
+        row = conn.execute(
+            "SELECT MAX(seq_no) AS mx FROM marketing_sends WHERE lead_id = ? AND status = 'sent'",
+            (lead_id,),
+        ).fetchone()
+        max_sent = row["mx"] if row and row["mx"] is not None else 0
+        seq = max_sent + 1
+        if seq > 7:
+            return {"ok": False, "reason": "sequence_complete",
+                    "message": "All 7 emails have already been sent to this lead."}
+
+        result = _send_lead_email(conn, lead, seq, now, log=log)
+        conn.commit()
+        ok = result["status"] == "sent"
+        result["ok"] = ok
+        if not ok:
+            result.setdefault("message",
+                              "Send failed (check SMTP configuration / mailer logs).")
+        else:
+            result["message"] = f"Sent email #{seq} to {lead['email']}."
+        return result
     finally:
         conn.close()
 
