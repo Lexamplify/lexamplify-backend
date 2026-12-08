@@ -23,6 +23,7 @@ block alongside every other table:
 
 No email content columns ever live on marketing_email_events.
 """
+import re
 import secrets
 
 # Funnel stages, lowest -> highest "progress". Terminal stages sit outside
@@ -40,6 +41,24 @@ SEGMENTS = ("solo", "firm", "corporate")
 # eligible for the cron drip; 'paused' are held (resumable); 'stopped' are
 # permanently excluded by the founder. Default 'active'.
 LEAD_DRIP_STATUSES = ("active", "paused", "stopped")
+
+# Organizations/teams group PEOPLE (leads). A lead is a person; an org is the
+# firm/company/team they belong to.
+ORG_TYPES = ("firm", "org", "team")
+
+# Role labels are DYNAMIC — this is just the seed set the admin starts with;
+# they can add/edit/remove labels from the UI (marketing_roles table), and a
+# lead's role is free text so any label (seeded or not) is allowed.
+ROLE_PRESETS = (
+    "Managing Partner", "Partner", "Of Counsel", "Senior Associate", "Associate",
+    "General Counsel", "Legal Ops", "Managing Director", "Founder", "Advocate",
+)
+
+# Email-less person rows (LinkedIn/phone-only prospects) get a surrogate value
+# in the NOT NULL UNIQUE email column plus has_real_email=0 so they are fully
+# representable WITHOUT a schema rebuild — and the drip only ever sends to rows
+# with has_real_email=1. This domain is non-deliverable by construction.
+SURROGATE_EMAIL_DOMAIN = "import.invalid"
 
 # Campaign-level settings live as key/value rows in marketing_settings so the
 # founder controls the engine from the admin UI (persistent state), while the
@@ -139,21 +158,50 @@ def bootstrap(conn=None):
                 value TEXT
             )
         """)
+        # Organizations/teams — a group of PEOPLE (leads).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS marketing_orgs (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                name       TEXT NOT NULL,
+                type       TEXT NOT NULL DEFAULT 'firm',   -- firm | org | team
+                segment    TEXT,
+                website    TEXT,
+                city       TEXT,
+                notes      TEXT
+            )
+        """)
+        # Dynamic role labels the admin curates (the lead.role field is free text).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS marketing_roles (
+                id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT NOT NULL UNIQUE
+            )
+        """)
         # Helpful indexes for the webhook mapping + the admin aggregations.
         conn.execute("CREATE INDEX IF NOT EXISTS idx_msend_msgid ON marketing_sends(provider_message_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_msend_lead ON marketing_sends(lead_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mevt_lead ON marketing_email_events(lead_id)")
 
-        # Idempotent migration: add the per-lead drip_status column if an older
-        # DB predates it. ALTER TABLE ADD COLUMN is safe + cheap in sqlite; we
-        # only run it when the column is actually missing.
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_morg_name ON marketing_orgs(name)")
+
+        # Idempotent migrations: add any newer marketing_leads columns an older
+        # DB predates. PRAGMA-checked ALTER ADD COLUMN — only runs when missing.
         _ensure_lead_columns(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mlead_drip ON marketing_leads(drip_status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_mlead_org ON marketing_leads(org_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_mlead_role ON marketing_leads(role)")
 
-        # Seed campaign-setting defaults without clobbering any value the
-        # founder has already set (INSERT OR IGNORE on the primary key).
+        # Seed campaign-setting defaults + role presets without clobbering any
+        # value/label the founder has already set (INSERT OR IGNORE).
         for k, v in SETTINGS_DEFAULTS.items():
             conn.execute("INSERT OR IGNORE INTO marketing_settings (key, value) VALUES (?, ?)", (k, v))
+        for label in ROLE_PRESETS:
+            conn.execute("INSERT OR IGNORE INTO marketing_roles (label) VALUES (?)", (label,))
+
+        # Backfill orgs from existing leads' firm text (idempotent — links only
+        # leads with no org yet, reuses orgs by normalized name).
+        backfill_orgs(conn)
 
         conn.commit()
     finally:
@@ -176,12 +224,121 @@ def _lead_columns(conn):
 
 def _ensure_lead_columns(conn):
     """Add any marketing_leads columns a newer build expects but an older DB
-    lacks. Idempotent: checks PRAGMA first, only ALTERs what's missing."""
+    lacks. Idempotent: checks PRAGMA first, only ALTERs what's missing. Every
+    added column is nullable or has a DEFAULT, so existing rows are untouched."""
     cols = _lead_columns(conn)
-    if "drip_status" not in cols:
-        conn.execute(
-            "ALTER TABLE marketing_leads ADD COLUMN drip_status TEXT NOT NULL DEFAULT 'active'"
-        )
+    additions = [
+        ("drip_status",    "ALTER TABLE marketing_leads ADD COLUMN drip_status TEXT NOT NULL DEFAULT 'active'"),
+        ("org_id",         "ALTER TABLE marketing_leads ADD COLUMN org_id INTEGER"),
+        ("role",           "ALTER TABLE marketing_leads ADD COLUMN role TEXT"),
+        ("tier",           "ALTER TABLE marketing_leads ADD COLUMN tier TEXT"),
+        # 1 = has a real, deliverable email (the default for every existing row);
+        # 0 = email-less person row carrying a surrogate address (never emailed).
+        ("has_real_email", "ALTER TABLE marketing_leads ADD COLUMN has_real_email INTEGER NOT NULL DEFAULT 1"),
+    ]
+    for name, sql in additions:
+        if name not in cols:
+            conn.execute(sql)
+
+
+# ── Organizations / teams ────────────────────────────────────────────────────
+def _norm_name(v):
+    """Normalized org-name key for idempotent matching (trim + lower)."""
+    return (v or "").strip().lower()
+
+
+def find_or_create_org(conn, name, segment=None, otype="firm"):
+    """Return the id of the org whose normalized name matches `name`, creating
+    it if none exists. Idempotent — safe to call repeatedly."""
+    key = _norm_name(name)
+    if not key:
+        return None
+    row = conn.execute("SELECT id FROM marketing_orgs WHERE lower(trim(name)) = ?", (key,)).fetchone()
+    if row:
+        return row["id"]
+    ot = otype if otype in ORG_TYPES else "firm"
+    conn.execute(
+        "INSERT INTO marketing_orgs (name, type, segment) VALUES (?, ?, ?)",
+        (name.strip(), ot, (segment or None)),
+    )
+    row = conn.execute("SELECT id FROM marketing_orgs WHERE lower(trim(name)) = ?", (key,)).fetchone()
+    return row["id"] if row else None
+
+
+def backfill_orgs(conn):
+    """Group existing leads by their free-text `firm` into marketing_orgs and
+    link them via org_id. Idempotent: only touches leads with org_id IS NULL and
+    a non-empty firm, and reuses an org when its normalized name already exists."""
+    linked = 0
+    rows = conn.execute(
+        "SELECT id, firm, segment FROM marketing_leads "
+        "WHERE org_id IS NULL AND firm IS NOT NULL AND trim(firm) <> ''"
+    ).fetchall()
+    for r in rows:
+        oid = find_or_create_org(conn, r["firm"], r["segment"], "firm")
+        if oid:
+            conn.execute("UPDATE marketing_leads SET org_id = ? WHERE id = ?", (oid, r["id"]))
+            linked += 1
+    return linked
+
+
+# ── Dynamic role labels ──────────────────────────────────────────────────────
+def list_roles(conn):
+    return [dict(r) for r in conn.execute(
+        "SELECT id, label FROM marketing_roles ORDER BY label ASC").fetchall()]
+
+
+def add_role(conn, label):
+    """Add a role label if new (case-sensitive label, UNIQUE). Returns the row."""
+    label = (label or "").strip()
+    if not label:
+        return None
+    conn.execute("INSERT OR IGNORE INTO marketing_roles (label) VALUES (?)", (label,))
+    row = conn.execute("SELECT id, label FROM marketing_roles WHERE label = ?", (label,)).fetchone()
+    return dict(row) if row else None
+
+
+# ── Email surrogates for person rows without an email ────────────────────────
+def surrogate_email(key=None):
+    """A unique, non-deliverable placeholder for the NOT NULL UNIQUE email
+    column, for LinkedIn/phone-only people. Always unique (random suffix) so
+    re-imports never collide; callers set has_real_email=0 alongside."""
+    base = re.sub(r"[^a-z0-9._-]+", "-", (key or "").strip().lower()).strip("-")[:40]
+    base = base or "person"
+    return f"no-email+{base}-{secrets.token_hex(4)}@{SURROGATE_EMAIL_DOMAIN}"
+
+
+def is_surrogate_email(email):
+    return bool(email) and email.strip().lower().endswith("@" + SURROGATE_EMAIL_DOMAIN)
+
+
+# ── One-call idempotent migrate (also exposed via CLI + admin endpoint) ──────
+def migrate(conn=None):
+    """Create/upgrade the whole marketing schema and backfill orgs, returning a
+    small summary. Safe to run post-deploy — bootstrap() is fully idempotent and
+    works reliably when called directly (the app.py boot path can be flaky under
+    gunicorn, so this gives an explicit trigger)."""
+    own = conn is None
+    if own:
+        conn = _conn()
+    try:
+        bootstrap(conn)  # creates tables/columns, seeds, backfills, commits
+        def count(sql):
+            try:
+                return conn.execute(sql).fetchone()[0]
+            except Exception:
+                return None
+        return {
+            "ok": True,
+            "orgs_total": count("SELECT COUNT(*) FROM marketing_orgs"),
+            "roles_total": count("SELECT COUNT(*) FROM marketing_roles"),
+            "leads_total": count("SELECT COUNT(*) FROM marketing_leads"),
+            "leads_linked_to_org": count("SELECT COUNT(*) FROM marketing_leads WHERE org_id IS NOT NULL"),
+            "leads_without_email": count("SELECT COUNT(*) FROM marketing_leads WHERE has_real_email = 0"),
+        }
+    finally:
+        if own:
+            conn.close()
 
 
 # ── Campaign settings (key/value) ───────────────────────────────────────────

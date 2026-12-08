@@ -2203,6 +2203,16 @@ def create_app():
         summary = run_drip(dry_run=dry_run, force=force, log=click.echo)
         click.echo(json.dumps(summary, indent=2, default=str))
 
+    @app.cli.command("marketing-migrate")
+    def marketing_migrate_command():
+        """Idempotently create/upgrade the outreach CRM schema (marketing_orgs
+        / marketing_roles tables, the org_id/role/tier/has_real_email lead
+        columns) and backfill orgs from firm text. Safe to run post-deploy as
+        many times as needed: `flask marketing-migrate`."""
+        from utils import marketing_store as _marketing_store
+        summary = _marketing_store.migrate()
+        click.echo(json.dumps(summary, indent=2, default=str))
+
     @app.cli.command("seed-supreme-court")
     def seed_supreme_court_command():
         """Idempotently (re)seeds the Supreme Court virtual-court roster from

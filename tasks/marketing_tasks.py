@@ -227,11 +227,13 @@ def run_drip(now=None, dry_run=False, force=False, log=print):
         summary["cap_remaining_at_start"] = (None if dry_run else remaining)
 
         placeholders = ",".join("?" for _ in store.ACTIVE_STAGES)
-        # Only 'active' drip_status leads in an active funnel stage are eligible;
-        # 'paused'/'stopped' leads are held even while the campaign runs.
+        # Only 'active' drip_status leads in an active funnel stage, AND that
+        # actually have a real (deliverable) email, are eligible. Paused/stopped
+        # leads and email-less person rows (has_real_email=0) are never sent to.
         leads = conn.execute(
             f"SELECT * FROM marketing_leads "
-            f"WHERE stage IN ({placeholders}) AND drip_status = 'active'",
+            f"WHERE stage IN ({placeholders}) AND drip_status = 'active' "
+            f"AND has_real_email = 1",
             store.ACTIVE_STAGES,
         ).fetchall()
         for lead in leads:
@@ -298,6 +300,14 @@ def send_next_now(lead_id, log=print):
         if lead["drip_status"] == "stopped":
             return {"ok": False, "reason": "stopped",
                     "message": "This lead's drip is stopped. Resume it first to send."}
+        # Email-less person rows (LinkedIn/phone-only) can't be emailed.
+        try:
+            has_email = lead["has_real_email"]
+        except (KeyError, IndexError):
+            has_email = 1
+        if not has_email or store.is_surrogate_email(lead["email"]):
+            return {"ok": False, "reason": "no_email",
+                    "message": "This person has no email address on file — nothing to send."}
         row = conn.execute(
             "SELECT MAX(seq_no) AS mx FROM marketing_sends WHERE lead_id = ? AND status = 'sent'",
             (lead_id,),
