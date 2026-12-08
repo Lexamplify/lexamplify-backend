@@ -122,7 +122,7 @@ function ChipRow({ label, options, selected, onToggle }) {
 const EMPTY_FILTERS = () => ({
   segment: new Set(), stage: new Set(), drip_status: new Set(),
   role: new Set(), tier: new Set(),
-  verified: '', engaged: '', org_id: '', firm: '',
+  verified: '', engaged: '', contact: '', org_id: '', firm: '',
 });
 
 export default function OutreachCRM() {
@@ -201,6 +201,7 @@ export default function OutreachCRM() {
     }
     if (filters.verified) p.set('verified', filters.verified);
     if (filters.engaged) p.set('engaged', filters.engaged);
+    if (filters.contact) p.set('contact', filters.contact);
     if (filters.org_id) p.set('org_id', filters.org_id);
     if (filters.firm) p.set('firm', filters.firm);
     if (q.trim()) p.set('q', q.trim());
@@ -273,8 +274,8 @@ export default function OutreachCRM() {
   const clearFilters = () => { setFilters(EMPTY_FILTERS()); setQ(''); };
   const activeFilterCount =
     ['segment', 'stage', 'drip_status', 'role', 'tier'].reduce((n, k) => n + filters[k].size, 0) +
-    (filters.verified ? 1 : 0) + (filters.engaged ? 1 : 0) + (filters.org_id ? 1 : 0) +
-    (filters.firm ? 1 : 0) + (q.trim() ? 1 : 0);
+    (filters.verified ? 1 : 0) + (filters.engaged ? 1 : 0) + (filters.contact ? 1 : 0) +
+    (filters.org_id ? 1 : 0) + (filters.firm ? 1 : 0) + (q.trim() ? 1 : 0);
 
   const setSortCol = (col) => setSort((prev) =>
     prev.col === col ? { col, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { col, dir: 'desc' });
@@ -401,7 +402,7 @@ export default function OutreachCRM() {
         <td className="chk" onClick={(e) => e.stopPropagation()}>
           <input type="checkbox" checked={selectedIds.has(l.id)} onChange={() => toggleSelect(l.id)} aria-label={`Select ${l.name || l.id}`} />
         </td>
-        <td className="oc-strong">{l.name || '—'}{!l.verified && <span className="oc-noemail" title="No email on file">no email</span>}</td>
+        <td className="oc-strong">{l.reachable && <span className="oc-reach-dot" title="Directly reachable (direct email / phone / mobile)" />}{l.name || '—'}{!l.verified && <span className="oc-noemail" title="No email on file">no email</span>}</td>
         <td className="oc-mono">{l.email || '—'}</td>
         <td>{l.org_name || l.firm || '—'}</td>
         <td>{l.role || '—'}</td>
@@ -509,6 +510,11 @@ export default function OutreachCRM() {
             <option value="clicked">Clicked</option>
             <option value="none">No engagement</option>
           </select>
+          <div className="oc-seg">
+            {[['', 'Any contact'], ['reachable', 'Reachable'], ['direct_email', 'Direct email'], ['phone', 'Has phone']].map(([v, lbl]) => (
+              <button key={v} className={filters.contact === v ? 'on' : ''} onClick={() => setFilterVal('contact', v)}>{lbl}</button>
+            ))}
+          </div>
           <div className="oc-viewtoggle">
             <button className={!grouped ? 'on' : ''} onClick={() => setGrouped(false)}>Flat</button>
             <button className={grouped ? 'on' : ''} onClick={() => setGrouped(true)}>By org</button>
@@ -636,7 +642,7 @@ export default function OutreachCRM() {
           <div className="oc-modal">
             <div className="oc-modal-head"><h3>Import leads</h3><button className="oc-x" onClick={() => !importBusy && setImportOpen(false)}>×</button></div>
             <p className="oc-hint">
-              Paste CSV with a header row (<code>email,name,firm,phone,segment,source,role,tier,org</code>) or a JSON array.
+              Paste CSV with a header row (<code>email,name,firm,title,role,tier,org,direct_email,phone,mobile,linkedin_url,segment,source</code>) or a JSON array.
               Existing emails are skipped. People <b>without an email</b> (LinkedIn/phone-only) are allowed — give at least a <code>name</code>;
               they’re stored but never emailed. New leads start at stage <b>new</b>, drip <b>active</b>.
             </p>
@@ -667,6 +673,11 @@ function LeadDetail({ payload, notesDraft, setNotesDraft, onClose, onPatch, onSe
   const [busy, setBusy] = useState(false);
   const [savedNote, setSavedNote] = useState(false);
   const [roleDraft, setRoleDraft] = useState(lead.role || '');
+  const [contact, setContact] = useState({
+    title: lead.title || '', direct_email: lead.direct_email || '',
+    phone: lead.phone || '', mobile: lead.mobile || '', linkedin_url: lead.linkedin_url || '',
+  });
+  const [savedContact, setSavedContact] = useState(false);
   const ds = lead.drip_status || 'active';
 
   const run = async (body, after) => {
@@ -706,6 +717,27 @@ function LeadDetail({ payload, notesDraft, setNotesDraft, onClose, onPatch, onSe
         {lead.source && <div><span>Source</span>{lead.source}</div>}
         <div><span>Added</span>{fmtDate(lead.created_at)}</div>
         {lead.replied_from_seq != null && <div><span>Replied from</span>Email #{lead.replied_from_seq}</div>}
+      </div>
+
+      <div className="oc-contact">
+        <div className="oc-section-title" style={{ margin: '0 0 8px' }}>Direct contact</div>
+        <div className="oc-contact-grid">
+          <label className="oc-field"><span>Title</span><input className="oc-input" value={contact.title} onChange={(e) => { setContact({ ...contact, title: e.target.value }); setSavedContact(false); }} /></label>
+          <label className="oc-field"><span>Direct email</span><input className="oc-input" value={contact.direct_email} onChange={(e) => { setContact({ ...contact, direct_email: e.target.value }); setSavedContact(false); }} /></label>
+          <label className="oc-field"><span>Phone</span><input className="oc-input" value={contact.phone} onChange={(e) => { setContact({ ...contact, phone: e.target.value }); setSavedContact(false); }} /></label>
+          <label className="oc-field"><span>Mobile</span><input className="oc-input" value={contact.mobile} onChange={(e) => { setContact({ ...contact, mobile: e.target.value }); setSavedContact(false); }} /></label>
+          <label className="oc-field oc-contact-wide"><span>LinkedIn URL</span><input className="oc-input" value={contact.linkedin_url} onChange={(e) => { setContact({ ...contact, linkedin_url: e.target.value }); setSavedContact(false); }} /></label>
+        </div>
+        <div className="oc-contact-foot">
+          <span className="oc-badge" style={{ background: lead.reachable ? '#eafaef' : '#f1f1f2', color: lead.reachable ? '#1f8a3b' : '#8a8f94' }}>{lead.reachable ? 'Reachable' : 'No direct contact'}</span>
+          {lead.enrichment_source && (
+            <span className="oc-muted oc-small">
+              via {lead.enrichment_source}{lead.enriched_at ? ` · ${fmtDate(lead.enriched_at)}` : ''}
+              {lead.email_verified ? ' · email ✓' : ''}{lead.mobile_verified ? ' · mobile ✓' : ''}
+            </span>
+          )}
+          <button className="oc-btn oc-btn-sm" onClick={() => run(contact, () => setSavedContact(true))} disabled={busy}>{savedContact ? 'Saved ✓' : 'Save contact'}</button>
+        </div>
       </div>
 
       <div className="oc-detail-actions">
@@ -862,6 +894,7 @@ const STYLES = `
 .oc-groupcount{ margin-left:10px; font-size:11.5px; font-weight:600; color:#9aa0a6; }
 .oc-strong{ font-weight:600; }
 .oc-noemail{ display:inline-block; margin-left:7px; font-size:10px; font-weight:600; color:#8a8f94; background:#f1f1f2; padding:1px 6px; border-radius:10px; text-transform:uppercase; letter-spacing:.03em; }
+.oc-reach-dot{ display:inline-block; width:7px; height:7px; border-radius:50%; background:${ACCENT}; margin-right:7px; vertical-align:middle; }
 .oc-mono{ font-family:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
 .oc-muted{ color:#9aa0a6; }
 .oc-small{ font-size:11.5px; }
@@ -892,6 +925,13 @@ const STYLES = `
 .oc-field > span{ font-size:11px; }
 .oc-role-edit{ display:flex; gap:8px; align-items:center; }
 .oc-role-edit .oc-input{ flex:1; }
+.oc-contact{ margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid #eef1f4; }
+.oc-contact-grid{ display:grid; grid-template-columns:1fr 1fr; gap:10px 14px; }
+.oc-contact-grid .oc-field{ margin-bottom:0; }
+.oc-contact-grid .oc-input{ width:100%; }
+.oc-contact-wide{ grid-column:1 / -1; }
+.oc-contact-foot{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px; }
+.oc-contact-foot .oc-btn{ margin-left:auto; }
 .oc-textarea{ border:1px solid #d7dadd; border-radius:8px; padding:9px 11px; font-size:13px; font-family:inherit; resize:vertical; width:100%; color:#1c2024; }
 .oc-section-title{ font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:#8a8f94; margin:22px 0 8px; }
 .oc-sends{ list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:6px; }
