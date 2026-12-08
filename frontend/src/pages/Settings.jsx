@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
@@ -714,6 +714,28 @@ const ROLE_HINT  = {
   staff:  'Appointments, client details, document filing and a few reports.',
 };
 
+// The three built-in tiers, used as the role-picker fallback until the firm's
+// own named roles arrive from /api/practice/me (meta.roles). Custom roles have
+// key `custom:<id>` and a `base_role`; their permissions follow that base tier.
+const BASE_ROLE_OPTS = [
+  { key: 'junior', label: ROLE_LABEL.junior, base_role: 'junior' },
+  { key: 'senior', label: ROLE_LABEL.senior, base_role: 'senior' },
+  { key: 'staff',  label: ROLE_LABEL.staff,  base_role: 'staff'  },
+];
+const rolesOrBase = (roles) => (Array.isArray(roles) && roles.length ? roles : BASE_ROLE_OPTS);
+const roleHintFor = (roles, key) => {
+  const o = (roles || []).find((r) => r.key === key);
+  return ROLE_HINT[(o && o.base_role) || key] || '';
+};
+const TEAM_SORTS = { name: 'Name (A–Z)', role: 'Role', cases: 'Most active cases' };
+function sortTeam(list, sort) {
+  const by = [...list];
+  if (sort === 'role') by.sort((a, b) => (a.role_label || a.role || '').localeCompare(b.role_label || b.role || '') || (a.name || '').localeCompare(b.name || ''));
+  else if (sort === 'cases') by.sort((a, b) => (b.active_cases || 0) - (a.active_cases || 0) || (a.name || '').localeCompare(b.name || ''));
+  else by.sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
+  return by;
+}
+
 function TeamSection() {
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -722,6 +744,11 @@ function TeamSection() {
   const [edit, setEdit] = useState(null);         // member being edited
   const [canManage, setCanManage] = useState(false);
   const [firmReady, setFirmReady] = useState(true);
+  const [roles, setRoles] = useState([]);         // meta.roles: base tiers + firm's custom roles
+  const [showRoles, setShowRoles] = useState(false);
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [sort, setSort] = useState('name');
 
   const load = useCallback(async () => {
     setLoading(true); setErr('');
@@ -735,10 +762,11 @@ function TeamSection() {
       if (!r.ok) throw new Error('Could not load members.');
       const data = await r.json();
       setMembers(Array.isArray(data.members) ? data.members : []);
-      // Fetch /practice/me to know if you're the Senior who can manage
+      // Fetch /practice/me to know if you're the Senior who can manage + the role list
       const me = await fetch(`${API_BASE}/api/practice/me`, { credentials: 'include' })
         .then((x) => (x.ok ? x.json() : null)).catch(() => null);
       setCanManage(me?.member?.role === 'senior');
+      setRoles(Array.isArray(me?.meta?.roles) ? me.meta.roles : []);
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -765,11 +793,39 @@ function TeamSection() {
           {loading ? 'Loading…' : `${members.length} member${members.length === 1 ? '' : 's'}`}
         </div>
         {canManage && (
-          <button className="lx-btn lx-btn--primary lx-btn--sm" data-tour="add-member-btn" onClick={() => setShowAdd(true)}>
-            <Ic.Plus size={14} /> Add member
-          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowRoles(true)}>
+              <Ic.Shield size={14} /> Manage roles
+            </button>
+            <button className="lx-btn lx-btn--primary lx-btn--sm" data-tour="add-member-btn" onClick={() => setShowAdd(true)}>
+              <Ic.Plus size={14} /> Add member
+            </button>
+          </div>
         )}
       </div>
+
+      {!loading && members.length > 0 && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+          <input
+            className="inp"
+            placeholder="Search name or email…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ flex: '1 1 180px', minWidth: 140, height: 38 }}
+          />
+          <select className="inp" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} style={{ width: 'auto', height: 38 }}>
+            <option value="">All roles</option>
+            {rolesOrBase(roles).map((r) => (
+              <option key={r.key} value={r.key}>{r.label}</option>
+            ))}
+          </select>
+          <select className="inp" value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: 'auto', height: 38 }}>
+            {Object.entries(TEAM_SORTS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {err && <div role="alert" style={{ color: 'var(--risk)', fontSize: 13, marginBottom: 12 }}>{err}</div>}
 
@@ -778,7 +834,18 @@ function TeamSection() {
           <div className="lx-empty"><p>Loading members…</p></div>
         ) : members.length === 0 ? (
           <div className="lx-empty"><p>No team members yet.</p></div>
-        ) : members.map((mem) => {
+        ) : (() => {
+          const q = search.trim().toLowerCase();
+          const shown = sortTeam(
+            members.filter((m) => {
+              if (roleFilter && (m.role_key || m.role) !== roleFilter) return false;
+              if (q && !((m.name || '').toLowerCase().includes(q) || (m.email || '').toLowerCase().includes(q))) return false;
+              return true;
+            }),
+            sort,
+          );
+          if (shown.length === 0) return <div className="lx-empty"><p>No members match your filter.</p></div>;
+          return shown.map((mem) => {
           const initial = (mem.name || mem.email || 'A').trim().charAt(0).toUpperCase();
           return (
             <div className="lx-item" key={mem.id} style={{ padding: '14px 2px' }}>
@@ -810,7 +877,8 @@ function TeamSection() {
               )}
             </div>
           );
-        })}
+          });
+        })()}
       </div>
 
       <p className="lx-muted" style={{ marginTop: 14, fontSize: 13, lineHeight: 1.5 }}>
@@ -823,6 +891,7 @@ function TeamSection() {
 
       {showAdd && (
         <AddMemberModal
+          roles={roles}
           onClose={() => setShowAdd(false)}
           onSaved={() => { setShowAdd(false); load(); window.dispatchEvent(new Event('lx:member-added')); }}
         />
@@ -830,8 +899,15 @@ function TeamSection() {
       {edit && (
         <EditMemberModal
           member={edit}
+          roles={roles}
           onClose={() => setEdit(null)}
           onSaved={() => { setEdit(null); load(); }}
+        />
+      )}
+      {showRoles && (
+        <RolesManager
+          onClose={() => setShowRoles(false)}
+          onChanged={() => load()}
         />
       )}
     </>
@@ -839,7 +915,7 @@ function TeamSection() {
 }
 
 /** Add a new firm member. Handles both "create new account" and "link existing LexAmplify user". */
-function AddMemberModal({ onClose, onSaved }) {
+function AddMemberModal({ onClose, onSaved, roles }) {
   const [f, setF] = useState({ email: '', name: '', phone: '', role: 'junior', password: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -1002,11 +1078,11 @@ function AddMemberModal({ onClose, onSaved }) {
                 onChange={set('role')}
                 style={{ background: 'var(--bg-card, var(--paper))' }}
               >
-                <option value="junior">{ROLE_LABEL.junior}</option>
-                <option value="senior">{ROLE_LABEL.senior}</option>
-                <option value="staff">{ROLE_LABEL.staff}</option>
+                {rolesOrBase(roles).map((r) => (
+                  <option key={r.key} value={r.key}>{r.label}</option>
+                ))}
               </select>
-              <p className="form-hint" style={{ marginTop: 6 }}>{ROLE_HINT[f.role]}</p>
+              <p className="form-hint" style={{ marginTop: 6 }}>{roleHintFor(roles, f.role)}</p>
             </div>
 
             {!linkExisting && (
@@ -1195,8 +1271,10 @@ function MemberGrantsSection({ member }) {
   );
 }
 
-function EditMemberModal({ member, onClose, onSaved }) {
-  const [role, setRole] = useState(member.role);
+function EditMemberModal({ member, onClose, onSaved, roles }) {
+  // Pre-select the member's current role: custom roles arrive as role_key
+  // (`custom:<id>`); fall back to the base tier.
+  const [role, setRole] = useState(member.role_key || member.role);
   const [active, setActive] = useState(member.active !== false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -1230,11 +1308,11 @@ function EditMemberModal({ member, onClose, onSaved }) {
       {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
       <div><label className="lbl">Role</label>
         <select className="inp" value={role} onChange={(e) => setRole(e.target.value)} style={{ background: 'var(--bg-card)' }}>
-          <option value="junior">{ROLE_LABEL.junior}</option>
-          <option value="senior">{ROLE_LABEL.senior}</option>
-          <option value="staff">{ROLE_LABEL.staff}</option>
+          {rolesOrBase(roles).map((r) => (
+            <option key={r.key} value={r.key}>{r.label}</option>
+          ))}
         </select>
-        <div className="lx-muted" style={{ fontSize: 12.5, marginTop: 4 }}>{ROLE_HINT[role]}</div>
+        <div className="lx-muted" style={{ fontSize: 12.5, marginTop: 4 }}>{roleHintFor(roles, role)}</div>
       </div>
       <div className="lx-between" style={{ marginTop: 14, padding: '12px 0', borderTop: '1px solid var(--rule)' }}>
         <div>
@@ -1260,6 +1338,167 @@ function EditMemberModal({ member, onClose, onSaved }) {
         </button>
       </div>
       {member.active !== false && <MemberGrantsSection member={member} />}
+    </Modal>
+  );
+}
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * ROLES MANAGER — a firm defines its own role NAMES (e.g. "Associate",
+ * "Paralegal", "Managing Partner"). Each custom role maps to one of the three
+ * base permission tiers (Junior / Senior / Office staff); only the label the
+ * firm sees changes — the underlying access always follows the base tier.
+ * CRUD against /api/practice/roles.
+ * ────────────────────────────────────────────────────────────────────────────── */
+
+function RolesManager({ onClose, onChanged }) {
+  const [roles, setRoles] = useState(null);      // custom roles
+  const [bases, setBases] = useState([]);        // base tiers [{key,label}]
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState({ label: '', base_role: 'junior' });  // new role
+  const [editId, setEditId] = useState(null);
+  const [editDraft, setEditDraft] = useState({ label: '', base_role: 'junior' });
+  const dirty = useRef(false);
+
+  const load = useCallback(async () => {
+    setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles`, { credentials: 'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Could not load roles.');
+      setRoles(Array.isArray(d.roles) ? d.roles : []);
+      setBases(Array.isArray(d.base_roles) ? d.base_roles : []);
+      if (d.enabled === false) setErr('Custom roles are turned off for this firm.');
+    } catch (e) { setErr(e.message); setRoles([]); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const close = () => { if (dirty.current) onChanged?.(); onClose(); };
+
+  const create = async () => {
+    const label = draft.label.trim();
+    if (!label) { setErr('Give the role a name.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify({ label, base_role: draft.base_role }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Could not create the role.');
+      dirty.current = true;
+      setDraft({ label: '', base_role: 'junior' });
+      await load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const saveEdit = async (id) => {
+    const label = editDraft.label.trim();
+    if (!label) { setErr('Give the role a name.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles/${id}`, {
+        method: 'PATCH', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify({ label, base_role: editDraft.base_role }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Could not save the role.');
+      dirty.current = true;
+      setEditId(null);
+      await load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const del = async (role) => {
+    const warn = role.member_count
+      ? `Delete “${role.label}”? ${role.member_count} member${role.member_count === 1 ? '' : 's'} will fall back to the base ${role.base_role_label || role.base_role} role.`
+      : `Delete the role “${role.label}”?`;
+    if (!window.confirm(warn)) return;
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles/${role.id}`, {
+        method: 'DELETE', credentials: 'include',
+        headers: { 'X-CSRF-TOKEN': csrf() },
+      });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.message || 'Could not delete the role.'); }
+      dirty.current = true;
+      await load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <Modal title="Manage roles" onClose={close}
+      footer={<button className="lx-btn lx-btn--primary" onClick={close}>Done</button>}>
+      <p className="lx-muted" style={{ marginTop: 0, fontSize: 13, lineHeight: 1.5 }}>
+        Create role names that fit your firm. Each maps to one of three permission levels —
+        the name is what your team sees; access always follows the level.
+      </p>
+      {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
+
+      {/* Existing custom roles */}
+      {roles === null ? (
+        <div className="lx-muted" style={{ fontSize: 13 }}>Loading…</div>
+      ) : roles.length === 0 ? (
+        <div className="lx-muted" style={{ fontSize: 13, marginBottom: 12 }}>No custom roles yet — your team uses the three base levels.</div>
+      ) : (
+        <div className="lx-list" style={{ marginBottom: 14 }}>
+          {roles.map((r) => (
+            <div key={r.id} className="lx-item" style={{ padding: '12px 2px', alignItems: 'center' }}>
+              {editId === r.id ? (
+                <div style={{ display: 'flex', gap: 8, flex: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input className="inp" value={editDraft.label} maxLength={60}
+                    onChange={(e) => setEditDraft((s) => ({ ...s, label: e.target.value }))}
+                    style={{ flex: '1 1 140px', background: 'var(--bg-card)' }} autoFocus />
+                  <select className="inp" value={editDraft.base_role}
+                    onChange={(e) => setEditDraft((s) => ({ ...s, base_role: e.target.value }))}
+                    style={{ width: 'auto', background: 'var(--bg-card)' }}>
+                    {bases.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
+                  </select>
+                  <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => saveEdit(r.id)} disabled={busy}>Save</button>
+                  <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setEditId(null)} disabled={busy}>Cancel</button>
+                </div>
+              ) : (
+                <>
+                  <div className="lx-item__body" style={{ minWidth: 0 }}>
+                    <div className="lx-item__title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: 14 }}>{r.label}</div>
+                    <div className="lx-item__meta">
+                      {r.base_role_label || r.base_role} level
+                      {r.member_count ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ''}
+                    </div>
+                  </div>
+                  <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => { setEditId(r.id); setEditDraft({ label: r.label, base_role: r.base_role }); }} disabled={busy}>
+                    <Ic.Edit size={13} /> Rename
+                  </button>
+                  <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => del(r)} disabled={busy}>
+                    <Ic.Trash size={13} />
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Add a new role */}
+      <div style={{ borderTop: '1px solid var(--rule)', paddingTop: 14 }}>
+        <label className="lbl">New role</label>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input className="inp" placeholder="e.g. Associate, Paralegal" value={draft.label} maxLength={60}
+            onChange={(e) => { setDraft((s) => ({ ...s, label: e.target.value })); setErr(''); }}
+            style={{ flex: '1 1 160px', background: 'var(--bg-card)' }} />
+          <select className="inp" value={draft.base_role}
+            onChange={(e) => setDraft((s) => ({ ...s, base_role: e.target.value }))}
+            style={{ width: 'auto', background: 'var(--bg-card)' }}>
+            {bases.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
+          </select>
+          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={create} disabled={busy || !draft.label.trim()}>
+            <Ic.Plus size={13} /> Add
+          </button>
+        </div>
+        <p className="form-hint" style={{ marginTop: 6 }}>{ROLE_HINT[draft.base_role]}</p>
+      </div>
     </Modal>
   );
 }
