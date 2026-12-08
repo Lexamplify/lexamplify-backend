@@ -749,6 +749,7 @@ function TeamSection() {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [sort, setSort] = useState('name');
+  const [view, setView] = useState('list');       // 'list' | 'analytics'
 
   const load = useCallback(async () => {
     setLoading(true); setErr('');
@@ -793,7 +794,17 @@ function TeamSection() {
           {loading ? 'Loading…' : `${members.length} member${members.length === 1 ? '' : 's'}`}
         </div>
         {canManage && (
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', border: '1px solid var(--rule)', borderRadius: 8, overflow: 'hidden' }}>
+              {[['list', 'List'], ['analytics', 'Analytics']].map(([k, lbl]) => (
+                <button key={k} className="lx-btn lx-btn--sm"
+                  onClick={() => setView(k)}
+                  style={{ border: 0, borderRadius: 0, background: view === k ? 'var(--accent-soft)' : 'transparent',
+                           color: view === k ? 'var(--accent-ink, var(--accent))' : 'var(--ink-soft, var(--muted))', fontWeight: 600 }}>
+                  {lbl}
+                </button>
+              ))}
+            </div>
             <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowRoles(true)}>
               <Ic.Shield size={14} /> Manage roles
             </button>
@@ -804,7 +815,9 @@ function TeamSection() {
         )}
       </div>
 
-      {!loading && members.length > 0 && (
+      {view === 'analytics' && canManage && <TeamAnalytics />}
+
+      {view === 'list' && !loading && members.length > 0 && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
           <input
             className="inp"
@@ -829,6 +842,7 @@ function TeamSection() {
 
       {err && <div role="alert" style={{ color: 'var(--risk)', fontSize: 13, marginBottom: 12 }}>{err}</div>}
 
+      {view === 'list' && (
       <div className="lx-list">
         {loading ? (
           <div className="lx-empty"><p>Loading members…</p></div>
@@ -880,14 +894,17 @@ function TeamSection() {
           });
         })()}
       </div>
+      )}
 
-      <p className="lx-muted" style={{ marginTop: 14, fontSize: 13, lineHeight: 1.5 }}>
-        Senior Advocates see every case. Juniors see only cases assigned to them, plus any case tagged with a team they're in. Staff see appointments and client contacts.
-      </p>
+      {view === 'list' && (
+        <p className="lx-muted" style={{ marginTop: 14, fontSize: 13, lineHeight: 1.5 }}>
+          Senior Advocates see every case. Juniors see only cases assigned to them, plus any case tagged with a team they're in. Staff see appointments and client contacts.
+        </p>
+      )}
 
       {/* Groups / teams within the practice — power the shared-case design.
           Tagging a case with a group lets every member of that group see it. */}
-      <GroupsSection firmMembers={members} canManage={canManage} />
+      {view === 'list' && <GroupsSection firmMembers={members} canManage={canManage} />}
 
       {showAdd && (
         <AddMemberModal
@@ -911,6 +928,157 @@ function TeamSection() {
         />
       )}
     </>
+  );
+}
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * TEAM ANALYTICS — per-member usage for whoever manages the team: case load,
+ * recent activity (audit actions), and AI usage over a window. Sortable by any
+ * column. Reads /api/practice/team-analytics (manage_team-gated server-side).
+ * ────────────────────────────────────────────────────────────────────────────── */
+function fmtLastSeen(iso) {
+  if (!iso) return '—';
+  try {
+    const d = new Date(/Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso.replace(' ', 'T')}Z`);
+    const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days < 30) return `${days}d ago`;
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' });
+  } catch { return '—'; }
+}
+
+function TeamAnalytics() {
+  const [rows, setRows] = useState(null);
+  const [days, setDays] = useState(30);
+  const [aiOk, setAiOk] = useState(true);
+  const [err, setErr] = useState('');
+  const [sort, setSort] = useState({ key: 'open_cases', dir: 'desc' });
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      setErr('');
+      try {
+        const r = await fetch(`${API_BASE}/api/practice/team-analytics?days=${days}`, { credentials: 'include' });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.message || 'Could not load analytics.');
+        if (!alive) return;
+        setRows(Array.isArray(j.members) ? j.members : []);
+        setAiOk(j.ai_available !== false);
+      } catch (e) { if (alive) { setErr(e.message); setRows([]); } }
+    })();
+    return () => { alive = false; };
+  }, [days]);
+
+  const COLS = [
+    { key: 'name', label: 'Member', num: false },
+    { key: 'role_label', label: 'Role', num: false },
+    { key: 'open_cases', label: 'Open', num: true, hint: 'Open cases' },
+    { key: 'total_cases', label: 'Total', num: true, hint: 'Total cases' },
+    { key: 'closed_cases', label: 'Closed', num: true, hint: 'Closed cases' },
+    { key: 'actions', label: 'Activity', num: true, hint: 'Logged actions in the window' },
+    ...(aiOk ? [
+      { key: 'ai_calls', label: 'AI calls', num: true, hint: 'AI requests in the window' },
+      { key: 'ai_cost_usd', label: 'AI cost', num: true, money: true, hint: 'Estimated AI spend (USD)' },
+    ] : []),
+    { key: 'last_seen', label: 'Last active', num: false },
+  ];
+
+  const sorted = (() => {
+    if (!rows) return [];
+    const { key, dir } = sort;
+    const mul = dir === 'asc' ? 1 : -1;
+    const col = COLS.find((c) => c.key === key) || {};
+    return [...rows].sort((a, b) => {
+      let va = a[key], vb = b[key];
+      if (col.num) { va = Number(va || 0); vb = Number(vb || 0); return (va - vb) * mul; }
+      return String(va || '').localeCompare(String(vb || '')) * mul;
+    });
+  })();
+
+  const clickSort = (k) => setSort((s) => (s.key === k ? { key: k, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key: k, dir: 'desc' }));
+  const th = { textAlign: 'left', padding: '8px 10px', fontSize: 11.5, fontWeight: 700, letterSpacing: '.03em',
+               textTransform: 'uppercase', color: 'var(--muted)', cursor: 'pointer', whiteSpace: 'nowrap', userSelect: 'none' };
+  const td = { padding: '10px', fontSize: 13.5, borderTop: '1px solid var(--rule-soft, var(--rule))', whiteSpace: 'nowrap' };
+  const caret = (k) => (sort.key === k ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '');
+
+  const totals = sorted.reduce((t, r) => ({
+    open: t.open + (r.open_cases || 0), total: t.total + (r.total_cases || 0),
+    actions: t.actions + (r.actions || 0), ai_calls: t.ai_calls + (r.ai_calls || 0),
+    ai_cost: t.ai_cost + (r.ai_cost_usd || 0),
+  }), { open: 0, total: 0, actions: 0, ai_calls: 0, ai_cost: 0 });
+
+  return (
+    <div style={{ marginTop: 4 }}>
+      <div className="lx-between" style={{ alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+        <div className="lx-muted" style={{ fontSize: 13 }}>
+          Per-member usage over the last {days} days. Click a column to sort.
+        </div>
+        <select className="inp" value={days} onChange={(e) => setDays(Number(e.target.value))} style={{ width: 'auto', height: 36 }}>
+          {[7, 30, 90, 365].map((d) => <option key={d} value={d}>Last {d} days</option>)}
+        </select>
+      </div>
+
+      {err && <div role="alert" style={{ color: 'var(--risk)', fontSize: 13, marginBottom: 10 }}>{err}</div>}
+      {!aiOk && !err && (
+        <div className="lx-muted" style={{ fontSize: 12.5, marginBottom: 10 }}>
+          AI-usage metering isn't enabled on this deployment, so AI columns are hidden.
+        </div>
+      )}
+
+      {rows === null ? (
+        <div className="lx-empty"><p>Loading analytics…</p></div>
+      ) : rows.length === 0 ? (
+        <div className="lx-empty"><p>No members to report on.</p></div>
+      ) : (
+        <div style={{ overflowX: 'auto', border: '1px solid var(--rule)', borderRadius: 12 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
+            <thead>
+              <tr>
+                {COLS.map((c) => (
+                  <th key={c.key} title={c.hint || ''} onClick={() => clickSort(c.key)}
+                    style={{ ...th, textAlign: c.num ? 'right' : 'left' }}>
+                    {c.label}{caret(c.key)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.id} style={{ opacity: r.active ? 1 : 0.55 }}>
+                  <td style={td}>
+                    <span style={{ fontWeight: 600 }}>{r.name || '—'}</span>
+                    {!r.active && <span className="lx-badge lx-badge--muted" style={{ marginLeft: 8 }}>Inactive</span>}
+                  </td>
+                  <td style={td}>{r.role_label || '—'}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.open_cases}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.total_cases}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.closed_cases}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.actions}</td>
+                  {aiOk && <td style={{ ...td, textAlign: 'right' }}>{r.ai_calls}</td>}
+                  {aiOk && <td style={{ ...td, textAlign: 'right' }}>${(r.ai_cost_usd || 0).toFixed(2)}</td>}
+                  <td style={{ ...td, textAlign: 'left', color: 'var(--muted)' }}>{fmtLastSeen(r.last_seen)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr style={{ fontWeight: 700 }}>
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }}>Firm total</td>
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }} />
+                <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.open}</td>
+                <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.total}</td>
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }} />
+                <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.actions}</td>
+                {aiOk && <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.ai_calls}</td>}
+                {aiOk && <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>${totals.ai_cost.toFixed(2)}</td>}
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }} />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 

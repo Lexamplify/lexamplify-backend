@@ -233,6 +233,60 @@ def register(env):
                 d["mfa"] = L.mfa_enabled(c, d["user_id"])
         return jsonify({"members": out})
 
+    @env.api("/team-analytics", perm="manage_team")
+    def team_analytics():
+        """Per-member usage for the Team dashboard: case load, recent activity and
+        AI usage over the last N days. manage_team-gated — it exposes each member's
+        individual AI spend. Everything reads the same instance DB; ai_events is
+        best-effort (absent on deployments that never enabled metering)."""
+        import datetime as _dt
+        c, m = env.conn(), env.m
+        fid = m["firm_id"]
+        days = min(max(as_int(request.args.get("days"), 30), 1), 365)
+        cutoff = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+        clabels = _clabels(c, fid)
+        mem = L.members_of(c, fid, active_only=False)
+        uids = [r["user_id"] for r in mem if r["user_id"]]
+
+        def _by(sql, params):
+            try:
+                return {row[0]: row[1] for row in c.execute(sql, params)}
+            except Exception:
+                return {}
+
+        open_c = _by("SELECT advocate_id, COUNT(*) FROM lpms_cases WHERE firm_id=? AND closed_at IS NULL AND archived_at IS NULL GROUP BY advocate_id", (fid,))
+        total_c = _by("SELECT advocate_id, COUNT(*) FROM lpms_cases WHERE firm_id=? GROUP BY advocate_id", (fid,))
+        closed_c = _by("SELECT advocate_id, COUNT(*) FROM lpms_cases WHERE firm_id=? AND closed_at IS NOT NULL GROUP BY advocate_id", (fid,))
+        acts = _by("SELECT user_id, COUNT(*) FROM lpms_audit WHERE firm_id=? AND date(at) >= ? GROUP BY user_id", (fid, cutoff))
+
+        ai, ai_ok = {}, False
+        if uids:
+            qm = ",".join("?" * len(uids))
+            try:
+                for row in c.execute(
+                    f"SELECT user_id, COUNT(*), COALESCE(SUM(total_tokens),0), COALESCE(SUM(est_cost_usd),0) "
+                    f"FROM ai_events WHERE user_id IN ({qm}) AND date(created_at) >= ? GROUP BY user_id",
+                    (*uids, cutoff),
+                ):
+                    ai[row[0]] = {"calls": row[1], "tokens": row[2] or 0, "cost": row[3] or 0.0}
+                ai_ok = True
+            except Exception:
+                ai_ok = False
+
+        out = []
+        for r in mem:
+            a = ai.get(r["user_id"], {})
+            out.append({
+                "id": r["id"], "user_id": r["user_id"], "name": r["name"],
+                "role_label": L.role_label_of(r, clabels), "role_key": L.role_key_of(r),
+                "active": bool(r["active"]), "last_seen": r["last_seen"],
+                "open_cases": open_c.get(r["id"], 0), "total_cases": total_c.get(r["id"], 0),
+                "closed_cases": closed_c.get(r["id"], 0), "actions": acts.get(r["user_id"], 0),
+                "ai_calls": a.get("calls", 0), "ai_tokens": a.get("tokens", 0),
+                "ai_cost_usd": round(a.get("cost", 0.0) or 0.0, 4),
+            })
+        return jsonify({"members": out, "window_days": days, "cutoff": cutoff, "ai_available": ai_ok})
+
     def _last_senior_guard(c, target, new_role=None, new_active=None):
         if target["role"] == "senior" and ((new_role and new_role != "senior") or new_active == 0):
             n = c.execute("SELECT COUNT(*) FROM lpms_members WHERE firm_id = ? AND role = 'senior' AND active = 1 AND id != ?", (target["firm_id"], target["id"])).fetchone()[0]
