@@ -235,6 +235,20 @@ def _ensure_lead_columns(conn):
         # 1 = has a real, deliverable email (the default for every existing row);
         # 0 = email-less person row carrying a surrogate address (never emailed).
         ("has_real_email", "ALTER TABLE marketing_leads ADD COLUMN has_real_email INTEGER NOT NULL DEFAULT 1"),
+        # Direct, person-level contact (the unit that matters is reaching the
+        # PERSON, not a firm inbox). `phone` already exists from the base table;
+        # `mobile` + `direct_email` are separate from any generic firm `email`.
+        ("mobile",         "ALTER TABLE marketing_leads ADD COLUMN mobile TEXT"),
+        ("direct_email",   "ALTER TABLE marketing_leads ADD COLUMN direct_email TEXT"),
+        ("linkedin_url",   "ALTER TABLE marketing_leads ADD COLUMN linkedin_url TEXT"),
+        ("title",          "ALTER TABLE marketing_leads ADD COLUMN title TEXT"),
+        # Enrichment provenance (e.g. Apollo): where/when enriched + verification
+        # flags + a raw blob for anything extra the provider returned.
+        ("enrichment_source", "ALTER TABLE marketing_leads ADD COLUMN enrichment_source TEXT"),
+        ("enriched_at",       "ALTER TABLE marketing_leads ADD COLUMN enriched_at DATETIME"),
+        ("email_verified",    "ALTER TABLE marketing_leads ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"),
+        ("mobile_verified",   "ALTER TABLE marketing_leads ADD COLUMN mobile_verified INTEGER NOT NULL DEFAULT 0"),
+        ("enrichment_raw",    "ALTER TABLE marketing_leads ADD COLUMN enrichment_raw TEXT"),
     ]
     for name, sql in additions:
         if name not in cols:

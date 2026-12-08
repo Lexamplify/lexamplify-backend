@@ -52,6 +52,10 @@ def _norm_segment(v):
     return v if v in store.SEGMENTS else None
 
 
+def _nonempty(v):
+    return bool(v) and str(v).strip() != ""
+
+
 def _lead_row_to_dict(row):
     d = dict(row)
     # Don't leak the non-deliverable surrogate address for email-less people —
@@ -61,6 +65,10 @@ def _lead_row_to_dict(row):
         if not d["verified"] or store.is_surrogate_email(d.get("email")):
             d["email"] = None
             d["verified"] = False
+    # "Reachable" = we have a DIRECT way to reach the person (direct email OR a
+    # phone/mobile) — distinct from a generic firm inbox. For the founder's
+    # manual outreach; the email drip is unaffected (it uses has_real_email).
+    d["reachable"] = _nonempty(d.get("direct_email")) or _nonempty(d.get("phone")) or _nonempty(d.get("mobile"))
     return d
 
 
@@ -76,7 +84,7 @@ def _csv_params(name):
 _SORT_COLUMNS = {
     "name": "l.name", "email": "l.email", "firm": "l.firm", "org": "org_name",
     "segment": "l.segment", "tier": "l.tier", "stage": "l.stage", "role": "l.role",
-    "drip_status": "l.drip_status", "created_at": "l.created_at",
+    "title": "l.title", "drip_status": "l.drip_status", "created_at": "l.created_at",
     "opens": "opens", "clicks": "clicks", "sends": "sends",
     "last_activity": "last_activity", "last_sent_seq": "last_sent_seq",
 }
@@ -380,6 +388,15 @@ def list_leads():
     elif verified in ("false", "0", "no"):
         where.append("l.has_real_email = 0")
 
+    # Direct-reachability filter (person-level contact, not a firm inbox).
+    contact = (request.args.get("contact") or "").strip().lower()
+    if contact == "reachable":
+        where.append("(COALESCE(TRIM(l.direct_email),'') <> '' OR COALESCE(TRIM(l.phone),'') <> '' OR COALESCE(TRIM(l.mobile),'') <> '')")
+    elif contact == "direct_email":
+        where.append("COALESCE(TRIM(l.direct_email),'') <> ''")
+    elif contact == "phone":
+        where.append("(COALESCE(TRIM(l.phone),'') <> '' OR COALESCE(TRIM(l.mobile),'') <> '')")
+
     engaged = (request.args.get("engaged") or "").strip().lower()
     if engaged == "opened":
         where.append("EXISTS (SELECT 1 FROM marketing_email_events e WHERE e.lead_id=l.id AND e.event_type='opened')")
@@ -390,8 +407,9 @@ def list_leads():
 
     q = (request.args.get("q") or "").strip().lower()
     if q:
-        where.append("(lower(l.name) LIKE ? OR lower(l.email) LIKE ? OR lower(l.firm) LIKE ? OR lower(l.role) LIKE ?)")
-        params += [f"%{q}%"] * 4
+        where.append("(lower(l.name) LIKE ? OR lower(l.email) LIKE ? OR lower(l.firm) LIKE ? "
+                     "OR lower(l.role) LIKE ? OR lower(l.title) LIKE ? OR lower(l.direct_email) LIKE ?)")
+        params += [f"%{q}%"] * 6
 
     clause = ("WHERE " + " AND ".join(where)) if where else ""
 
@@ -548,11 +566,16 @@ def add_leads():
             token = store.new_unsubscribe_token()
             conn.execute(
                 "INSERT INTO marketing_leads "
-                "(email, name, firm, phone, segment, source, role, tier, org_id, "
-                " has_real_email, stage, drip_status, notes, unsubscribe_token) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'active', ?, ?)",
+                "(email, name, firm, phone, mobile, direct_email, linkedin_url, title, "
+                " segment, source, role, tier, org_id, has_real_email, "
+                " stage, drip_status, notes, unsubscribe_token) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'active', ?, ?)",
                 (store_email, name, firm,
                  (rec.get("phone") or "").strip() or None,
+                 (rec.get("mobile") or "").strip() or None,
+                 (rec.get("direct_email") or "").strip() or None,
+                 (rec.get("linkedin_url") or rec.get("linkedin") or "").strip() or None,
+                 (rec.get("title") or "").strip() or None,
                  segment, (rec.get("source") or "").strip() or None,
                  role, tier, org_id, has_real,
                  (rec.get("notes") or "").strip() or None,
@@ -615,10 +638,25 @@ def update_lead(lead_id):
         if "notes" in data:
             sets.append("notes = ?")
             params.append((data.get("notes") or "").strip() or None)
-        for col in ("name", "firm", "phone", "source", "role", "tier"):
+        # Free-text fields incl. direct, person-level contact + enrichment source.
+        for col in ("name", "firm", "phone", "source", "role", "tier",
+                    "mobile", "direct_email", "linkedin_url", "title",
+                    "enrichment_source", "enriched_at"):
             if col in data:
                 sets.append(f"{col} = ?")
-                params.append((data.get(col) or "").strip() or None)
+                params.append((str(data.get(col)).strip() if data.get(col) is not None else "") or None)
+        # Verification flags (0/1) — typically written by the enrichment job.
+        for col in ("email_verified", "mobile_verified"):
+            if col in data:
+                sets.append(f"{col} = ?")
+                params.append(1 if _truthy(data.get(col)) else 0)
+        # Raw enrichment blob — store JSON text as-is (dict/list -> json string).
+        if "enrichment_raw" in data:
+            raw = data.get("enrichment_raw")
+            if isinstance(raw, (dict, list)):
+                raw = json.dumps(raw)
+            sets.append("enrichment_raw = ?")
+            params.append(raw if (raw is None or isinstance(raw, str)) else str(raw))
         if "segment" in data:
             sets.append("segment = ?")
             params.append(_norm_segment(data.get("segment")))
