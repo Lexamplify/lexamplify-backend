@@ -1350,14 +1350,98 @@ function EditMemberModal({ member, onClose, onSaved, roles }) {
  * CRUD against /api/practice/roles.
  * ────────────────────────────────────────────────────────────────────────────── */
 
+// A small on/off switch for one capability.
+function PermToggle({ label, on, onChange, disabled }) {
+  return (
+    <button type="button" onClick={() => onChange(!on)} disabled={disabled}
+      style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left',
+               background: 'transparent', border: 0, padding: '7px 0', cursor: disabled ? 'default' : 'pointer' }}>
+      <span style={{ width: 38, height: 22, flexShrink: 0, borderRadius: 999, position: 'relative',
+                     background: on ? 'var(--accent)' : 'var(--rule)', transition: 'background .15s' }}>
+        <span style={{ position: 'absolute', top: 3, left: on ? 19 : 3, width: 16, height: 16, borderRadius: '50%',
+                       background: 'var(--paper)', transition: 'left .15s', boxShadow: '0 1px 2px rgba(20,28,43,.3)' }} />
+      </span>
+      <span style={{ fontSize: 13.5, color: 'var(--ink)' }}>{label}</span>
+    </button>
+  );
+}
+
+/* The full create/edit form for one role: name, permission level (base tier),
+ * case scope, and a toggle per capability. Toggles default to the base tier and
+ * the firm flips only what it wants to change. */
+function RoleForm({ initial, catalog, basePerms, caseScopes, bases, busy, onCancel, onSave }) {
+  const isNew = !initial?.id;
+  const [label, setLabel] = useState(initial?.label || '');
+  const [base, setBase] = useState(initial?.base_role || 'junior');
+  const [scope, setScope] = useState(initial?.case_scope || 'inherit');
+  // perms: the effective on/off map. Seed from the role's effective perms, else base defaults.
+  const [perms, setPerms] = useState(() => ({ ...(basePerms[initial?.base_role || 'junior'] || {}), ...(initial?.permissions || {}) }));
+
+  // Switching the permission level re-seeds every toggle to that tier's defaults.
+  const changeBase = (b) => { setBase(b); setPerms({ ...(basePerms[b] || {}) }); };
+  const groups = [...new Set((catalog || []).map((c) => c.group))];
+
+  return (
+    <div style={{ border: '1px solid var(--rule)', borderRadius: 12, padding: 16, marginBottom: 14, background: 'var(--paper-2, var(--bg-card))' }}>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 180px' }}>
+          <label className="lbl">Role name</label>
+          <input className="inp" value={label} maxLength={60} autoFocus placeholder="e.g. Associate, Paralegal"
+            onChange={(e) => setLabel(e.target.value)} style={{ background: 'var(--bg-card)' }} />
+        </div>
+        <div style={{ flex: '0 1 180px' }}>
+          <label className="lbl">Permission level</label>
+          <select className="inp" value={base} onChange={(e) => changeBase(e.target.value)} style={{ background: 'var(--bg-card)' }}>
+            {bases.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
+          </select>
+        </div>
+      </div>
+      <p className="form-hint" style={{ marginTop: 6 }}>Sets the starting point for every permission below. {ROLE_HINT[base]}</p>
+
+      <div style={{ marginTop: 10 }}>
+        <label className="lbl">Which cases this role sees &amp; edits</label>
+        <select className="inp" value={scope} onChange={(e) => setScope(e.target.value)} style={{ background: 'var(--bg-card)' }}>
+          {(caseScopes || []).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <label className="lbl" style={{ marginBottom: 2 }}>Permissions</label>
+        <p className="form-hint" style={{ marginTop: 0, marginBottom: 6 }}>Each starts from the permission level above — toggle to override.</p>
+        {groups.map((g) => (
+          <div key={g} style={{ marginBottom: 8 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', color: 'var(--muted)', marginTop: 8, marginBottom: 2 }}>{g}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', columnGap: 18 }}>
+              {catalog.filter((c) => c.group === g).map((c) => (
+                <PermToggle key={c.key} label={c.label} on={!!perms[c.key]} disabled={busy}
+                  onChange={(v) => setPerms((p) => ({ ...p, [c.key]: v }))} />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, marginTop: 14, justifyContent: 'flex-end' }}>
+        <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button className="lx-btn lx-btn--primary lx-btn--sm" disabled={busy || !label.trim()}
+          onClick={() => onSave({ id: initial?.id || null, label: label.trim(), base_role: base,
+                                  case_scope: scope, permissions: perms })}>
+          {busy ? 'Saving…' : isNew ? 'Create role' : 'Save changes'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function RolesManager({ onClose, onChanged }) {
-  const [roles, setRoles] = useState(null);      // custom roles
+  const [roles, setRoles] = useState(null);      // custom roles (with effective perms + scope)
   const [bases, setBases] = useState([]);        // base tiers [{key,label}]
+  const [catalog, setCatalog] = useState([]);    // [{key,label,group}]
+  const [basePerms, setBasePerms] = useState({});// {base: {key:bool}}
+  const [caseScopes, setCaseScopes] = useState([]);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState({ label: '', base_role: 'junior' });  // new role
-  const [editId, setEditId] = useState(null);
-  const [editDraft, setEditDraft] = useState({ label: '', base_role: 'junior' });
+  const [editing, setEditing] = useState(null);  // role being edited, {} = new, null = none
   const dirty = useRef(false);
 
   const load = useCallback(async () => {
@@ -1368,6 +1452,9 @@ function RolesManager({ onClose, onChanged }) {
       if (!r.ok) throw new Error(d.message || 'Could not load roles.');
       setRoles(Array.isArray(d.roles) ? d.roles : []);
       setBases(Array.isArray(d.base_roles) ? d.base_roles : []);
+      setCatalog(Array.isArray(d.perm_catalog) ? d.perm_catalog : []);
+      setBasePerms(d.base_perms || {});
+      setCaseScopes(Array.isArray(d.case_scopes) ? d.case_scopes : []);
       if (d.enabled === false) setErr('Custom roles are turned off for this firm.');
     } catch (e) { setErr(e.message); setRoles([]); }
   }, []);
@@ -1375,38 +1462,20 @@ function RolesManager({ onClose, onChanged }) {
 
   const close = () => { if (dirty.current) onChanged?.(); onClose(); };
 
-  const create = async () => {
-    const label = draft.label.trim();
-    if (!label) { setErr('Give the role a name.'); return; }
+  const save = async (form) => {
+    if (!form.label) { setErr('Give the role a name.'); return; }
     setBusy(true); setErr('');
+    const body = { label: form.label, base_role: form.base_role, case_scope: form.case_scope, permissions: form.permissions };
     try {
-      const r = await fetch(`${API_BASE}/api/practice/roles`, {
-        method: 'POST', credentials: 'include',
+      const r = await fetch(`${API_BASE}/api/practice/roles${form.id ? `/${form.id}` : ''}`, {
+        method: form.id ? 'PATCH' : 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
-        body: JSON.stringify({ label, base_role: draft.base_role }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.message || 'Could not create the role.');
-      dirty.current = true;
-      setDraft({ label: '', base_role: 'junior' });
-      await load();
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-
-  const saveEdit = async (id) => {
-    const label = editDraft.label.trim();
-    if (!label) { setErr('Give the role a name.'); return; }
-    setBusy(true); setErr('');
-    try {
-      const r = await fetch(`${API_BASE}/api/practice/roles/${id}`, {
-        method: 'PATCH', credentials: 'include',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
-        body: JSON.stringify({ label, base_role: editDraft.base_role }),
+        body: JSON.stringify(body),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.message || 'Could not save the role.');
       dirty.current = true;
-      setEditId(null);
+      setEditing(null);
       await load();
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -1428,77 +1497,65 @@ function RolesManager({ onClose, onChanged }) {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
 
+  // Count how many capabilities a role overrides away from its base tier (for the summary line).
+  const overrideCount = (r) => Object.keys(r.overrides || {}).length + (r.case_scope ? 1 : 0);
+
   return (
     <Modal title="Manage roles" onClose={close}
       footer={<button className="lx-btn lx-btn--primary" onClick={close}>Done</button>}>
       <p className="lx-muted" style={{ marginTop: 0, fontSize: 13, lineHeight: 1.5 }}>
-        Create role names that fit your firm. Each maps to one of three permission levels —
-        the name is what your team sees; access always follows the level.
+        Name the roles your firm uses, pick a permission level as the starting point, then fine-tune
+        exactly what each one can do and which cases it reaches.
       </p>
       {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
+
+      {/* New-role form */}
+      {editing && !editing.id && (
+        <RoleForm initial={{}} catalog={catalog} basePerms={basePerms} caseScopes={caseScopes}
+          bases={bases} busy={busy} onCancel={() => setEditing(null)} onSave={save} />
+      )}
 
       {/* Existing custom roles */}
       {roles === null ? (
         <div className="lx-muted" style={{ fontSize: 13 }}>Loading…</div>
-      ) : roles.length === 0 ? (
+      ) : roles.length === 0 && !editing ? (
         <div className="lx-muted" style={{ fontSize: 13, marginBottom: 12 }}>No custom roles yet — your team uses the three base levels.</div>
       ) : (
         <div className="lx-list" style={{ marginBottom: 14 }}>
           {roles.map((r) => (
-            <div key={r.id} className="lx-item" style={{ padding: '12px 2px', alignItems: 'center' }}>
-              {editId === r.id ? (
-                <div style={{ display: 'flex', gap: 8, flex: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <input className="inp" value={editDraft.label} maxLength={60}
-                    onChange={(e) => setEditDraft((s) => ({ ...s, label: e.target.value }))}
-                    style={{ flex: '1 1 140px', background: 'var(--bg-card)' }} autoFocus />
-                  <select className="inp" value={editDraft.base_role}
-                    onChange={(e) => setEditDraft((s) => ({ ...s, base_role: e.target.value }))}
-                    style={{ width: 'auto', background: 'var(--bg-card)' }}>
-                    {bases.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
-                  </select>
-                  <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => saveEdit(r.id)} disabled={busy}>Save</button>
-                  <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setEditId(null)} disabled={busy}>Cancel</button>
-                </div>
-              ) : (
-                <>
-                  <div className="lx-item__body" style={{ minWidth: 0 }}>
-                    <div className="lx-item__title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: 14 }}>{r.label}</div>
-                    <div className="lx-item__meta">
-                      {r.base_role_label || r.base_role} level
-                      {r.member_count ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ''}
-                    </div>
+            editing && editing.id === r.id ? (
+              <RoleForm key={r.id} initial={r} catalog={catalog} basePerms={basePerms} caseScopes={caseScopes}
+                bases={bases} busy={busy} onCancel={() => setEditing(null)} onSave={save} />
+            ) : (
+              <div key={r.id} className="lx-item" style={{ padding: '12px 2px', alignItems: 'center' }}>
+                <div className="lx-item__body" style={{ minWidth: 0 }}>
+                  <div className="lx-item__title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: 14 }}>{r.label}</div>
+                  <div className="lx-item__meta">
+                    {r.base_role_label || r.base_role} level
+                    {overrideCount(r) ? ` · ${overrideCount(r)} customised` : ''}
+                    {r.member_count ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ''}
                   </div>
-                  <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => { setEditId(r.id); setEditDraft({ label: r.label, base_role: r.base_role }); }} disabled={busy}>
-                    <Ic.Edit size={13} /> Rename
-                  </button>
-                  <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => del(r)} disabled={busy}>
-                    <Ic.Trash size={13} />
-                  </button>
-                </>
-              )}
-            </div>
+                </div>
+                <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setEditing(r)} disabled={busy}>
+                  <Ic.Edit size={13} /> Edit
+                </button>
+                <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => del(r)} disabled={busy}>
+                  <Ic.Trash size={13} />
+                </button>
+              </div>
+            )
           ))}
         </div>
       )}
 
-      {/* Add a new role */}
-      <div style={{ borderTop: '1px solid var(--rule)', paddingTop: 14 }}>
-        <label className="lbl">New role</label>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input className="inp" placeholder="e.g. Associate, Paralegal" value={draft.label} maxLength={60}
-            onChange={(e) => { setDraft((s) => ({ ...s, label: e.target.value })); setErr(''); }}
-            style={{ flex: '1 1 160px', background: 'var(--bg-card)' }} />
-          <select className="inp" value={draft.base_role}
-            onChange={(e) => setDraft((s) => ({ ...s, base_role: e.target.value }))}
-            style={{ width: 'auto', background: 'var(--bg-card)' }}>
-            {bases.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
-          </select>
-          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={create} disabled={busy || !draft.label.trim()}>
-            <Ic.Plus size={13} /> Add
+      {/* Add-role trigger */}
+      {!editing && (
+        <div style={{ borderTop: '1px solid var(--rule)', paddingTop: 14 }}>
+          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => setEditing({})} disabled={busy || roles === null}>
+            <Ic.Plus size={13} /> New role
           </button>
         </div>
-        <p className="form-hint" style={{ marginTop: 6 }}>{ROLE_HINT[draft.base_role]}</p>
-      </div>
+      )}
     </Modal>
   );
 }

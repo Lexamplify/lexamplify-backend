@@ -190,7 +190,13 @@ CREATE INDEX IF NOT EXISTS firm_invites_firm ON firm_invites(firm_id);
 -- base tier, so every permission / report / case-write rule is unchanged.
 CREATE TABLE IF NOT EXISTS lpms_custom_roles (
     id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, label TEXT NOT NULL,
-    base_role TEXT NOT NULL, created_at TEXT NOT NULL
+    base_role TEXT NOT NULL, created_at TEXT NOT NULL,
+    -- permissions: JSON map {capability: bool} overriding the base tier for the
+    -- configurable keys only (CONFIGURABLE_PERM_KEYS). NULL/absent key = inherit
+    -- the base tier. case_scope: 'all' | 'own' | NULL (NULL = inherit base tier),
+    -- controls which cases the role sees/edits (threaded into case_visible_sql
+    -- and case_write_level via member['_case_scope']).
+    permissions TEXT, case_scope TEXT
 );
 CREATE INDEX IF NOT EXISTS lpms_custom_roles_firm ON lpms_custom_roles(firm_id);
 CREATE UNIQUE INDEX IF NOT EXISTS lpms_custom_roles_firm_label ON lpms_custom_roles(firm_id, lower(label));
@@ -374,6 +380,9 @@ def ensure_schema(conn):
         # member is shown as. NULL = shown by their base-tier label. The base
         # tier still lives in lpms_members.role, so authz is unaffected.
         "ALTER TABLE lpms_members ADD COLUMN custom_role_id INTEGER",
+        # Per-role permission overrides + case scope (see lpms_custom_roles DDL).
+        "ALTER TABLE lpms_custom_roles ADD COLUMN permissions TEXT",
+        "ALTER TABLE lpms_custom_roles ADD COLUMN case_scope TEXT",
     ):
         try:
             conn.execute(col_sql)
@@ -498,7 +507,9 @@ def case_visible_sql(member, alias="c"):
     except Exception:
         pass
 
-    if member["role"] == "senior":
+    # 'all' scope (base senior, or a custom role scoped to all) sees every firm
+    # case; 'own' scope falls through to the lead/team/firm-wide model below.
+    if member_case_scope(member) == "all":
         return f"{alias}.firm_id = :fid{ws_tail}", p
     team_access = (
         f"{alias}.team_id IS NOT NULL AND {alias}.team_id IN "
@@ -521,10 +532,41 @@ def case_visible_sql(member, alias="c"):
 
 
 # ── permissions ──────────────────────────────────────────────────────────────────────
-def permissions(member, settings):
+# The capabilities a firm may toggle per custom role. Each defaults to the role's
+# BASE tier; a firm override (lpms_custom_roles.permissions) flips it on/off.
+# `group` is only for UI layout. Only keys listed here are ever honoured as
+# overrides — anything else in a stored map is ignored (defence in depth).
+CONFIGURABLE_PERMS = [
+    {"key": "create_case",      "label": "Create cases",               "group": "Cases"},
+    {"key": "assign_case",      "label": "Assign cases to advocates",  "group": "Cases"},
+    {"key": "archive_case",     "label": "Archive & restore cases",    "group": "Cases"},
+    {"key": "manage_clients",   "label": "Manage clients",             "group": "Everyday"},
+    {"key": "manage_calendar",  "label": "Manage calendar & hearings", "group": "Everyday"},
+    {"key": "manage_rti",       "label": "Manage RTI requests",        "group": "Everyday"},
+    {"key": "log_comms",        "label": "Log communications",         "group": "Everyday"},
+    {"key": "upload_documents", "label": "Upload documents",           "group": "Everyday"},
+    {"key": "add_holidays",     "label": "Manage firm holidays",       "group": "Everyday"},
+    {"key": "manage_team",      "label": "Manage team & roles",        "group": "Administration"},
+    {"key": "manage_settings",  "label": "Change firm settings",       "group": "Administration"},
+    {"key": "view_audit",       "label": "View the audit log",         "group": "Administration"},
+    {"key": "export_backup",    "label": "Export a firm backup",       "group": "Administration"},
+]
+CONFIGURABLE_PERM_KEYS = frozenset(p["key"] for p in CONFIGURABLE_PERMS)
+CASE_SCOPES = [
+    {"key": "inherit", "label": "Follow the permission level"},
+    {"key": "all",     "label": "Every case in the firm"},
+    {"key": "own",     "label": "Their own + their teams' cases"},
+]
+
+
+def permissions(member, settings, overrides=None):
+    """Capability map for a member. `overrides` (from their custom role, keys in
+    CONFIGURABLE_PERM_KEYS only) replaces the base-tier default per key; all other
+    capabilities, and `reports`, always follow the base tier. Omitting `overrides`
+    reproduces the pre-custom-role behaviour exactly."""
     role = member["role"]
     senior, junior = role == "senior", role == "junior"
-    return {
+    perms = {
         "role": role,
         "manage_team": senior, "manage_settings": senior, "view_audit": senior, "export_backup": senior,
         "create_case": senior or (junior and bool(settings.get("junior_create_cases"))),
@@ -535,6 +577,18 @@ def permissions(member, settings):
         "reports": REPORT_ACCESS[role],
         "add_holidays": senior,
     }
+    if overrides:
+        for k, v in overrides.items():
+            if k in CONFIGURABLE_PERM_KEYS:
+                perms[k] = bool(v)
+    return perms
+
+
+def base_perms(base_role, settings=None):
+    """The default state of each configurable capability for a base tier — what
+    the role editor shows before the firm overrides anything."""
+    p = permissions({"role": base_role, "id": 0, "firm_id": 0}, settings or DEFAULT_SETTINGS)
+    return {k: bool(p.get(k)) for k in CONFIGURABLE_PERM_KEYS}
 
 
 REPORT_ACCESS = {
@@ -551,17 +605,37 @@ def custom_roles(conn, firm_id):
     three built-in roles rather than 500."""
     try:
         rows = conn.execute(
-            "SELECT id, label, base_role FROM lpms_custom_roles WHERE firm_id = ? ORDER BY lower(label)",
+            "SELECT id, label, base_role, permissions, case_scope FROM lpms_custom_roles WHERE firm_id = ? ORDER BY lower(label)",
             (firm_id,),
         ).fetchall()
     except Exception:
-        return []
+        # Older DB without the permissions/case_scope columns — fall back.
+        try:
+            rows = conn.execute(
+                "SELECT id, label, base_role FROM lpms_custom_roles WHERE firm_id = ? ORDER BY lower(label)",
+                (firm_id,),
+            ).fetchall()
+        except Exception:
+            return []
+        out = []
+        for r in rows:
+            try:
+                out.append({"id": r["id"], "label": r["label"], "base_role": r["base_role"], "permissions": {}, "case_scope": None})
+            except Exception:
+                out.append({"id": r[0], "label": r[1], "base_role": r[2], "permissions": {}, "case_scope": None})
+        return out
     out = []
     for r in rows:
         try:
-            out.append({"id": r["id"], "label": r["label"], "base_role": r["base_role"]})
+            rid, label, base, perms_raw, cs = r["id"], r["label"], r["base_role"], r["permissions"], r["case_scope"]
         except Exception:
-            out.append({"id": r[0], "label": r[1], "base_role": r[2]})
+            rid, label, base, perms_raw, cs = r[0], r[1], r[2], r[3], r[4]
+        ov = {}
+        for k, v in (jloads(perms_raw, {}) or {}).items():
+            if k in CONFIGURABLE_PERM_KEYS:
+                ov[k] = bool(v)
+        out.append({"id": rid, "label": label, "base_role": base,
+                    "permissions": ov, "case_scope": (cs if cs in ("all", "own") else None)})
     return out
 
 
@@ -603,6 +677,43 @@ def resolve_role(conn, firm_id, raw, default_base="junior"):
     return (default_base if default_base in ROLES else "junior"), None
 
 
+def role_overrides(conn, firm_id, custom_role_id):
+    """(perm_overrides, case_scope) for the member's custom role, or ({}, None)
+    when they have no custom role. perm_overrides is filtered to
+    CONFIGURABLE_PERM_KEYS; case_scope is 'all' | 'own' | None (None = inherit)."""
+    if not custom_role_id:
+        return {}, None
+    try:
+        row = conn.execute(
+            "SELECT permissions, case_scope FROM lpms_custom_roles WHERE id = ? AND firm_id = ?",
+            (int(custom_role_id), firm_id),
+        ).fetchone()
+    except Exception:
+        return {}, None
+    if not row:
+        return {}, None
+    try:
+        raw, cs = row["permissions"], row["case_scope"]
+    except Exception:
+        raw, cs = row[0], row[1]
+    ov = {}
+    for k, v in (jloads(raw, {}) or {}).items():
+        if k in CONFIGURABLE_PERM_KEYS:
+            ov[k] = bool(v)
+    return ov, (cs if cs in ("all", "own") else None)
+
+
+def member_case_scope(member):
+    """'all' (sees/edits every firm case) or 'own' (own + teams + firm-wide
+    unteamed). A custom role may pin it via member['_case_scope']; otherwise it
+    follows the base tier — senior → all, everyone else → own. (Base staff still
+    get NO write; that's enforced in case_write_level, not here.)"""
+    ov = member.get("_case_scope") if hasattr(member, "get") else None
+    if ov in ("all", "own"):
+        return ov
+    return "all" if member.get("role") == "senior" else "own"
+
+
 def role_label_of(member_or_row, custom_label_map):
     """Display label for a member: the custom role name if one is set and known,
     else the base-tier label. `custom_label_map` is {custom_role_id: label}."""
@@ -635,12 +746,33 @@ def role_key_of(member_or_row):
 
 
 def case_write_level(member, settings, case, conn=None):
-    """'full' (senior), 'limited' (junior on their own matter - or any, if the firm allows - or covering one of its hearings), else None."""
+    """'full' (senior tier — unlocks senior-only case ops), 'limited' (can edit this
+    case), or None (read-only on it).
+
+    - Senior base tier → 'full' (unchanged).
+    - A custom role scoped to 'all' → 'limited' on EVERY case.
+    - 'own' scope (base junior, or a custom role scoped to own) → 'limited' on their
+      own matter, a matter they cover a hearing on, or — for a base junior whose firm
+      set junior_scope='all' — any matter.
+    - Base staff with no scope override → None (read-only, unchanged).
+
+    The 'full' level stays senior-only: a custom role can widen WHICH cases a member
+    reaches, but never grants senior-only per-case operations."""
     if member["role"] == "senior":
         return "full"
-    if member["role"] != "junior":
+    ov = member.get("_case_scope") if hasattr(member, "get") else None
+    # Base staff with no explicit scope override: read-only, exactly as before.
+    if member["role"] == "staff" and ov not in ("all", "own"):
         return None
-    if settings.get("junior_scope") == "all" or case.get("advocate_id") == member["id"]:
+    scope = ov if ov in ("all", "own") else ("own" if member["role"] == "junior" else None)
+    if scope is None:
+        return None
+    if scope == "all":
+        return "limited"
+    # scope == 'own'
+    if member["role"] == "junior" and settings.get("junior_scope") == "all":
+        return "limited"
+    if case.get("advocate_id") == member["id"]:
         return "limited"
     if conn is not None and conn.execute("SELECT 1 FROM lpms_hearings WHERE case_id = ? AND advocate_id = ? LIMIT 1",
                                          (case["id"], member["id"])).fetchone():

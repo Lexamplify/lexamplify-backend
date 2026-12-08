@@ -32,6 +32,32 @@ def _custom_roles_enabled():
     return _os.getenv("LPMS_CUSTOM_ROLES", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _perms_json_from_body(b, base_role, cur_json=None):
+    """permissions JSON string (or None) from a roles body. Kept only for keys in
+    CONFIGURABLE_PERM_KEYS, coerced to bool, and STORED only where it differs from
+    the base tier default — so a role tracks its tier for everything the firm didn't
+    explicitly change. `permissions` absent from the body → keep `cur_json`."""
+    import json as _json
+    if "permissions" not in b:
+        return cur_json
+    raw = b.get("permissions") or {}
+    defaults = L.base_perms(base_role)
+    diff = {}
+    if isinstance(raw, dict):
+        for k in L.CONFIGURABLE_PERM_KEYS:
+            if k in raw and bool(raw[k]) != defaults.get(k):
+                diff[k] = bool(raw[k])
+    return _json.dumps(diff) if diff else None
+
+
+def _case_scope_from_body(b, cur=None):
+    """case_scope ('all'|'own'|None) from a roles body; absent → keep `cur`."""
+    if "case_scope" not in b:
+        return cur
+    cs = (b.get("case_scope") or "").strip().lower()
+    return cs if cs in ("all", "own") else None
+
+
 def meta_payload(conn=None, firm_id=None):
     # Firm-defined role names are appended when we know the firm; otherwise just
     # the three built-in tiers (behaviour unchanged for callers with no firm).
@@ -42,7 +68,13 @@ def meta_payload(conn=None, firm_id=None):
     return {"roles": roles, "case_types": L.CASE_TYPES, "statuses": L.STATUSES,
             "closed_statuses": list(L.CLOSED_STATUSES), "priorities": L.PRIORITIES, "hearing_statuses": L.HEARING_STATUSES, "outcomes": L.OUTCOMES,
             "party_roles": L.PARTY_ROLES, "comm_channels": L.COMM_CHANNELS, "comm_prefs": L.COMM_PREFS, "rti_statuses": L.RTI_STATUSES,
-            "event_kinds": L.EVENT_KINDS, "id_types": L.ID_TYPES, "audit_groups": list(AUDIT_GROUPS), "reminder_days": ALLOWED_REMINDER_DAYS}
+            "event_kinds": L.EVENT_KINDS, "id_types": L.ID_TYPES, "audit_groups": list(AUDIT_GROUPS), "reminder_days": ALLOWED_REMINDER_DAYS,
+            # Role editor: the toggleable capabilities, the case-scope choices, and
+            # each base tier's default state (so a new/edited role starts from its
+            # tier and the firm only flips what it wants to change).
+            "perm_catalog": L.CONFIGURABLE_PERMS, "case_scopes": L.CASE_SCOPES,
+            "base_perms": {k: L.base_perms(k) for k in L.ROLES},
+            "base_role_labels": {k: L.ROLE_LABEL[k] for k in L.ROLES}}
 
 
 def register(env):
@@ -91,7 +123,10 @@ def register(env):
         if not m:
             return out
         st = L.firm_settings(c, m["firm_id"])
-        perms = L.permissions(m, st)
+        _ov, _scope = L.role_overrides(c, m["firm_id"], m.get("custom_role_id")) if _custom_roles_enabled() else ({}, None)
+        if _scope:
+            m["_case_scope"] = _scope
+        perms = L.permissions(m, st, _ov)
         blocked = bool(st.get("ip_enabled") and not L.ip_allowed(env.ip(), st.get("ip_allow")))
         out["mfa"]["required"] = bool(st.get("mfa_required"))
         out["mfa"]["pending"] = bool(st.get("mfa_required") and not out["mfa"]["enabled"])
@@ -353,10 +388,17 @@ def register(env):
         c = env.conn()
         out = []
         for cr in L.custom_roles(c, env.m["firm_id"]):
+            # Effective toggle state = base-tier defaults with the firm's overrides applied.
+            eff = L.base_perms(cr["base_role"])
+            eff.update(cr.get("permissions") or {})
             out.append({"id": cr["id"], "label": cr["label"], "base_role": cr["base_role"],
                         "base_role_label": L.ROLE_LABEL.get(cr["base_role"], cr["base_role"]),
-                        "member_count": _role_count(c, cr["id"])})
-        return jsonify({"roles": out, "base_roles": [{"key": k, "label": L.ROLE_LABEL[k]} for k in L.ROLES], "enabled": True})
+                        "member_count": _role_count(c, cr["id"]),
+                        "permissions": eff, "overrides": cr.get("permissions") or {},
+                        "case_scope": cr.get("case_scope")})
+        return jsonify({"roles": out, "base_roles": [{"key": k, "label": L.ROLE_LABEL[k]} for k in L.ROLES],
+                        "perm_catalog": L.CONFIGURABLE_PERMS, "case_scopes": L.CASE_SCOPES,
+                        "base_perms": {k: L.base_perms(k) for k in L.ROLES}, "enabled": True})
 
     @env.api("/roles", methods=("POST",), perm="manage_team")
     def add_role():
@@ -365,17 +407,22 @@ def register(env):
         b = request.get_json(silent=True) or {}
         label = text(b.get("label"), 60, "Role name", required=True)
         base = choice(b.get("base_role"), L.ROLES, "Permission level", default="junior")
+        perms_json = _perms_json_from_body(b, base, None)
+        case_scope = _case_scope_from_body(b, None)
         try:
             with env.tx() as tc:
-                rid = tc.execute("INSERT INTO lpms_custom_roles (firm_id, label, base_role, created_at) VALUES (?,?,?,?)",
-                                 (env.m["firm_id"], label, base, L.now_iso())).lastrowid
-                env.audit("role_add", "role", rid, f"Created role “{label}” ({L.ROLE_LABEL[base]} level)", {"base_role": base})
+                rid = tc.execute("INSERT INTO lpms_custom_roles (firm_id, label, base_role, created_at, permissions, case_scope) VALUES (?,?,?,?,?,?)",
+                                 (env.m["firm_id"], label, base, L.now_iso(), perms_json, case_scope)).lastrowid
+                env.audit("role_add", "role", rid, f"Created role “{label}” ({L.ROLE_LABEL[base]} level)",
+                          {"base_role": base, "permissions": perms_json, "case_scope": case_scope})
         except Exception as e:
             if "UNIQUE" in str(e).upper():
                 raise ApiError("You already have a role with that name.", 409, code="EXISTS")
             raise
+        eff = L.base_perms(base); eff.update(L.jloads(perms_json, {}) or {})
         return jsonify({"ok": True, "role": {"id": rid, "label": label, "base_role": base,
-                        "base_role_label": L.ROLE_LABEL[base], "member_count": 0}}), 201
+                        "base_role_label": L.ROLE_LABEL[base], "member_count": 0,
+                        "permissions": eff, "overrides": L.jloads(perms_json, {}) or {}, "case_scope": case_scope}}), 201
 
     @env.api("/roles/<int:role_id>", methods=("PATCH",), perm="manage_team")
     def edit_role(role_id):
@@ -388,21 +435,37 @@ def register(env):
             raise ApiError("Role not found.", 404)
         label = text(b["label"], 60, "Role name", required=True) if "label" in b else cur["label"]
         base = choice(b.get("base_role"), L.ROLES, "Permission level", default=cur["base_role"]) if "base_role" in b else cur["base_role"]
+        cur_json = cur["permissions"] if "permissions" in cur.keys() else None
+        # When the tier changes and the body didn't resend the toggles, re-diff the
+        # role's current EFFECTIVE perms against the new tier so stored overrides
+        # don't silently flip meaning (an override is "differs from base").
+        if "permissions" not in b and base != cur["base_role"]:
+            import json as _json
+            eff_now = L.base_perms(cur["base_role"]); eff_now.update(L.jloads(cur_json, {}) or {})
+            new_def = L.base_perms(base)
+            re_diff = {k: eff_now[k] for k in L.CONFIGURABLE_PERM_KEYS if eff_now.get(k) != new_def.get(k)}
+            perms_json = _json.dumps(re_diff) if re_diff else None
+        else:
+            perms_json = _perms_json_from_body(b, base, cur_json)
+        case_scope = _case_scope_from_body(b, cur["case_scope"] if "case_scope" in cur.keys() else None)
         try:
             with env.tx() as tc:
-                tc.execute("UPDATE lpms_custom_roles SET label = ?, base_role = ? WHERE id = ? AND firm_id = ?",
-                           (label, base, role_id, env.m["firm_id"]))
+                tc.execute("UPDATE lpms_custom_roles SET label = ?, base_role = ?, permissions = ?, case_scope = ? WHERE id = ? AND firm_id = ?",
+                           (label, base, perms_json, case_scope, role_id, env.m["firm_id"]))
                 # Members shown as this role must track its permission tier.
                 if base != cur["base_role"]:
                     tc.execute("UPDATE lpms_members SET role = ? WHERE firm_id = ? AND custom_role_id = ?",
                                (base, env.m["firm_id"], role_id))
-                env.audit("role_update", "role", role_id, f"Role “{cur['label']}” → “{label}” ({L.ROLE_LABEL[base]} level)", {"base_role": base})
+                env.audit("role_update", "role", role_id, f"Role “{cur['label']}” → “{label}” ({L.ROLE_LABEL[base]} level)",
+                          {"base_role": base, "permissions": perms_json, "case_scope": case_scope})
         except Exception as e:
             if "UNIQUE" in str(e).upper():
                 raise ApiError("You already have a role with that name.", 409, code="EXISTS")
             raise
+        eff = L.base_perms(base); eff.update(L.jloads(perms_json, {}) or {})
         return jsonify({"ok": True, "role": {"id": role_id, "label": label, "base_role": base,
-                        "base_role_label": L.ROLE_LABEL[base], "member_count": _role_count(env.conn(), role_id)}})
+                        "base_role_label": L.ROLE_LABEL[base], "member_count": _role_count(env.conn(), role_id),
+                        "permissions": eff, "overrides": L.jloads(perms_json, {}) or {}, "case_scope": case_scope}})
 
     @env.api("/roles/<int:role_id>", methods=("DELETE",), perm="manage_team")
     def delete_role(role_id):
