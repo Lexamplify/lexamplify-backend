@@ -183,6 +183,18 @@ CREATE TABLE IF NOT EXISTS firm_invites (
 CREATE INDEX IF NOT EXISTS firm_invites_email ON firm_invites(email);
 CREATE INDEX IF NOT EXISTS firm_invites_firm ON firm_invites(firm_id);
 
+-- Firm-defined custom role NAMES. A firm may name its own roles (e.g.
+-- "Associate", "Paralegal", "Of Counsel"); each maps to one of the three
+-- built-in permission tiers (base_role: senior|junior|staff). The custom row
+-- only changes the DISPLAYED label — a member's lpms_members.role stays the
+-- base tier, so every permission / report / case-write rule is unchanged.
+CREATE TABLE IF NOT EXISTS lpms_custom_roles (
+    id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, label TEXT NOT NULL,
+    base_role TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lpms_custom_roles_firm ON lpms_custom_roles(firm_id);
+CREATE UNIQUE INDEX IF NOT EXISTS lpms_custom_roles_firm_label ON lpms_custom_roles(firm_id, lower(label));
+
 -- Per-resource access grants: the "granular access" layer on top of firm roles.
 -- An owner/admin may hand one member a view- or edit-grant on a single matter,
 -- case, vault doc, client, or workspace WITHOUT promoting their firm role.
@@ -358,6 +370,10 @@ def ensure_schema(conn):
         # query that filters on c.workspace_id. Adding it to the LPMS schema
         # guarantees the column exists wherever lpms_cases actually lives.
         "ALTER TABLE lpms_cases ADD COLUMN workspace_id INTEGER",
+        # Custom role names: which firm-defined role (lpms_custom_roles.id) a
+        # member is shown as. NULL = shown by their base-tier label. The base
+        # tier still lives in lpms_members.role, so authz is unaffected.
+        "ALTER TABLE lpms_members ADD COLUMN custom_role_id INTEGER",
     ):
         try:
             conn.execute(col_sql)
@@ -526,6 +542,96 @@ REPORT_ACCESS = {
     "junior": ["monthly_summary", "case_status", "upcoming_hearings", "closed_cases", "cause_list"],
     "staff": ["case_status", "upcoming_hearings", "client_activity", "cause_list"],
 }
+
+
+# ── custom role names (firm-defined labels over the base tiers) ───────────────────────
+def custom_roles(conn, firm_id):
+    """The firm's own role names, each mapped to a base tier. Returns [] on any
+    error (e.g. the table/column predates this feature) so callers degrade to the
+    three built-in roles rather than 500."""
+    try:
+        rows = conn.execute(
+            "SELECT id, label, base_role FROM lpms_custom_roles WHERE firm_id = ? ORDER BY lower(label)",
+            (firm_id,),
+        ).fetchall()
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        try:
+            out.append({"id": r["id"], "label": r["label"], "base_role": r["base_role"]})
+        except Exception:
+            out.append({"id": r[0], "label": r[1], "base_role": r[2]})
+    return out
+
+
+def role_options(conn, firm_id):
+    """The role picker for a firm: the three built-in tiers plus the firm's own
+    named roles. Each entry has `key` (what the client sends back), `label`,
+    `base_role`, and `custom`. Built-in keys are the base tier; custom keys look
+    like `custom:<id>`."""
+    opts = [{"key": k, "label": ROLE_LABEL[k], "base_role": k, "custom": False} for k in ROLES]
+    for cr in custom_roles(conn, firm_id):
+        opts.append({"key": f"custom:{cr['id']}", "label": cr["label"], "base_role": cr["base_role"], "custom": True})
+    return opts
+
+
+def resolve_role(conn, firm_id, raw, default_base="junior"):
+    """Turn a role value the client sent — a base key ('senior'/'junior'/'staff')
+    or 'custom:<id>' — into (base_role, custom_role_id). An unknown or foreign
+    custom id, or a bad base key, falls back to `default_base` with no custom id.
+    This is the ONLY place a custom role is resolved to its permission tier."""
+    val = (raw or "").strip()
+    if val.startswith("custom:"):
+        try:
+            cid = int(val.split(":", 1)[1])
+        except (ValueError, IndexError):
+            return (default_base if default_base in ROLES else "junior"), None
+        row = None
+        try:
+            row = conn.execute(
+                "SELECT base_role FROM lpms_custom_roles WHERE id = ? AND firm_id = ?", (cid, firm_id)
+            ).fetchone()
+        except Exception:
+            row = None
+        if row:
+            base = row["base_role"] if hasattr(row, "keys") else row[0]
+            return (base if base in ROLES else "junior"), cid
+        return (default_base if default_base in ROLES else "junior"), None
+    if val in ROLES:
+        return val, None
+    return (default_base if default_base in ROLES else "junior"), None
+
+
+def role_label_of(member_or_row, custom_label_map):
+    """Display label for a member: the custom role name if one is set and known,
+    else the base-tier label. `custom_label_map` is {custom_role_id: label}."""
+    try:
+        cid = member_or_row["custom_role_id"] if "custom_role_id" in member_or_row.keys() else None
+    except Exception:
+        cid = None
+    if cid is not None and cid in custom_label_map:
+        return custom_label_map[cid]
+    try:
+        base = member_or_row["role"]
+    except Exception:
+        base = None
+    return ROLE_LABEL.get(base, base or "")
+
+
+def role_key_of(member_or_row):
+    """The role-picker key a member currently maps to: 'custom:<id>' when a custom
+    role is set, else the base-tier key. Used to pre-select the dropdown."""
+    try:
+        cid = member_or_row["custom_role_id"] if "custom_role_id" in member_or_row.keys() else None
+    except Exception:
+        cid = None
+    if cid is not None:
+        return f"custom:{cid}"
+    try:
+        return member_or_row["role"]
+    except Exception:
+        return None
 
 
 def case_write_level(member, settings, case, conn=None):
