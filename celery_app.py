@@ -7,6 +7,25 @@ can use current_app, the DB, extensions, etc. exactly like a request would.
 import os
 
 from celery import Celery, Task
+from celery.signals import worker_process_init
+
+
+@worker_process_init.connect
+def _reset_db_pool_after_fork(**_kwargs):
+    """Fork safety for the shared Postgres pool.
+
+    Each Celery prefork worker must rebuild its OWN DB connections — a connection
+    opened by the master and inherited across the fork corrupts the shared SSL
+    stream ("decryption failed or bad record mac") and intermittently fails DB
+    reads/writes (ai_events metering, contract job-ownership checks, etc.).
+    utils.pg_compat already registers os.register_at_fork; this makes the Celery
+    path explicit and independent of register_at_fork support.
+    """
+    try:
+        from utils import pg_compat
+        pg_compat.reset_pool()
+    except Exception:
+        pass
 
 
 def celery_init_app(app):

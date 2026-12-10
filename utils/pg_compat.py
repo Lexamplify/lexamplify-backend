@@ -120,6 +120,34 @@ def _get_pool():
     return _pool
 
 
+def reset_pool() -> None:
+    """Drop any inherited connection pool so THIS process builds its own.
+
+    Postgres/libpq connections — and their SSL state — must never be used across
+    a fork: a child that borrows a connection opened by the parent corrupts the
+    shared TLS stream, surfacing as psycopg2 "SSL error: decryption failed or bad
+    record mac" (seen intermittently in Celery prefork workers and gunicorn
+    workers). After a fork we abandon the inherited pool WITHOUT closing it —
+    closing would terminate sockets the parent still owns — and the next
+    _get_pool() lazily opens a fresh pool in this process.
+
+    Runs in a just-forked child, which is single-threaded, so it must NOT take
+    _pool_lock (the inherited lock may be held and would deadlock); it rebinds a
+    fresh lock instead.
+    """
+    global _pool, _pool_lock
+    _pool = None
+    _pool_lock = threading.Lock()
+
+
+# Reset the pool in every forked child (Celery prefork workers, gunicorn
+# workers, any multiprocessing). POSIX-only; a no-op where unavailable.
+try:
+    os.register_at_fork(after_in_child=reset_pool)
+except Exception:  # pragma: no cover - non-POSIX / older runtimes
+    pass
+
+
 # ── row that behaves like sqlite3.Row (int index, key, iterable, dict()) ──────
 class Row:
     __slots__ = ("_cols", "_vals", "_idx")
