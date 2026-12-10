@@ -109,13 +109,13 @@ function Hero() {
         <div className="lx-hero__col">
           <span className="ph__eyebrow">The AI practice platform for Indian advocates</span>
           <h1 className="lx-hero__title lx-hero__title--l">
-            Draft like a senior.<br />
-            On <em>your</em> first year.
+            A junior<br />
+            who <em>never</em> sleeps.
           </h1>
           <p className="lx-hero__sub lx-hero__sub--l">
-            The drafting weight of a senior — from your first year. Court-ready
-            drafts, contracts read against Indian law, your whole practice in one
-            place. You sign every word.
+            Lexamplify drafts, researches and files alongside you — grounded in
+            Indian law, ready any hour. You revise, you sign, you appear. Nothing
+            leaves your chambers without you.
           </p>
           <div className="lx-hero__cta lx-hero__cta--l">
             <Link to="/signup" className="lx-btn lx-btn--gold">
