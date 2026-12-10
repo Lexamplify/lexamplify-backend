@@ -17,17 +17,17 @@ import HeroFilm from './HeroFilm.jsx';
 const CONTACT_EMAIL = 'hello@lexamplify.in';
 
 const MODULES = [
-  { num: '01', title: 'Drafting', body: 'Notices, replies, affidavits, bail applications and plaints — drafted from your matter file, grounded in Indian law, and correct in the form your registry expects.' },
-  { num: '02', title: 'Contract review', body: 'Risk clauses, missing protections and non-standard terms, surfaced in minutes — with every finding traced to the exact line in the document.' },
-  { num: '03', title: 'Virtual courtroom', body: 'Rehearse the hearing before you walk in. The bench tests your facts and opposing counsel argues back, so nothing catches you cold on the day.' },
-  { num: '04', title: 'Document hub', body: 'Every document your chambers has ever handled — read and searchable inside the pages, auto-filed by type, and shared one person at a time.' },
-  { num: '05', title: 'Conflict checks', body: 'Clear the parties before you take the matter, and catch contradictions across the papers before you put your name on them.' },
+  { num: '01', title: 'Drafting', body: 'Notices, replies, affidavits, bail applications, plaints — drafted from your matter file, in the form your registry accepts.' },
+  { num: '02', title: 'Contract review', body: 'Risk clauses, missing protections and non-standard terms — surfaced in minutes, each traced to the exact line.' },
+  { num: '03', title: 'Virtual courtroom', body: 'Rehearse before you walk in. The bench tests your facts and opposing counsel argues back — so nothing catches you cold in court.' },
+  { num: '04', title: 'Document hub', body: 'Every document your chambers has handled — searchable in-page, auto-filed by type, shared one person at a time.' },
+  { num: '05', title: 'Conflict checks', body: 'Clear the parties before you take the matter. Catch contradictions across the papers before you sign.' },
   { num: '06', title: 'Practice management', body: 'Clients, matters, hearings, team roles and a full audit trail — your whole firm on one screen.' },
 ];
 
 const STEPS = [
-  { num: '01', title: 'Open a matter', body: 'Add the client, the court and the case number. Lexamplify sets up the workspace and takes it from there.' },
-  { num: '02', title: 'Hand over the facts', body: 'Paste the brief, upload the FIR, attach the contract. It reads every page so you don’t have to re-key a thing.' },
+  { num: '01', title: 'Open a matter', body: 'Add the client, court and case number. Lexamplify builds the workspace.' },
+  { num: '02', title: 'Hand over the facts', body: 'Paste the brief, upload the FIR, attach the contract. It reads every page — you never re-key.' },
   { num: '03', title: 'Draft, review, sign', body: 'The tool prepares the work. You revise it and sign it. Nothing leaves your chambers without you.' },
 ];
 
@@ -105,7 +105,6 @@ export function Navbar() {
 function Hero() {
   return (
     <section className="lx-hero lx-hero--split">
-      <AmbientMotion count={3} seed="hero" />
       <div className="lx-hero__grid">
         <div className="lx-hero__col">
           <span className="ph__eyebrow">The AI practice platform for Indian advocates</span>
@@ -114,10 +113,9 @@ function Hero() {
             On <em>your</em> first year.
           </h1>
           <p className="lx-hero__sub lx-hero__sub--l">
-            Lexamplify gives a first-year the drafting weight of a senior: your case
-            file becomes court-ready drafts, a contract is read against Indian law
-            clause by clause, and every matter, hearing and document stays in one
-            place. Your chambers moves faster — you keep control of every word.
+            The drafting weight of a senior — from your first year. Court-ready
+            drafts, contracts read against Indian law, your whole practice in one
+            place. You sign every word.
           </p>
           <div className="lx-hero__cta lx-hero__cta--l">
             <Link to="/signup" className="lx-btn lx-btn--gold">
@@ -150,7 +148,6 @@ function Manifesto() {
   const [ref, inView] = useInView(0.25);
   return (
     <section ref={ref} className="lx-manifesto">
-      <AmbientMotion count={2} seed="man" />
       <div className="lx-manifesto__inner">
         <span className="ph__eyebrow">§ 01.5 · The principle</span>
         <h2 className={`lx-manifesto__h ${inView ? 'is-in' : ''}`}>
@@ -214,7 +211,6 @@ export function HowItWorks() {
 
   return (
     <section ref={sectionRef} id="how" className="lx-section lx-section--alt lx-how">
-      <AmbientMotion count={3} seed="how" />
       <div className="lx-section__inner">
         <div className="lx-section__head">
           <span className="ph__eyebrow">§ 03 · How it works</span>
@@ -261,7 +257,6 @@ export function BuiltForIndia() {
   ];
   return (
     <section ref={ref} className="lx-india">
-      <AmbientMotion count={4} seed="india" />
       <div className="lx-india__inner">
         <span className="ph__eyebrow">§ 04 · Built for Indian practice</span>
         <h2 className="lx-india__h">
@@ -289,7 +284,6 @@ function PricingTeaser() {
   const [ref, inView] = useInView(0.2);
   return (
     <section ref={ref} className="lx-section lx-pricing-sec">
-      <AmbientMotion count={3} seed="pricing" />
       <div className="lx-section__inner">
         <div className="lx-section__head">
           <span className="ph__eyebrow">§ 05 · Pricing</span>
@@ -338,7 +332,6 @@ export function FAQSection() {
   const [ref, inView] = useInView(0.15);
   return (
     <section ref={ref} id="faq" className="lx-section lx-section--alt lx-faq-sec">
-      <AmbientMotion count={2} seed="faq" />
       <div className="lx-section__inner lx-faq">
         <div className="lx-faq__left">
           <span className="ph__eyebrow">§ 06 · Questions</span>
@@ -379,16 +372,6 @@ export function FinalCTA() {
   const [ref, inView] = useInView(0.25);
   return (
     <section ref={ref} className="lx-finalcta">
-      {/* Drifting ember particles */}
-      <div className="lx-finalcta__particles" aria-hidden="true">
-        {Array.from({ length: 24 }).map((_, i) => (
-          <span key={i} style={{
-            left: `${(i * 37) % 100}%`,
-            animationDelay: `${i * 420}ms`,
-            animationDuration: `${8 + (i % 7)}s`,
-          }} />
-        ))}
-      </div>
       <div className="lx-finalcta__inner">
         <span className="ph__eyebrow">§ 07 · Begin</span>
         <h2 className="lx-finalcta__h">Open the workspace.</h2>
