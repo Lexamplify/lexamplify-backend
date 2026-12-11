@@ -144,6 +144,65 @@ function Hero() {
   );
 }
 
+function ProductTour() {
+  const [playing, setPlaying] = useState(false);
+  const videoRef = useRef(null);
+  const start = () => {
+    setPlaying(true);
+    requestAnimationFrame(() => {
+      const v = videoRef.current;
+      if (v) {
+        try { v.currentTime = 0; } catch { /* noop */ }
+        v.play().catch(() => {});
+      }
+    });
+  };
+  return (
+    <section id="tour" className="lx-section lx-section--alt lx-tour">
+      <div className="lx-section__inner">
+        <div className="lx-section__head">
+          <span className="ph__eyebrow">The full tour</span>
+          <h2 className="lx-section__h">See Lexamplify <em>in action</em>.</h2>
+          <p className="lx-section__sub">
+            Four minutes, end to end — drafting, legal research, the AI assistant,
+            deadlines, contract review and your whole firm in sync. Voiced walkthrough.
+          </p>
+        </div>
+        <div className={`lx-tour__frame${playing ? ' is-playing' : ''}`}>
+          <div className="lx-tour__chrome" aria-hidden="true">
+            <span className="lx-tour__dot" />
+            <span className="lx-tour__dot" />
+            <span className="lx-tour__dot" />
+            <span className="lx-tour__url">app.lexamplify.com</span>
+          </div>
+          <div className="lx-tour__stage">
+            <video
+              ref={videoRef}
+              className="lx-tour__video"
+              src="/media/product-intro-16x9.mp4"
+              poster="/media/product-intro-poster.jpg"
+              controls={playing}
+              preload="none"
+              playsInline
+            />
+            {!playing && (
+              <button type="button" className="lx-tour__play" onClick={start} aria-label="Play the product tour">
+                <span className="lx-tour__playicon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor">
+                    <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                  </svg>
+                </span>
+                <span className="lx-tour__playlabel">Watch the tour</span>
+                <span className="lx-tour__playmeta">4:27 · voiced walkthrough</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Manifesto() {
   const [ref, inView] = useInView(0.25);
   return (
@@ -473,6 +532,7 @@ export default function Landing() {
       <main>
         <Hero />
         <Manifesto />
+        <ProductTour />
         <FeatureShowcase />
         <HowItWorks />
         <BuiltForIndia />

@@ -525,3 +525,50 @@
   .lx-demo__form { grid-template-columns: 1fr; }
   .lx-demo__h { font-size: 22px; }
 }
+
+/* ── Product Tour (voiced 16:9 walkthrough) ───────────────────────────── */
+.lx-tour__sub, .lx-section__sub {
+  max-width: 640px; margin: 14px auto 0; text-align: center;
+  font-size: 17px; line-height: 1.6; color: var(--muted, #5b6472);
+}
+.lx-tour__frame {
+  max-width: 1000px; margin: 0 auto; border-radius: 18px; overflow: hidden;
+  background: #fff; border: 1px solid rgba(15,27,51,.09);
+  box-shadow: 0 40px 90px -36px rgba(15,27,51,.40);
+}
+.lx-tour__chrome {
+  display: flex; align-items: center; gap: 8px; padding: 13px 18px;
+  background: #f5f8fc; border-bottom: 1px solid rgba(15,27,51,.06);
+}
+.lx-tour__dot { width: 11px; height: 11px; border-radius: 50%; background: #d4ddea; }
+.lx-tour__dot:nth-child(1) { background: #e4b7b0; }
+.lx-tour__dot:nth-child(2) { background: #ecd6a6; }
+.lx-tour__dot:nth-child(3) { background: #bcd9b8; }
+.lx-tour__url {
+  margin-left: 14px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 13px; font-weight: 500; color: #8a95a7; letter-spacing: .01em;
+}
+.lx-tour__stage { position: relative; aspect-ratio: 16 / 9; background: #0f1b33; }
+.lx-tour__video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.lx-tour__play {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; cursor: pointer;
+  border: 0; color: #fff; text-align: center;
+  background: linear-gradient(180deg, rgba(15,27,51,.08), rgba(15,27,51,.42));
+  transition: background .2s ease;
+}
+.lx-tour__play:hover { background: linear-gradient(180deg, rgba(15,27,51,.14), rgba(15,27,51,.5)); }
+.lx-tour__playicon {
+  width: 82px; height: 82px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent, #2563C9); color: #fff; padding-left: 4px;
+  box-shadow: 0 16px 40px -10px rgba(37,99,201,.75);
+  transition: transform .2s ease, background .2s ease;
+}
+.lx-tour__play:hover .lx-tour__playicon { transform: scale(1.08); background: var(--accent-ink, #1f55b0); }
+.lx-tour__playlabel { font-family: var(--font-display, Georgia, serif); font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.lx-tour__playmeta { font-size: 13px; font-weight: 500; opacity: .9; letter-spacing: .02em; }
+@media (max-width: 640px) {
+  .lx-tour__frame { border-radius: 14px; }
+  .lx-tour__playicon { width: 66px; height: 66px; }
+  .lx-tour__playlabel { font-size: 19px; }
+}
