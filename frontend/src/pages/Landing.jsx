@@ -179,7 +179,7 @@ function ProductTour() {
             <video
               ref={videoRef}
               className="lx-tour__video"
-              src="/media/product-intro-16x9.mp4"
+              src="/media/product-intro-ryan-125x-16x9.mp4"
               poster="/media/product-intro-poster.jpg"
               controls={playing}
               preload="none"
@@ -193,7 +193,7 @@ function ProductTour() {
                   </svg>
                 </span>
                 <span className="lx-tour__playlabel">Watch the tour</span>
-                <span className="lx-tour__playmeta">4:27 · voiced walkthrough</span>
+                <span className="lx-tour__playmeta">3:24 · voiced walkthrough</span>
               </button>
             )}
           </div>
