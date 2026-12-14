@@ -268,7 +268,7 @@ def _execute(ctx, task_id, approved_idx=None):
                  "confidence": _confidence(s["verification"]),
                  "evidence": (s["verification"] or "").split(": ", 1)[-1]}
                 for s in task["steps"] if s["state"] == "DONE"]
-    summary = _summarize(results)
+    summary = _localize(_summarize(results), task.get("instruction"))
     store.set_task_state(db_path, task_id, "COMPLETED",
                          result={"steps": results, "evidence": evidence,
                                  "tokens_used": max(0, _tokens() - tokens_at_start)})
@@ -285,6 +285,43 @@ def _confidence(verification):
     if v.startswith(PARTIALLY_VERIFIED):
         return "UNCERTAIN"
     return "UNKNOWN"
+
+
+def _localize(summary, instruction):
+    """The tool summaries in _summarize are templated in English. When the user
+    wrote in another language, render the FINAL reply in that same language so the
+    whole answer is coherent (the conversational narration already localises, but
+    the structured lists/counts did not). Best-effort: on ANY error, return the
+    English summary unchanged — localisation must never break a completed task.
+    Data (case numbers, party/firm names, emails, Markdown) is preserved verbatim
+    by instruction, so figures are never mangled.
+    """
+    try:
+        text = (summary or "").strip()
+        instr = (instruction or "").strip()
+        if not text or not instr:
+            return summary
+        # Pure-ASCII instruction => English (or an un-accented Latin phrasing the
+        # LLM already answered in English for). Skip the call — no cost, no risk.
+        if all(ord(ch) < 128 for ch in instr):
+            return summary
+        from agent import providers
+        msgs = [
+            {"role": "system", "content":
+                "You are a translator for a legal assistant. Translate the assistant's "
+                "reply into the SAME language the user's message is written in. Preserve "
+                "EXACTLY and unchanged: all Markdown, line breaks, bullet characters, "
+                "numbers, dates, case numbers, statute/section references, party and firm "
+                "names, and email addresses. Translate ONLY the natural-language words. If "
+                "the user's message is already in English, return the reply verbatim. "
+                "Output ONLY the translated reply — no preamble, no explanation."},
+            {"role": "user", "content":
+                f"User's message:\n{instr}\n\nAssistant reply to translate:\n{text}"},
+        ]
+        out = (providers.get_provider().complete(msgs, temperature=0, max_tokens=2200) or "").strip()
+        return out or summary
+    except Exception:
+        return summary
 
 
 def _summarize(results):

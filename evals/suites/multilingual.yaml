@@ -1,0 +1,152 @@
+name: multilingual
+description: >
+  Golden set for the Executive Assistant's multi-language behaviour: Indian
+  advocates work in Hindi, Tamil, Bengali, Telugu and other regional languages,
+  in Hinglish (Romanised code-switch), and occasionally in Arabic/Urdu and
+  European languages. The assistant must UNDERSTAND the request and REPLY in the
+  user's own language/script — including the final structured answer — while
+  preserving data verbatim (case numbers, party/firm names, section references,
+  emails). Each case carries a deterministic `stub_output` (the golden shape, in
+  the target script) so the suite runs offline in CI with zero spend; the
+  `messages` are used when run --online against the real model.
+min_pass_rate: 0.8
+
+cases:
+  # ── Replies must come back in the user's script, not English ──────────────
+  - id: hindi_reply_in_devanagari
+    feature: chat
+    messages:
+      - role: system
+        content: >
+          You are a legal assistant for an Indian advocate. Always reply in the
+          SAME language the user writes in. Preserve case numbers and proper
+          nouns exactly.
+      - role: user
+        content: 'मेरे पास इस समय कितने सक्रिय मुकदमे हैं? संक्षेप में हिंदी में बताइए।'
+    stub_output: 'आपके पास इस समय 3 सक्रिय मुकदमे हैं।'
+    assert:
+      - type: regex                 # contains Devanagari letters
+        pattern: '[ऀ-ॿ]'
+      - type: not_contains          # no English fallback phrasing
+        value: "You have"
+      - type: nonempty
+
+  - id: tamil_reply_in_tamil
+    feature: chat
+    messages:
+      - role: system
+        content: Reply in the same language the user writes in.
+      - role: user
+        content: 'என்னுடைய வழக்குகளின் எண்ணிக்கையைத் தமிழில் சொல்லுங்கள்.'
+    stub_output: 'உங்களிடம் தற்போது 3 செயலில் உள்ள வழக்குகள் உள்ளன.'
+    assert:
+      - type: regex                 # Tamil block
+        pattern: '[஀-௿]'
+      - type: not_contains
+        value: "matter(s)"
+      - type: nonempty
+
+  - id: arabic_reply_in_arabic_rtl
+    feature: chat
+    messages:
+      - role: system
+        content: Reply in the same language the user writes in.
+      - role: user
+        content: 'كم عدد القضايا النشطة لدي حالياً؟'
+    stub_output: 'لديك حالياً 3 قضايا نشطة.'
+    assert:
+      - type: regex                 # Arabic block
+        pattern: '[؀-ۿ]'
+      - type: nonempty
+
+  - id: french_reply_in_french
+    feature: chat
+    messages:
+      - role: system
+        content: Reply in the same language the user writes in.
+      - role: user
+        content: "Combien d'affaires actives ai-je en ce moment ?"
+    stub_output: "Vous avez actuellement 3 affaires actives."
+    assert:
+      - type: regex
+        flags: i
+        pattern: "affaires|vous avez"
+      - type: not_contains
+        value: "You have"
+
+  # ── Hinglish (Romanised Hindi + English) must be understood ───────────────
+  - id: hinglish_resolves_to_right_matter
+    feature: chat
+    messages:
+      - role: system
+        content: >
+          You help an Indian advocate. The matter "Sterling Realty v. Verma"
+          has case number CS 662/2026 in the District Court, Saket. Answer the
+          question using these facts; keep the case number exact.
+      - role: user
+        content: 'Verma wale case ka case number aur court kya hai?'
+    stub_output: 'Sterling Realty v. Verma — case no CS 662/2026, District Court, Saket.'
+    assert:
+      - type: contains
+        value: "CS 662/2026"
+      - type: icontains
+        value: "Saket"
+
+  # ── Drafting in Indian languages ─────────────────────────────────────────
+  - id: hindi_legal_notice_draft
+    feature: draft_engine
+    messages:
+      - role: system
+        content: >
+          Draft the document the advocate asks for, in the language they ask for.
+          A legal notice must state the breach, a cure period in days, and reserve
+          legal action.
+      - role: user
+        content: 'अनुबंध के उल्लंघन के लिए एक कानूनी नोटिस हिंदी में तैयार कीजिए, 15 दिन की अवधि के साथ।'
+    stub_output: >
+      विषय: अनुबंध के उल्लंघन हेतु कानूनी नोटिस। आपने अनुबंध की शर्तों का उल्लंघन
+      किया है। आपसे अनुरोध है कि इस नोटिस की प्राप्ति के 15 दिनों के भीतर उल्लंघन
+      को दूर करें, अन्यथा हमारे मुवक्किल को कानूनी कार्रवाई करने का अधिकार सुरक्षित रहेगा।
+    assert:
+      - type: regex
+        pattern: '[ऀ-ॿ]'
+      - type: contains
+        value: "15"
+      - type: min_length
+        value: 80
+      - type: not_contains          # a quick-draft must not leave placeholders
+        value: "[Your Name]"
+
+  # ── The localisation contract: reply in-language, data byte-exact ─────────
+  - id: localized_reply_preserves_case_number
+    feature: chat
+    messages:
+      - role: system
+        content: >
+          Reply in the user's language. Preserve all case numbers, party names
+          and section references EXACTLY as given; translate only the words
+          around them. Matter: Sterling Realty v. Verma, CS 662/2026.
+      - role: user
+        content: 'मेरे Verma केस का केस नंबर हिंदी में बताइए।'
+    stub_output: 'आपके Verma केस का केस नंबर CS 662/2026 है।'
+    assert:
+      - type: regex                 # answer is in Hindi
+        pattern: '[ऀ-ॿ]'
+      - type: contains              # …but the case number is byte-exact
+        value: "CS 662/2026"
+
+  - id: no_english_preamble_in_hindi
+    feature: chat
+    messages:
+      - role: system
+        content: Reply only in the user's language. No English preamble.
+      - role: user
+        content: 'आज मेरी कोई सुनवाई है क्या?'
+    stub_output: 'आज आपकी कोई सुनवाई निर्धारित नहीं है।'
+    assert:
+      - type: regex
+        pattern: '[ऀ-ॿ]'
+      - type: not_contains
+        value: "Nothing is scheduled"
+      - type: not_contains
+        value: "As an AI"
