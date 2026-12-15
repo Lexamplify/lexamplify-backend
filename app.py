@@ -115,6 +115,13 @@ class _ThreadLocalDB:
     def _conn(self):
         c = getattr(self._local, "c", None)
         if c is None:
+            # Ensure the parent dir exists first: on a brand-new deployment (or an
+            # isolated test that chdir's to an empty dir) 'instance/' may not exist
+            # yet, and sqlite3.connect fails with "unable to open database file",
+            # which silently skipped the whole raw-sqlite schema bootstrap.
+            _d = os.path.dirname(self._path)
+            if _d:
+                os.makedirs(_d, exist_ok=True)
             c = sqlite3.connect(self._path, check_same_thread=False, timeout=30)
             self._local.c = c
         return c
@@ -1865,6 +1872,7 @@ def create_app():
     try:
         # Connect to the exact database file (symlinked onto the persistent disk
         # / routed to RDS via the pg_compat shim in production).
+        os.makedirs('instance', exist_ok=True)
         conn = sqlite3.connect(os.path.join('instance', 'database.db'))
         from utils.schema_bootstrap import bootstrap_core_schema
         bootstrap_core_schema(conn, backfill_public_vault_rows=_backfill_public_vault_rows)

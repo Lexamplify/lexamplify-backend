@@ -90,8 +90,14 @@ def test_truncated_and_encrypted_pdfs_do_not_crash_and_say_why(world):
     _plain(r)
 
 
-def test_oversized_upload_and_oversized_json_text_are_refused(world):
+def test_oversized_upload_and_oversized_json_text_are_refused(world, monkeypatch):
     _f, a, _b = world
+    # The product caps were raised on purpose (100 MB uploads for scanned PDFs,
+    # ~1000-page / 2M-char text), so the old small payloads below no longer trip
+    # the guard. Pin the limits low here so the test still exercises the refusal
+    # path without shipping a 100 MB body. Both are read at call time.
+    monkeypatch.setattr("utils.upload_guard.MAX_UPLOAD_BYTES", 20 * 1024 * 1024)
+    monkeypatch.setenv("ANALYSIS_MAX_INPUT_CHARS", "400000")
     r = _upload(a, "big.txt", b"a" * (31 * 1024 * 1024))
     assert r.status_code == 413 and r.get_json()["code"] == "TOO_LARGE"
     r = a.post("/api/contract/extract-text", json={"text": "word " * 120000})
