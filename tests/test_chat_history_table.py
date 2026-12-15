@@ -93,7 +93,10 @@ def test_fresh_database_has_chat_history_with_the_right_schema(tmp_path, monkeyp
     _restore_fake_keys(monkeypatch)
     assert app is not None
 
-    con = sqlite3.connect(tmp_path / "lex_assistant.db")
+    # The raw-sqlite schema (chat_history, case_vault, ...) is built by both init_db()
+    # and the create_app() DATABASE BUILDER into instance/database.db, resolved against
+    # the CWD make_app chdir's to (tmp_path) — not lex_assistant.db.
+    con = sqlite3.connect(tmp_path / "instance" / "database.db")
     try:
         tables = {
             row[0] for row in con.execute(
@@ -185,7 +188,9 @@ def test_ai_chat_writes_one_row_and_assistant_chat_does_not(tmp_path, monkeypatc
     monkeypatch.setattr(ai_helper, "completion", fake_completion)
     monkeypatch.setattr(app_module, "Groq", FakeGroq)
 
-    db_path = tmp_path / "lex_assistant.db"
+    # The ai/chat writer (routes/ai_routes._log_chat) inserts into instance/database.db,
+    # resolved against the CWD make_app chdir's to (tmp_path) — not lex_assistant.db.
+    db_path = tmp_path / "instance" / "database.db"
     assert _row_count(db_path) == 0
     client = register(app, "chat-history-test@example.invalid")
 

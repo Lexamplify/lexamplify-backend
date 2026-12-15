@@ -43,6 +43,21 @@ def make_app(tmp_path, monkeypatch, name="t.db"):
     the working directory (the Practice module among them): without this, tests would read and write the developer's data."""
     import app as app_module
     monkeypatch.chdir(tmp_path)
+    # app.db is a module-level _ThreadLocalDB whose sqlite connection is cached per
+    # thread. Across tests on the same worker that cached connection still points at
+    # the PREVIOUS test's tmp_path/instance/database.db, so a later test's raw-sqlite
+    # writes (chat_history, case_vault, ...) would leak into the wrong file. Drop the
+    # cached connection so the next access reconnects under this test's CWD.
+    _dbobj = getattr(app_module, "db", None)
+    _local = getattr(_dbobj, "_local", None)
+    if _local is not None:
+        _old = getattr(_local, "c", None)
+        if _old is not None:
+            try:
+                _old.close()
+            except Exception:
+                pass
+            _local.c = None
     from utils import tenancy
     tenancy.reset_cache()
     monkeypatch.setenv("LPMS_SCHEDULER", "0")

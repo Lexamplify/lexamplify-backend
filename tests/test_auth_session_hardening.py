@@ -131,7 +131,9 @@ def test_reset_password_stamps_password_changed_at(client, monkeypatch):
     reset evicts a compromised live session, not only a signed-in change."""
     import routes.auth_routes as ar
     mails = []
-    monkeypatch.setattr(ar, "send_email", lambda to, subj, body: mails.append(body) or True)
+    # send_email's signature is send_email(to, subject, text, html=None, inline=None);
+    # capture the plain-text body (the arg that carries the resetToken link).
+    monkeypatch.setattr(ar, "send_email", lambda to, subj, body, *a, **k: mails.append(body) or True)
 
     assert _register(client, "rst@example.com").status_code == 201
     assert _user(client, "rst@example.com").password_changed_at is None

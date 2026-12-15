@@ -154,7 +154,9 @@ def test_legacy_signup_retired(client):
 def test_reset_link_is_single_use(client, monkeypatch):
     import routes.auth_routes as ar
     mails = []
-    monkeypatch.setattr(ar, "send_email", lambda to, subj, body: mails.append(body) or True)
+    # send_email's signature is send_email(to, subject, text, html=None, inline=None);
+    # capture the plain-text body (the arg that carries the resetToken link).
+    monkeypatch.setattr(ar, "send_email", lambda to, subj, body, *a, **k: mails.append(body) or True)
     assert _signup_with_otp(client, email="reset@example.com").status_code == 201
     client.post("/api/auth/forgot-password", json={"email": "reset@example.com"})
     token = mails[-1].split("resetToken=")[1].split()[0]
@@ -167,7 +169,9 @@ def test_reset_link_is_single_use(client, monkeypatch):
 def test_reset_link_ignores_attacker_origin(client, monkeypatch):
     import routes.auth_routes as ar
     mails = []
-    monkeypatch.setattr(ar, "send_email", lambda to, subj, body: mails.append(body) or True)
+    # send_email's signature is send_email(to, subject, text, html=None, inline=None);
+    # capture the plain-text body (the arg that carries the resetToken link).
+    monkeypatch.setattr(ar, "send_email", lambda to, subj, body, *a, **k: mails.append(body) or True)
     assert _signup_with_otp(client, email="victim@example.com").status_code == 201
     client.post("/api/auth/forgot-password", json={"email": "victim@example.com", "frontend_origin": "https://evil.example"})
     assert "evil.example" not in mails[-1]
