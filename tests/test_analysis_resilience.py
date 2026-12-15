@@ -10,6 +10,25 @@ from tests.helpers_app import make_app, register
 
 CONTRACT = "\n\n".join(f"{i}. Clause {i}. " + ("Each party shall perform its duties with reasonable care and skill. " * 12) for i in range(1, 40))
 
+# Captured at import — before any fixture runs — so it is the genuine function, not a leaked stub.
+import utils.ai_helper as _ah_at_import
+_REAL_ASK_GROQ = _ah_at_import.ask_groq
+
+
+@pytest.fixture(autouse=True)
+def _real_ask_groq(monkeypatch):
+    """Guarantee ai_helper.ask_groq is the real function for every test here.
+
+    test_vault_workspace's module-scoped `real` fixture is imported into several
+    other test modules; pytest defers its finalisation, so its stub that makes
+    ask_groq raise "no network in tests" can stay installed well past that module
+    and reach the ask_groq timeout/deadline tests below — they would then never
+    reach the monkeypatched completion() and see zero calls. Pin the real function
+    (captured at import, before any fixture runs) for the duration of each test.
+    """
+    import utils.ai_helper as _ah
+    monkeypatch.setattr(_ah, "ask_groq", _REAL_ASK_GROQ)
+
 
 def _no_network_ai(monkeypatch):
     """The summary-merge step calls ask_groq; a test must never reach the real provider."""
@@ -148,6 +167,12 @@ def test_one_unreadable_answer_is_tried_once_more(world):
 def test_findings_come_back_in_document_order_whichever_section_finishes_first(world):
     _f, a, _b, mp = world
     import routes.contract_routes as cr
+    # The analyzer's default chunk size (ANALYSIS_CHUNK_CHARS, 20000) would fold this whole
+    # ~37K-char document into just two chunks, so only two sections would ever be dispatched
+    # and this test could not observe document-order reassembly across out-of-order sections.
+    # Pin a small chunk size (read at request time) so the sections land in >=3 chunks that
+    # finish out of order, which is exactly what this test verifies.
+    mp.setenv("ANALYSIS_CHUNK_CHARS", "6000")
     text = "\n\n".join(f"{i}. Clause {i}. " + (f"Payment is due within {i} days of the invoice and delay attracts interest at 24% per month. " * 14) for i in range(1, 30))
 
     def per_chunk(chunk, strategy="Defensive", **kw):
@@ -498,6 +523,11 @@ def test_a_new_analysis_is_refused_politely_when_the_server_is_nearly_out_of_mem
     _f, a, _b, mp = world
     import routes.contract_routes as cr
     from utils import metrics
+    # The RSS ceiling (ANALYSIS_MAX_RSS_MB, default 2000) is read once into cr.MAX_RSS_MB at
+    # import time, not per request, so monkeypatch.setenv cannot move it. Pin the module
+    # constant to the free-tier 512 MB stop line this test describes, so the injected 600 MB
+    # legitimately trips the guard (and the later 200 MB legitimately does not).
+    mp.setattr(cr, "MAX_RSS_MB", 512)
     mp.setattr(metrics, "rss_mb", lambda: 600)
     r = _start(a)
     assert r.status_code == 503 and r.get_json()["code"] == "SERVER_BUSY" and "try again" in r.get_json()["message"]

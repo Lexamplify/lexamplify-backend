@@ -1,7 +1,7 @@
 """
 Batch 7: tasks.contract_tasks.check_case_in_vault must only match public judgments
-(is_public = 1). It opens "lex_assistant.db" from the current folder, so every test
-chdirs into tmp_path and builds that database there.
+(is_public = 1). It opens "instance/database.db" resolved against the current folder,
+so every test chdirs into tmp_path and builds that database there.
 """
 import os
 import sqlite3
@@ -16,7 +16,8 @@ from tasks.contract_tasks import check_case_in_vault  # noqa: E402
 @pytest.fixture
 def seeded(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    conn = sqlite3.connect(os.path.join(str(tmp_path), "lex_assistant.db"))
+    os.makedirs(os.path.join(str(tmp_path), "instance"), exist_ok=True)
+    conn = sqlite3.connect(os.path.join(str(tmp_path), "instance", "database.db"))
     conn.execute(
         "CREATE TABLE case_vault (id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT, "
         "title TEXT, user_id INTEGER, is_public INTEGER NOT NULL DEFAULT 0)"

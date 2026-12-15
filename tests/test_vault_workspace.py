@@ -38,9 +38,10 @@ def real(tmp_path_factory):
     importlib.reload(app_module)
     flask_app = app_module.create_app()
     flask_app.config.update(TESTING=True)
-    # never reach for the network: the AI call fails instantly and the viewer must fall back to a plain read-out
-    import utils.ai_helper as ai
-    mp.setattr(ai, "ask_groq", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network in tests")))
+    # The AI call must fail instantly so the viewer falls back to a plain read-out. That stub is applied
+    # per-test in `fresh_allowances` (function scope), NOT here: this fixture is module-scoped and is
+    # imported into several other test modules, so a monkeypatch left on the shared ai_helper here would
+    # outlive this module and leak the stub into unrelated tests (e.g. the ask_groq timeout/deadline tests).
     yield flask_app, app_module
     try:
         app_module._DMS_BP.worker.stop(timeout=10)
@@ -50,9 +51,14 @@ def real(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def fresh_allowances(real):
+def fresh_allowances(real, monkeypatch):
     from utils.limiter import limiter
     limiter.reset()
+    # never reach for the network: the AI call fails instantly and the viewer must fall back to a plain
+    # read-out. Applied here (function scope) so it is undone after every test and never leaks into later
+    # modules that share the module-scoped `real` app.
+    import utils.ai_helper as ai
+    monkeypatch.setattr(ai, "ask_groq", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network in tests")))
 
 
 class Browser:
