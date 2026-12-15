@@ -33,6 +33,16 @@ import sqlite3
 
 import pytest
 
+# Grep-the-source checks. Some tests here also start the isolated app
+# (helpers_app.make_app -> monkeypatch.chdir(tmp_path)), so a CWD-relative read
+# would miss the file. Anchor every source read to the repo root.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _read(rel):
+    with open(os.path.join(_ROOT, rel), encoding="utf-8") as _fh:
+        return _fh.read()
+
 
 # ────────────────────────────────────────────────────────────────────
 # Section A — General Checklist (always on, baked-in)
@@ -76,7 +86,7 @@ def test_find_missing_clauses_tags_source_general():
     tag items as source='general' itself OR produce items that the
     merger will tag. Tested via grep because the function doesn't set
     source — the merger does."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     # The merger must tag deterministic missing_clauses with 'general'
     # whenever source is absent. If this line vanishes, those items
     # would surface with source='' and the frontend would show no badge
@@ -188,7 +198,7 @@ def test_analyze_file_accepts_playbook_as_file():
     ('ruleBook'), but the frontend sends the playbook as a FILE under
     key 'playbook'. The result was EVERY playbook getting silently
     dropped. This test locks the file-reading path in."""
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = _read("routes/contract_routes.py")
     # The file-reading branch must still exist.
     assert "request.files.get(\"playbook\")" in src, (
         "/analyze-file no longer reads 'playbook' as a file — attached "
@@ -206,7 +216,7 @@ def test_analyze_text_path_sends_playbook():
     """The pasted-text path in Contracts.jsx must extract the playbook
     file client-side and send its text as 'ruleBook' in the JSON body —
     without this step the playbook attached on paste was silently lost."""
-    src = open("frontend/src/pages/Contracts.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/Contracts.jsx")
     assert "ruleBook: ruleBookText" in src, (
         "pasted-text path no longer includes ruleBook in the request "
         "body — a playbook attached on paste will be silently dropped"
@@ -228,7 +238,7 @@ def test_hallucination_guard_no_firm_text_no_firm_badge():
     MATHEMATICALLY IMPOSSIBLE in the output — not 'unlikely', not
     'filtered later', impossible. The AI could claim firm_master out
     of hallucination; the guard must strip it unconditionally."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     # The hard guard _has_firm / _has_play must still exist and gate
     # _norm_source. If this regresses, hallucinated firm_master tags
     # from the LLM start leaking into the output again.
@@ -257,7 +267,7 @@ def test_evidence_based_tagging_requires_cite():
     returns an actual rule line. The matched line is stored on
     item['source_rule'] as audit trail — a lawyer must be able to see
     exactly which rule justified the badge."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     assert "def _cite_rule(" in src, (
         "_cite_rule helper was removed — firm_master / playbook tags "
         "would survive without evidence, defeating the serious-in-law "
@@ -280,7 +290,7 @@ def test_merger_distrusts_ai_source_claim():
     firm_master / playbook claim to a neutral source before the
     deterministic matcher re-promotes it. Without this, a model that
     hallucinates source='firm_master' bypasses the evidence check."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     assert "src_raw if src_raw in" in src and '"general", "ai_suggested"' in src, (
         "merger no longer scrubs AI's firm_master/playbook claim pre-"
         "verification — hallucinated tags skip the evidence check"
@@ -291,7 +301,7 @@ def test_risks_start_as_ai_suggested_not_ai_claim():
     """formatted_clauses (risks) must initialize source='ai_suggested'
     unconditionally. The post-pass _upgrade is the ONLY route to
     firm_master / playbook on risks."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     # Grep for the specific risk initializer block.
     assert '"source": "ai_suggested"' in src, (
         "risks no longer default to source='ai_suggested' — a model that "
@@ -309,7 +319,7 @@ def test_priority_order_firm_master_playbook_general_ai():
        firm_master > playbook > general > ai_suggested
     Flip these values and the whole precedence (which lawyers rely on)
     inverts silently."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     # Grep the exact priority dict shape.
     assert re.search(
         r'"firm_master"\s*:\s*3[,\s].*?"playbook"\s*:\s*2[,\s].*?"general"\s*:\s*1[,\s].*?"ai_suggested"\s*:\s*0',
@@ -327,7 +337,7 @@ def test_dedup_upgrades_lower_to_higher_source():
     one with the HIGHER priority source must win. Previously the
     deterministic one was always kept and the AI's firm_master version
     was silently dropped."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     assert "_PRIO.get(src, 0) > _PRIO.get" in src, (
         "merger no longer promotes higher-priority sources on dedup — "
         "a firm_master item will be dropped when a general one has "
@@ -344,7 +354,7 @@ def test_matcher_rejects_generic_single_word_match():
     matches'. That tagged 'Entire agreement' and 'Severability' as
     firm_master just because their rationale contained 'contract'. The
     new matcher requires either a bigram hit or 2+ keywords."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     assert "if hits >= 2" in src, (
         "_cite_rule no longer requires 2+ keyword hits — generic words "
         "(contract, clause, indemnity) will false-positive again"
@@ -362,7 +372,7 @@ def test_matcher_accepts_verbatim_bigram():
     appearing in the item text must still fire the badge. This is the
     high-confidence path; losing it would require 2 keyword overlaps
     even for clear matches."""
-    src = open("tasks/contract_tasks.py", encoding="utf-8").read()
+    src = _read("tasks/contract_tasks.py")
     # Bigram construction must still exist and be checked.
     assert "bigrams.add(" in src or "bigrams.add(f" in src, (
         "bigram set construction removed from _extract_keywords"
@@ -381,7 +391,7 @@ def test_frontend_renders_firm_rule_and_playbook_badges():
     """ContractDetail.jsx must render BOTH the Firm rule and Playbook
     badges, keyed off item.source. If either badge name is accidentally
     removed, that source silently has no UI representation."""
-    src = open("frontend/src/pages/ContractDetail.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/ContractDetail.jsx")
     assert "🏛️ Firm rule" in src, "Firm rule badge removed from UI"
     assert "📘 Playbook" in src, "Playbook badge removed from UI"
     # And both must branch on source value.
@@ -405,7 +415,7 @@ def test_shared_contract_analysis_grants_access_to_recipient():
       * The three allow-branches must all be present: public message
         OR author OR mentioned-on-the-message.
     """
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = _read("routes/contract_routes.py")
     # The handler's body contains the fallback block.
     body = src.split("def get_contract_analysis")[-1].split("\n@contract_bp.route")[0]
     assert "require_case_access" in body, (
@@ -435,7 +445,7 @@ def test_frontend_renders_source_rule_audit_block():
     be rendered under every Firm rule / Playbook card so a lawyer can
     verify the badge. Without this a user sees '🏛️ Firm rule' but
     cannot audit which rule — not acceptable for law."""
-    src = open("frontend/src/pages/ContractDetail.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/ContractDetail.jsx")
     # Both lists (risks + missing) must render source_rule.
     occ = src.count("source_rule")
     assert occ >= 2, (

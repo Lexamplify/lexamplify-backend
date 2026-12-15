@@ -367,6 +367,9 @@ GET | /api/practice/me/logins | lpms.my_logins | signed-in
 GET | /api/practice/members | lpms.members | signed-in
 POST | /api/practice/members | lpms.add_member | signed-in
 PATCH | /api/practice/members/<int:member_id> | lpms.edit_member | signed-in
+DELETE | /api/practice/members/<int:member_id>/grants | lpms.revoke_member_grant | signed-in
+GET | /api/practice/members/<int:member_id>/grants | lpms.list_member_grants | signed-in
+POST | /api/practice/members/<int:member_id>/grants | lpms.create_member_grant | signed-in
 POST | /api/practice/members/<int:member_id>/mfa-reset | lpms.reset_member_mfa | signed-in
 POST | /api/practice/members/<int:member_id>/password | lpms.reset_member_password | signed-in
 POST | /api/practice/members/invite | lpms.invite_member | signed-in
@@ -393,6 +396,10 @@ PATCH | /api/practice/proceedings/<int:pid> | lpms.edit_proceeding | signed-in
 POST | /api/practice/reminders/run | lpms.run_reminders_now | signed-in
 GET | /api/practice/reports | lpms.report_list | signed-in
 GET | /api/practice/reports/<kind> | lpms.report | signed-in
+GET | /api/practice/roles | lpms.list_roles | signed-in
+POST | /api/practice/roles | lpms.add_role | signed-in
+DELETE | /api/practice/roles/<int:role_id> | lpms.delete_role | signed-in
+PATCH | /api/practice/roles/<int:role_id> | lpms.edit_role | signed-in
 GET | /api/practice/rti | lpms.list_rti | signed-in
 POST | /api/practice/rti | lpms.create_rti | signed-in
 DELETE | /api/practice/rti/<int:rid> | lpms.delete_rti | signed-in
@@ -402,6 +409,11 @@ POST | /api/practice/rti/<int:rid>/events | lpms.add_rti_event | signed-in
 GET | /api/practice/search | lpms.search | signed-in
 GET | /api/practice/settings | lpms.get_settings | signed-in
 PUT | /api/practice/settings | lpms.put_settings | signed-in
+GET | /api/practice/team-analytics | lpms.team_analytics | signed-in
+GET | /api/practice/usage/credits | lpms.usage_credits | signed-in
+GET | /api/practice/usage/members | lpms.usage_members | signed-in
+GET | /api/practice/usage/org | lpms.usage_org | signed-in
+GET | /api/practice/usage/teams | lpms.usage_teams | signed-in
 GET,POST | /api/proxy | court.reverse_proxy | signed-in
 GET | /api/settings/notifications | causelist.get_notification_settings | signed-in
 POST | /api/settings/notifications | causelist.save_notification_settings | signed-in

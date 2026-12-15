@@ -24,7 +24,19 @@ Why this file exists:
   placeholders instead of real client details. These tests lock each
   piece. Pure-Python / grep-the-source — no network, no LLM.
 """
+import os
 import re
+
+# These are grep-the-source checks. Some tests in this file also spin up the
+# isolated app (helpers_app.make_app -> monkeypatch.chdir(tmp_path)), so reading
+# a repo file by a CWD-relative path would miss it. Anchor every source read to
+# the repo root so the walk is CWD-independent.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _read(rel):
+    with open(os.path.join(_ROOT, rel), encoding="utf-8") as _fh:
+        return _fh.read()
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -56,7 +68,7 @@ def test_model_extract_prepends_workspace_brief_to_system():
     into the document would make the quote-match verifier reject every
     workspace-sourced value because the quote isn't literally in the
     source document."""
-    src = open("utils/draft_engine/extract.py", encoding="utf-8").read()
+    src = _read("utils/draft_engine/extract.py")
     # Grep the model_extract body — the key assembly line.
     assert "system_prompt" in src and "workspace_brief" in src, (
         "model_extract no longer assembles a workspace-brief-prefixed "
@@ -75,7 +87,7 @@ def test_extract_route_pulls_workspace_context():
     """The /api/drafts/extract route must call build_workspace_context
     for the active workspace and pass workspace_brief to the extractor.
     Without this, AI extraction has no client identity to work from."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     # Must import both the scope helper and the context builder.
     assert "from utils.workspace_scope import current_workspace_id" in src, (
         "/extract no longer imports current_workspace_id — workspace "
@@ -106,7 +118,7 @@ def test_ai_edit_prepends_workspace_brief():
     to its system prompt. User's successful test proved this is the
     exact mechanism that made 'Draft a 2-line opening' return the real
     client name instead of a '[Client Name]' placeholder."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     # Isolate the ai_edit handler body so we only grep the right scope.
     body = src.split("def ai_edit")[-1].split("\n@drafts_bp.route")[0]
     assert "_wsctx" in body or "build_workspace_context" in body, (
@@ -129,7 +141,7 @@ def test_workspace_prefill_endpoint_exists():
     """The /api/drafts/workspace-prefill endpoint must still be
     registered. The frontend fetches this on mount; its removal would
     make every new draft start empty with no client identity."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     assert '"/workspace-prefill"' in src, (
         "/workspace-prefill route is gone — frontend prefill fetch 404s"
     )
@@ -143,7 +155,7 @@ def test_workspace_prefill_maps_to_common_slot_ids():
     party_a_name, party_a_address, etc. If these keys are renamed
     silently, templates stop finding their prefilled values and the
     form fields look empty again."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     body = src.split("def workspace_prefill")[-1].split("\n@drafts_bp.route")[0]
     for slot in ("client_name", "party_a_name", "client_address", "party_a_address",
                  "client_email", "party_a_email", "client_phone", "party_a_phone"):
@@ -160,7 +172,7 @@ def test_workspace_prefill_empty_without_workspace():
     """No active workspace must return {prefill: {}} with workspace_id:
     None — not an error. Zero-cost behaviour on the Start / Dashboard
     pages where no workspace is selected."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     body = src.split("def workspace_prefill")[-1].split("\n@drafts_bp.route")[0]
     # The 'wid is None' early return must stay.
     assert "if wid is None" in body, (
@@ -181,7 +193,7 @@ def test_frontend_fetches_workspace_prefill():
     """Draft.jsx must fetch /api/drafts/workspace-prefill on mount and
     seed new-draft sessions with the returned prefill dict. Removing
     either half breaks the end-user prefill experience."""
-    src = open("frontend/src/pages/Draft.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/Draft.jsx")
     assert "/api/drafts/workspace-prefill" in src, (
         "Draft.jsx no longer fetches the workspace prefill endpoint — "
         "new drafts start empty regardless of active workspace"
@@ -203,7 +215,7 @@ def test_frontend_rehydrates_on_workspace_change():
     must refresh so the NEXT draft they start uses the new client.
     Without this, switching Rohit → Mehta then starting a new draft
     would still prefill Rohit's details."""
-    src = open("frontend/src/pages/Draft.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/Draft.jsx")
     assert "window.addEventListener('storage'" in src, (
         "Draft.jsx no longer listens for workspace-change via storage "
         "event — prefill stays stale after switching workspace"
@@ -222,7 +234,7 @@ def test_contract_analyzer_still_uses_workspace_context():
     """Contract Analyzer was already workspace-aware before Chunk 1 —
     lock the two places that inject the brief so no refactor silently
     strips them."""
-    src = open("routes/contract_routes.py", encoding="utf-8").read()
+    src = _read("routes/contract_routes.py")
     # Main analysis prompt build (around line 514 at time of writing).
     assert "build_workspace_context" in src, (
         "contract_routes.py no longer imports build_workspace_context "
@@ -323,7 +335,7 @@ def test_pdf_export_header_footer_renders_on_every_page():
     """to_pdf's _PDF subclass must install header() and footer() methods.
     FPDF calls these automatically on every page, so overriding is the
     only path for per-page letterhead + page numbers."""
-    src = open("utils/draft_engine/export.py", encoding="utf-8").read()
+    src = _read("utils/draft_engine/export.py")
     # Grep inside to_pdf for the _PDF class definition.
     body = src.split("def to_pdf")[-1].split("\ndef ")[0]
     assert "class _PDF(FPDF)" in body, (
@@ -357,7 +369,7 @@ def test_export_route_fetches_letterhead_by_id():
     letterhead_id from the DB (new in Chunk 4). The frontend's 'Export
     with my letterhead' button sends the id, not the full dict — if
     the lookup is removed, that button silently exports plain docs."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     body = src.split("def export_doc")[-1].split("\n@drafts_bp.route")[0]
     assert "letterhead_id" in body, (
         "/export no longer reads letterhead_id from the request — the "
@@ -418,7 +430,7 @@ def test_sections_route_registered():
     """The GET /types/<id>/sections route is what the frontend calls to
     render the checklist. If someone drops it accidentally, the frontend
     silently falls back to no checklist (the fetch 404s)."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     assert "/types/<type_id>/sections" in src, (
         "GET /types/<type_id>/sections route removed — Draft page's "
         "include/exclude checklist can't fetch its data"
@@ -507,7 +519,7 @@ def test_draft_routes_use_for_drafting_true():
     """Both AI drafting entry points — /extract and /ai-edit — must call
     build_workspace_context with for_drafting=True so the brief they
     inject doesn't carry the impact-tag instructions."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     # /extract route
     assert "build_workspace_context(current_workspace_id(), for_drafting=True)" in src, (
         "/extract no longer passes for_drafting=True — the model-assisted "
@@ -531,7 +543,7 @@ def test_ai_edit_has_draft_intent_detector():
     ('draft a cheque bounce notice'), the backend must switch to
     requirements-analysis mode and return mode='chat' with a question
     list — NOT immediately produce a notice full of __________ blanks."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     assert "_DRAFT_INTENT_RE" in src, (
         "/ai-edit lost its draft-intent regex — every 'draft X' request "
         "will immediately produce a blank-ridden document instead of "
@@ -553,7 +565,7 @@ def test_ai_edit_injects_registered_template_skeleton():
     order, numbered-paragraph outlines, signature block) in its system
     prompt — otherwise it free-forms the document in some other order and
     the firm's reviewed template is bypassed entirely."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     assert "_detect_doc_type" in src and "_template_skeleton" in src, (
         "/ai-edit lost its template-detection or skeleton builder — the "
         "AI will stop following the firm's registered templates"
@@ -574,7 +586,7 @@ def test_draft_editor_has_letterhead_toggle():
     When ON, the letterhead renders VISIBLY above and below the editor
     AND flows through to the export so what the lawyer sees is what the
     opposing side will see on the PDF/DOCX."""
-    src = open("frontend/src/pages/DraftEditor.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/DraftEditor.jsx")
     assert "letterheadOn" in src and "letterheadId" in src, (
         "DraftEditor lost the letterhead toggle state — the lawyer has "
         "no way to turn the letterhead on from the editor"
@@ -613,7 +625,7 @@ def test_ai_edit_bypass_phrase_skips_requirements():
     """Lawyer may insist: 'draft with blanks' / 'just draft' — the
     requirements step is a help, not a jail. The _BYPASS_RE guard lets
     those phrases through so the model drafts immediately."""
-    src = open("routes/draft_engine_routes.py", encoding="utf-8").read()
+    src = _read("routes/draft_engine_routes.py")
     assert "_BYPASS_RE" in src, (
         "/ai-edit lost its bypass regex — 'draft with blanks' no longer "
         "escapes the requirements step and the lawyer gets stuck in "
@@ -630,7 +642,7 @@ def test_ai_panel_handles_chat_mode():
     the question list in the chat log — NOT call bridge.insertText with
     it. If this breaks, the lawyer sees a markdown bullet-list dumped
     into the middle of their legal draft."""
-    src = open("frontend/src/components/editor/AiPanel.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/components/editor/AiPanel.jsx")
     assert "r.mode === 'chat'" in src, (
         "AiPanel no longer branches on mode='chat' — the ask-first "
         "requirements response gets inserted into the document body"
@@ -647,7 +659,7 @@ def test_auto_highlight_blank_detector_present():
         "frontend/src/pages/DraftEditor.jsx",
         "frontend/src/components/editor/AiPanel.jsx",
     ):
-        src = open(path, encoding="utf-8").read()
+        src = _read(path)
         assert "BLANK_RE" in src, (
             f"{path} lost its BLANK_RE pattern — AI-emitted '_______' "
             "and '[date]' placeholders are no longer wrapped as "
@@ -668,7 +680,7 @@ def test_blocksToHtml_wraps_unfilled_slots_in_attention_chips():
     frontend's blocksToHtml must turn each into a visibly-styled mark with
     a data-field hook — the editor header's attention counter reads the
     DOM for `mark.lx-attn` and would see zero if this stops producing it."""
-    src = open("frontend/src/services/draftApi.js", encoding="utf-8").read()
+    src = _read("frontend/src/services/draftApi.js")
     assert "class=\"lx-attn\"" in src, (
         "frontend/src/services/draftApi.js no longer tags unfilled-slot "
         "chips with class='lx-attn' — the editor header's attention "
@@ -691,7 +703,7 @@ def test_attention_counter_wired_in_draft_editor():
     jump-to-next handler. If this is removed, the counter disappears and
     the lawyer loses the only way to find unfilled slots in a long
     document."""
-    src = open("frontend/src/pages/DraftEditor.jsx", encoding="utf-8").read()
+    src = _read("frontend/src/pages/DraftEditor.jsx")
     assert "mark.lx-attn" in src, (
         "DraftEditor no longer queries mark.lx-attn in the iframe — "
         "the attention counter will always read zero"

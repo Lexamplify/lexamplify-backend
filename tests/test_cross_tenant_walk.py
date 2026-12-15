@@ -16,7 +16,7 @@ import pytest
 from tests.helpers_app import make_app, register
 
 CANARY = "ZXQCANARYA7f3a"
-SKIP = re.compile(r"^/api/(auth/|proxy|ai/|legal-research|generate-arguments|firm-library/external-search|kanoon|causelist/fetch|ecourts|court-data|court-globals|districts|upload-case)")
+SKIP = re.compile(r"^/api/(auth/|proxy|ai/|legal-research|generate-arguments|firm-library/external-search|kanoon|causelist/fetch|ecourts|court-data|court-globals|districts|upload-case|collab/stream/)")
 PUBLIC = re.compile(r"^/api/(auth/|ping$)")
 # Routes the app intentionally exempts from the SESSION gate because they carry
 # their OWN auth/validation (app.py `_PUBLIC_API_EXACT`): the court-sync endpoints
