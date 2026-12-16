@@ -10,7 +10,7 @@ import json
 import os
 import re
 import sqlite3
-from flask import Blueprint, request, jsonify, redirect
+from flask import Blueprint, request, jsonify, redirect, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from utils.ai_helper import ask_gemini, extract_json_from_llm_response
 from utils.pdf_helper import extract_text_for_summary
@@ -405,8 +405,15 @@ def run_simulation():
             # even when sqlite3.connect() itself is what raises.
             conn_lex = None
             conn_sa  = None
+            # Resolve the vault DB via the app's configured ABSOLUTE path (the same
+            # one access._conn / agent_routes / auth_routes already use) instead of
+            # a CWD-relative 'instance/database.db'. A raw relative connect is
+            # resolved against the process CWD at request time; when that differs
+            # from the CWD the app was set up under (observed only on the CI runner,
+            # not locally), it points at an empty DB and every vault lookup 400s.
+            _vault_db = current_app.extensions.get('lpms_db_path') or os.path.join('instance', 'database.db')
             try:
-                conn_lex = sqlite3.connect(os.path.join('instance', 'database.db'))
+                conn_lex = sqlite3.connect(_vault_db)
                 c_lex = conn_lex.cursor()
 
                 # ── Pass 1: case_vault — title + doc_type fuzzy match ─────
@@ -428,7 +435,7 @@ def run_simulation():
 
                 # ── Pass 2: uploaded file chunks ──────────────────────────
                 if not document_content and ref_pattern:
-                    sa_db = os.path.join('instance', 'database.db')
+                    sa_db = _vault_db
                     if os.path.exists(sa_db):
                         conn_sa = sqlite3.connect(sa_db)
                         c_sa = conn_sa.cursor()
