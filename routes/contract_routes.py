@@ -91,6 +91,14 @@ def _load_job(job_id):
     job = get_local_job(job_id) or LOCAL_JOBS.get(job_id)
     if not job or job.get("status") in ("complete", "failed"):
         return job
+    if job.get("celery"):
+        # A Celery job is tracked by its AsyncResult, not a local heartbeat or
+        # a gunicorn worker PID (worker_pid is always None for these — the task
+        # runs in a separate Celery process). Applying the PID/staleness
+        # heuristics below would wrongly declare an in-flight Celery analysis
+        # "restarted". Leave the record untouched; analysis_status/stream
+        # reconcile it from the AsyncResult.
+        return job
     now = time.time()
     created = job.get("created_at") or now
     beat = job.get("updated_at") or created
@@ -710,7 +718,7 @@ def analyze():
             _oid = None
         if _oid is not None:
             try:
-                save_local_job(task.id, {"job_id": task.id, "user_id": _oid, "status": "processing", "celery": True})
+                save_local_job(task.id, {"job_id": task.id, "user_id": _oid, "status": "processing", "celery": True, "created_at": time.time(), "updated_at": time.time()})
             except Exception:
                 pass
         return jsonify({"job_id": task.id, "status_url": f"/api/contract/stream/{task.id}"}), 202
@@ -1288,7 +1296,37 @@ def list_active_analyses():
             # it to 'failed' NOW so it shows as a real failed row instead
             # of a ghost stuck at 2% forever, or vanishing entirely.
             if status == "processing":
-                if job.get("worker_pid") == _os.getpid():
+                if job.get("celery"):
+                    # Celery jobs run in a separate worker process, so
+                    # worker_pid is always None and the gunicorn-PID orphan
+                    # heuristic below would wrongly flip EVERY in-flight Celery
+                    # analysis to "restarted" (that is exactly the bug where a
+                    # job that succeeded on the worker showed as failed in the
+                    # UI). Trust the Celery AsyncResult for the real state.
+                    try:
+                        from flask import current_app as _ca2
+                        from celery.result import AsyncResult as _AR
+                        _cel = _ca2.extensions.get("celery")
+                        _res = _AR(jid, app=_cel) if _cel else None
+                        _state = _res.state if _res is not None else "PENDING"
+                        if _state == "SUCCESS":
+                            job = update_job(jid, status="complete", progress=100,
+                                             stage="Complete", results=_res.result,
+                                             result=_res.result, error=None)
+                        elif _state == "FAILURE":
+                            job = _fail_job(jid, message="The analysis could not be completed. Please try again.")
+                        else:
+                            # Still queued or running on a worker — surface it as
+                            # an active analysis, never as a restart failure.
+                            out.append(_row(jid, job))
+                            seen.add(jid)
+                            continue
+                    except Exception:
+                        # Can't reach Celery right now — leave the record as-is
+                        # rather than fabricating a restart; the status/stream
+                        # endpoints reconcile it from the AsyncResult.
+                        continue
+                elif job.get("worker_pid") == _os.getpid():
                     # Belongs to this process but isn't live — _load_job
                     # applies the stall/restart heuristics.
                     job = _load_job(jid) or job

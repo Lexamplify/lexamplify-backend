@@ -18,6 +18,7 @@ import HelpButton from '../components/onboarding/HelpButton.jsx';
 import EndTourPopup from '../components/onboarding/EndTourPopup.jsx';
 import ImpersonationBanner from '../components/ImpersonationBanner.jsx';
 import UpgradeModal from '../components/UpgradeModal.jsx';
+import AutoDemo from '../components/demo/AutoDemo.jsx';
 
 const fire = (name) => window.dispatchEvent(new Event(name));
 
@@ -302,6 +303,7 @@ export default function Shell() {
       <FeatureTour />
       <HelpButton />
       <EndTourPopup visible={showEndPopup} onClose={() => setShowEndPopup(false)} />
+      <AutoDemo />
     </div>
   );
 }
