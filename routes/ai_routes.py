@@ -434,28 +434,39 @@ def run_simulation():
                         document_content = row[0].strip()
 
                 # ── Pass 2: uploaded file chunks ──────────────────────────
+                # Pass 2 touches the `documents` / `document_chunks` tables, which
+                # can be absent in the DB that _vault_db resolves to on some runners
+                # even when case_vault (Pass 1) is present — a schema divergence.
+                # It MUST have its own try/except: without it, an error here jumps
+                # to the outer handler and SKIPS Pass 3 (the owner's most-recent
+                # fallback), wrongly 400-ing a user who does have an own document.
+                # A failed fallback pass must never abort the passes after it.
                 if not document_content and ref_pattern:
-                    sa_db = _vault_db
-                    if os.path.exists(sa_db):
-                        conn_sa = sqlite3.connect(sa_db)
-                        c_sa = conn_sa.cursor()
-                        c_sa.execute(
-                            "SELECT id FROM documents "
-                            "WHERE user_id = ? AND LOWER(filename) LIKE LOWER(?) "
-                            "ORDER BY created_at DESC LIMIT 1",
-                            (user_id_int, ref_pattern)
-                        )
-                        doc_row = c_sa.fetchone()
-                        if doc_row:
-                            c_lex.execute(
-                                "SELECT chunk_text FROM document_chunks "
-                                "WHERE user_id = ? AND document_id = ? "
-                                "ORDER BY chunk_index ASC",
-                                (user_id_int, doc_row[0])
+                    try:
+                        sa_db = _vault_db
+                        if os.path.exists(sa_db):
+                            conn_sa = sqlite3.connect(sa_db)
+                            c_sa = conn_sa.cursor()
+                            c_sa.execute(
+                                "SELECT id FROM documents "
+                                "WHERE user_id = ? AND LOWER(filename) LIKE LOWER(?) "
+                                "ORDER BY created_at DESC LIMIT 1",
+                                (user_id_int, ref_pattern)
                             )
-                            document_content = '\n'.join(
-                                r[0] for r in c_lex.fetchall()
-                            ).strip()
+                            doc_row = c_sa.fetchone()
+                            if doc_row:
+                                c_lex.execute(
+                                    "SELECT chunk_text FROM document_chunks "
+                                    "WHERE user_id = ? AND document_id = ? "
+                                    "ORDER BY chunk_index ASC",
+                                    (user_id_int, doc_row[0])
+                                )
+                                document_content = '\n'.join(
+                                    r[0] for r in c_lex.fetchall()
+                                ).strip()
+                    except Exception as _pass2_err:
+                        # Non-fatal: fall through to Pass 3.
+                        print(f"[Simulate Vault Lookup Pass 2]: {_pass2_err}")
 
                 # ── Pass 3: most-recent vault doc (empty-reference fallback) ─
                 # Scoped to this user's own documents only — this fallback must not
