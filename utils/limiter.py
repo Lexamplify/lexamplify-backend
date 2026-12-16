@@ -63,6 +63,7 @@ def _global_rate_exempt():
         p == "/api/ping"
         or p.startswith("/api/subscription/callback/")
         or p == "/api/subscription/webhook"
-        or p == "/api/track/visit"
         or p.startswith("/internal/")
     )
+    # NOTE: /api/track/visit is intentionally NOT exempt — it now carries its
+    # own @limiter.limit (20/min, 300/hr) to blunt anonymous write-floods.

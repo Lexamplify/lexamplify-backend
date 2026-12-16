@@ -19,6 +19,7 @@ import logging
 from flask import Blueprint, request, jsonify
 
 import utils.access as _access
+from utils.limiter import limiter
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ def _client_ip() -> str:
 
 
 @track_bp.route("/api/track/visit", methods=["POST"])
+@limiter.limit("20 per minute; 300 per hour")
 def track_visit():
     try:
         d = request.get_json(silent=True) or {}
@@ -61,8 +63,10 @@ def track_visit():
 
         ua = request.headers.get("User-Agent", "")
         ip = _client_ip()
-        salt = os.environ.get("VISITOR_IP_SALT", "lex-visitor-salt")
-        ip_hash = hashlib.sha256((ip + salt).encode("utf-8")).hexdigest()[:32] if ip else None
+        # Fail-closed: without a configured salt we do NOT store a weakly-salted
+        # (de-anonymizable) IP hash — we store nothing for the IP instead.
+        salt = os.environ.get("VISITOR_IP_SALT", "")
+        ip_hash = hashlib.sha256((ip + salt).encode("utf-8")).hexdigest()[:32] if (ip and salt) else None
 
         # Best-effort: attach user_id only if a valid session rides along.
         uid = None

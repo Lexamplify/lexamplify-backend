@@ -114,8 +114,10 @@ def _verify_svix(raw_body, headers):
     """
     secret = os.getenv("RESEND_WEBHOOK_SECRET", "")
     if not secret:
-        print("[resend-webhook] RESEND_WEBHOOK_SECRET not set — accepting UNVERIFIED (dev mode).")
-        return True
+        # Fail-closed: with no configured secret we cannot verify authenticity,
+        # so reject — otherwise anyone could forge engagement/unsubscribe events.
+        print("[resend-webhook] RESEND_WEBHOOK_SECRET not set — REJECTING (fail-closed).")
+        return False
     svix_id = headers.get("svix-id") or headers.get("webhook-id")
     svix_ts = headers.get("svix-timestamp") or headers.get("webhook-timestamp")
     svix_sig = headers.get("svix-signature") or headers.get("webhook-signature")
