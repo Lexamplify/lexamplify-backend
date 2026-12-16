@@ -25,6 +25,9 @@ import './store/useSettings.js'; // applies saved theme/layout on load
 // an expired access cookie via /api/auth/refresh. Must be imported BEFORE
 // any component kicks off its first network call.
 import './utils/authFetch.js';
+// Google Analytics 4 / GTM loader — env-driven (VITE_GTM_ID / VITE_GA_MEASUREMENT_ID),
+// no-op when unset. Loaded early so pageview + funnel events are captured.
+import './utils/analytics.js';
 import App from './App.jsx';
 import { ClerkProvider } from '@clerk/clerk-react';
 

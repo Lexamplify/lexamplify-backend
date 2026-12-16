@@ -203,7 +203,13 @@ class Env:
                     if not m:
                         raise ApiError("Set up your practice first, or ask your Senior Advocate to add you.", 403, code="NO_FIRM")
                     st = L.firm_settings(c, m["firm_id"])
-                    g.lpms_member, g.lpms_settings, g.lpms_perms = m, st, L.permissions(m, st)
+                    # A custom role may override individual capabilities and the
+                    # case scope. member['_case_scope'] is read by case_visible_sql
+                    # and case_write_level; the perm overrides fold into g.lpms_perms.
+                    _ov, _scope = L.role_overrides(c, m["firm_id"], m.get("custom_role_id"))
+                    if _scope:
+                        m["_case_scope"] = _scope
+                    g.lpms_member, g.lpms_settings, g.lpms_perms = m, st, L.permissions(m, st, _ov)
                     if st.get("ip_enabled") and not L.ip_allowed(env.ip(), st.get("ip_allow")):
                         if not (exempt_ip or (settings_route and m["role"] == "senior")):
                             raise ApiError("This network is not on your firm's list of allowed addresses.", 403, code="IP_BLOCKED", ip=env.ip())

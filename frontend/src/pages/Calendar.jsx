@@ -123,21 +123,19 @@ export default function Calendar() {
     setLoading(true);
     setError(null);
     try {
-      const [evRes, caseRes] = await Promise.all([
-        fetch(`${API_BASE}/api/calendar/all-workspace-events`, { credentials: 'include' }),
-        fetch(`${API_BASE}/api/practice/cases?per_page=100&sort=next_hearing`, { credentials: 'include' }),
-      ]);
-      if (evRes.status === 401 || caseRes.status === 401) {
+      // Hearings now arrive from the calendar endpoint itself (the backend
+      // unions lpms_hearings), so we no longer synthesise them from the cases
+      // list — that only ever surfaced each case's single next *future* hearing
+      // and hard-coded every one as the current client.
+      const evRes = await fetch(`${API_BASE}/api/calendar/all-workspace-events`, { credentials: 'include' });
+      if (evRes.status === 401) {
         throw new Error('Your session has expired. Please sign in again.');
       }
 
       const evData = evRes.ok ? await evRes.json().catch(() => ({})) : {};
-      const caseData = caseRes.ok ? await caseRes.json().catch(() => ({})) : {};
 
       const rawEvents = Array.isArray(evData.events) ? evData.events
         : Array.isArray(evData) ? evData : [];
-      const rawCases = Array.isArray(caseData.cases) ? caseData.cases
-        : Array.isArray(caseData) ? caseData : [];
 
       // Normalize calendar events.
       const fromEvents = rawEvents
@@ -161,29 +159,7 @@ export default function Calendar() {
         })
         .filter(Boolean);
 
-      // A case with a next_hearing is a calendar entry (like Today.jsx treats it).
-      const fromHearings = rawCases
-        .filter((c) => c && !c.closed && c.next_hearing)
-        .map((c) => {
-          const d = parseDateOnly(c.next_hearing);
-          if (!d) return null;
-          const meta = [c.court, c.case_no].filter(Boolean).join(' · ') || 'Hearing';
-          return {
-            date: d,
-            time: '',
-            title: c.title || 'Matter',
-            meta,
-            tone: 'warn',
-            type: 'hearing',
-            source: 'hearing',
-            related_case_id: c.id || null,
-            isCurrent: true,
-            workspaceName: '',
-          };
-        })
-        .filter(Boolean);
-
-      setEvents([...fromEvents, ...fromHearings]);
+      setEvents(fromEvents);
     } catch (err) {
       setError(err.message || 'Failed to load calendar.');
     } finally {

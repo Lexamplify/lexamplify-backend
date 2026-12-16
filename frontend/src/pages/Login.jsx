@@ -98,7 +98,13 @@ export default function Login() {
         );
       }
       await refreshSession();
-      navigate('/', { replace: true });
+      // Return visitors who came from the public pricing page straight to checkout.
+      let next = '/';
+      try {
+        const n = sessionStorage.getItem('lex_postauth');
+        if (n) { sessionStorage.removeItem('lex_postauth'); next = n; }
+      } catch { /* noop */ }
+      navigate(next, { replace: true });
     } catch (err) {
       setError(err.message || 'Could not sign in. Please try again.');
     } finally {

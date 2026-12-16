@@ -85,8 +85,7 @@ export default function OnboardingWizard() {
   // Reading
   const [fontType, setFontType] = useState(ob?.reading_type || 'serif');
   const [fontText, setFontText] = useState(ob?.reading_text || 'md');
-  // Matter + plan
-  const [matter, setMatter] = useState(ob?.first_matter || '');
+  // Plan
   const [plan, setPlan] = useState(ob?.plan_interest || 'free');
   // Invites
   const [email, setEmail] = useState('');
@@ -152,7 +151,7 @@ export default function OnboardingWizard() {
       first_name: firstName.trim(), last_name: lastName.trim(), country, phone: phone.trim(),
       persona, practice_type: ptype, practice_areas: areas, use_cases: uses,
       reading_type: fontType, reading_text: fontText,
-      first_matter: matter.trim(), plan_interest: plan,
+      plan_interest: plan,
     });
     // Invites
     let report = { sent: 0, failed: [] };
@@ -172,6 +171,11 @@ export default function OnboardingWizard() {
   };
 
   if (done) {
+    // Dismiss the overlay BEFORE navigating — completeWizard() already flipped
+    // showWizard off, so clearing `done` unmounts this full-screen overlay and
+    // reveals the destination. Without this the overlay stays on top and the
+    // page looks frozen (nothing appears to happen on click).
+    const leave = (to) => { setDone(false); navigate(to); };
     return (
       <div className="obw-overlay">
         <div className="obw-top">
@@ -182,7 +186,7 @@ export default function OnboardingWizard() {
           <div className="obw-card obw-card--center">
             <div className="obw-done-mark">✓</div>
             <h1 className="obw-h1">You’re all set.</h1>
-            <p className="obw-sub"><strong>{firm || 'Your practice'}</strong> is ready. {matter.trim() ? <>Next, open your first matter “{matter.trim()}”.</> : <>Next, create your first matter or add a client from the hub.</>}</p>
+            <p className="obw-sub">Your workspace is ready. Jump in and create your first matter or add a client whenever you like.</p>
             {inviteReport && inviteReport.sent > 0 && (
               <div className="obw-note obw-note--ok">{inviteReport.sent} invite{inviteReport.sent > 1 ? 's' : ''} sent. They’ll join when they sign in with their email.</div>
             )}
@@ -193,10 +197,7 @@ export default function OnboardingWizard() {
               </div>
             )}
             <div className="obw-actions">
-              {matter.trim()
-                ? <button className="obw-btn" onClick={() => navigate('/matters')}>Create “{matter.trim()}” →</button>
-                : <button className="obw-btn" onClick={() => navigate('/start')}>Go to my workspace →</button>}
-              {matter.trim() && <button className="obw-link" onClick={() => navigate('/start')}>Skip for now</button>}
+              <button className="obw-btn" onClick={() => leave('/start')}>Go to my workspace →</button>
             </div>
           </div>
         </div>
@@ -304,15 +305,6 @@ export default function OnboardingWizard() {
                 <p className="obw-preview-text">The appellant contends that the High Court erred in holding the arbitration clause inoperative merely because the agreement was insufficiently stamped.</p>
                 <div className="obw-hint">Applies wherever you read long text — answers, chats and contracts.</div>
               </div>
-            </div>
-          </section>
-
-          {/* First matter */}
-          <section className="obw-section">
-            <div className="obw-section-h">Your first matter <span className="obw-opt">(optional)</span></div>
-            <div className="obw-field">
-              <input className="obw-input" value={matter} onChange={(e) => setMatter(e.target.value)} placeholder="e.g. Sharma v. State of Maharashtra" maxLength={120} />
-              <div className="obw-hint">Name the first case you want to open. We’ll take you there to finish creating it.</div>
             </div>
           </section>
 

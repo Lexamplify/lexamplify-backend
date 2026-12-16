@@ -387,7 +387,8 @@ function BillingSection({ user }) {
   const usage = data?.usage || {};
   const fmtLimit = (v) => (v == null ? 'Unlimited' : v);
 
-  const contact = () => { window.location.href = 'mailto:hello@lexamplify.com?subject=LexAmplify%20plan%20upgrade'; };
+  // Route all upgrade/switch CTAs to the live Billing page (plans + UPI AutoPay checkout).
+  const contact = () => { window.location.hash = '#/billing'; };
 
   return (
     <div style={{ padding: '8px 0 24px' }}>
@@ -460,7 +461,7 @@ function BillingSection({ user }) {
       </div>
 
       <div className="lx-muted" style={{ marginTop: 16, fontSize: 12.5 }}>
-        Plans are set up by our team — tell us which one you’d like at <a href="mailto:hello@lexamplify.com" style={{ color: 'var(--accent)' }}>hello@lexamplify.com</a> and we’ll switch you over.
+        Manage your plan, pay securely and set up UPI AutoPay on the <a href="#/billing" style={{ color: 'var(--accent)' }}>Billing page</a>. Questions? Email <a href="mailto:hello@lexamplify.com" style={{ color: 'var(--accent)' }}>hello@lexamplify.com</a>.
       </div>
     </div>
   );

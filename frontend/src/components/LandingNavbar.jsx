@@ -127,7 +127,7 @@ const navStyles = `
 const NAV_LINKS = [
   { label: 'Solutions', href: '#features' },
   { label: 'Security',  href: '#security'  },
-  { label: 'Pricing',   href: '#pricing'   },
+  { label: 'Pricing',   to: '/pricing'     },
   { label: 'Blog',      href: '#blog'      },
   { label: 'About',     href: '#about'     },
 ];
@@ -145,8 +145,10 @@ export default function LandingNavbar() {
         </Link>
 
         <nav className="lex-landing-nav__menu" aria-label="Primary">
-          {NAV_LINKS.map(({ label, href }) => (
-            <a key={label} href={href} className="lex-landing-nav__link">{label}</a>
+          {NAV_LINKS.map(({ label, href, to }) => (
+            to
+              ? <Link key={label} to={to} className="lex-landing-nav__link">{label}</Link>
+              : <a key={label} href={href} className="lex-landing-nav__link">{label}</a>
           ))}
         </nav>
 

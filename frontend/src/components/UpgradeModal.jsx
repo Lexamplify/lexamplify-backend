@@ -31,7 +31,7 @@ export default function UpgradeModal() {
 
   const goBilling = () => {
     setInfo(null);
-    window.location.hash = '#/settings#billing';
+    window.location.hash = '#/billing';
   };
 
   return (

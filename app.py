@@ -416,6 +416,11 @@ def format_case_title(filename):
         clean_name = clean_name[:-len('.pdf')]
 
     parts = clean_name.split('_')
+    # worker.py case_ids encode the Supreme Court Reports citation:
+    # YEAR_VOLUME_STARTPAGE_ENDPAGE -> '[YEAR] VOL SCR STARTPAGE' (a real,
+    # verifiable citation an advocate can cite) rather than a raw database id.
+    if len(parts) >= 3 and all(x.isdigit() for x in parts[:3]):
+        return f"Supreme Court of India \u00b7 [{parts[0]}] {parts[1]} SCR {parts[2]}"
     year = parts[0] if parts and parts[0] else "Unknown"
     return f"Supreme Court Judgment ({year}) - {clean_name}"
 
@@ -1354,6 +1359,18 @@ def create_app():
         app.logger.warning(f"init_db() raw-sqlite bootstrap skipped: {e}")
     init_sqlite_db()
 
+    # Subscription / PayU-mandate / payment ledger (LexAmplify's own billing).
+    try:
+        from utils.access import _conn as _sub_conn
+        from utils.subscription_schema import bootstrap_subscription_schema
+        _sc = _sub_conn()
+        try:
+            bootstrap_subscription_schema(_sc)
+        finally:
+            _sc.close()
+    except Exception as e:
+        app.logger.warning(f"subscription schema bootstrap skipped: {e}")
+
     # ── Document Hub (/api/dms) ─────────────────────────────────────────
     # Bulk import, OCR, full-text search, classification and review for thousands of documents. It shares
     # this app's database file, login and vault sharing rules (the _dms_* helpers above). A problem
@@ -1532,6 +1549,14 @@ def create_app():
     app.register_blueprint(letterhead_bp)
     app.register_blueprint(clause_bp)
 
+    try:
+        from routes.subscription_routes import subscription_bp
+        from routes.admin_subscription_routes import admin_subscription_bp
+        app.register_blueprint(subscription_bp)
+        app.register_blueprint(admin_subscription_bp)
+    except Exception as _sub_e:
+        app.logger.warning(f"subscription blueprints not registered: {_sub_e}")
+
     # Workspaces (Phase 2 of workspaces-refactor). Gated by WORKSPACES_ENABLED
     # so the branch stays mergeable even while partially built. The models are
     # always imported so db.create_all() builds the two tables either way —
@@ -1619,6 +1644,8 @@ def create_app():
     app.register_blueprint(health_bp)  # /api/ping, /api/status
     from routes.demo_routes import demo_bp
     app.register_blueprint(demo_bp)  # /api/demo-requests (public "Book a demo" form)
+    from routes.track_routes import track_bp
+    app.register_blueprint(track_bp)  # /api/track/visit (public anonymous funnel capture)
     from routes.admin_routes import admin_bp
     app.register_blueprint(admin_bp)  # /api/admin/* (operator console; each route @admin_required)
     from routes.marketing_routes import marketing_bp
@@ -1907,7 +1934,12 @@ def create_app():
     # no session, so they are exempt from the JWT gate (they fail closed on a
     # bad/missing token themselves).
     _PUBLIC_API_EXACT = {"/api/ping", "/api/admin/sync-court-data", "/api/admin/daily-refresh",
-                         "/api/demo-requests"}
+                         "/api/demo-requests",
+                         "/api/track/visit",
+                         "/api/subscription/plans",
+                         "/api/subscription/callback/success",
+                         "/api/subscription/callback/failure",
+                         "/api/subscription/webhook"}
 
     @app.before_request
     def _require_sign_in_for_api():

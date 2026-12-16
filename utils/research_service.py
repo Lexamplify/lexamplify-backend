@@ -142,7 +142,14 @@ def retrieve(question: str) -> dict:
         if case_id not in ref_of:                      # one source card per case, however many chunks matched
             ref_of[case_id] = f"S{len(ref_of) + 1}"
             date = next((str(metadata[k]).strip()[:40] for k in _DATE_KEYS if metadata.get(k)), None)
-            sources.append({"case_id": case_id, "title": app_module.format_case_title(case_id), "year": metadata.get("year", ""),
+            # The index's `year` metadata is unreliable (often a constant volume/
+            # ingestion year that contradicts the year shown in the case title).
+            # Prefer the 4-digit year embedded at the start of the case_id — the
+            # same source format_case_title() uses — so the card is self-consistent;
+            # fall back to the metadata year only when the id carries none.
+            _first = str(case_id).split("_")[0].strip()
+            year = _first if (_first.isdigit() and len(_first) == 4) else str(metadata.get("year", "") or "")
+            sources.append({"case_id": case_id, "title": app_module.format_case_title(case_id), "year": year,
                             "snippet": text[:200], "ref": ref_of[case_id], "date": date})
         chunks.append((ref_of[case_id], text))
     return {"sources": sources, "chunks": chunks}

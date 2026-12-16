@@ -322,8 +322,17 @@ export const LEGAL_DOCS = {
         ],
       },
       {
+        id: 'auto-renewal',
+        heading: '3. Auto-renewal and UPI AutoPay',
+        body: [
+          'If you choose UPI AutoPay (a recurring e-mandate) at checkout, you authorise us, through our payment partner PayU, to automatically debit the plan fee from your selected UPI account at the start of each billing period until you cancel.',
+          'As required by RBI rules, you will receive a pre-debit notification at least 24 hours before each auto-debit, stating the amount and date. You can cancel auto-renewal at any time before the debit date from the Billing page, and you may also manage or revoke the mandate in your UPI app.',
+          'If an auto-debit fails (for example, insufficient balance or a revoked mandate), we may retry within the mandate limits and will notify you; if it cannot be collected, your plan will not renew and access to paid features ends when the current period expires.',
+        ],
+      },
+      {
         id: 'refunds',
-        heading: '3. Refunds',
+        heading: '4. Refunds',
         body: [
           'Subscription fees are generally non-refundable once a billing period has begun, except where required by law. If you believe you were charged in error, or there was a billing mistake on our side, contact us and we will review and correct it.',
           'Where we choose to issue a refund, it is processed to the original payment method within a reasonable period.',
@@ -331,21 +340,21 @@ export const LEGAL_DOCS = {
       },
       {
         id: 'trials',
-        heading: '4. Trials and comped access',
+        heading: '5. Trials and comped access',
         body: [
           'If you are on a free trial or complimentary access, no charge applies for that period. If you do not convert to a paid plan, access to paid features simply ends — there is nothing to cancel or refund.',
         ],
       },
       {
         id: 'changes',
-        heading: '5. Plan changes',
+        heading: '6. Plan changes',
         body: [
           'If you upgrade mid-period, the new plan applies going forward and any difference may be charged on a pro-rata basis. If you downgrade, the change usually takes effect at the start of the next billing period.',
         ],
       },
       {
         id: 'contact',
-        heading: '6. Contact',
+        heading: '7. Contact',
         body: [
           `For any billing, cancellation, or refund question, write to ${LEGAL_CONTACT} and we will help.`,
         ],

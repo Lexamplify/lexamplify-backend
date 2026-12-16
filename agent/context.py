@@ -72,7 +72,16 @@ def fetch(db_path, user_id, workspace_id):
         sig = f"You (the author / signatory) are {a['nm']}" + (f", {role}" if role else "")
         if a.get("firm_name"):
             sig += f", of {a['firm_name']}"
-        contact = [x for x in (a.get("email"), a.get("phone")) if x]
+        # A personal free-mail login address (gmail/yahoo/outlook…) is the
+        # account sign-in, not a professional contact, and must not be printed
+        # on a client's legal notice. A firm/chambers address (name@firm.com)
+        # is fine. Phone is kept regardless.
+        _email = (a.get("email") or "").strip()
+        _free = ("gmail.", "yahoo.", "outlook.", "hotmail.", "live.", "icloud.",
+                 "proton.", "protonmail.", "rediffmail.", "ymail.", "aol.")
+        _dom = _email.lower().split("@", 1)[1] if ("@" in _email) else ""
+        _pro_email = _email if (_dom and not any(d in _dom for d in _free)) else None
+        contact = [x for x in (_pro_email, a.get("phone")) if x]
         if contact:
             sig += f" ({'; '.join(contact)})"
         sig += (". When you draft a letter, notice, email or pleading, sign it with THESE real "

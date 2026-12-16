@@ -78,6 +78,81 @@ def save_calendar_events():
         return jsonify({"error": True, "message": "The events could not be saved. Please try again."}), 500
 
 
+def _firm_id_for_uid(conn, uid):
+    """Best-effort: the firm this user belongs to, for scoping matter hearings."""
+    try:
+        uid_q = int(uid) if str(uid).isdigit() else uid
+        r = conn.execute(
+            "SELECT firm_id FROM lpms_members WHERE user_id = ? AND active = 1 LIMIT 1",
+            (uid_q,),
+        ).fetchone()
+        if r is not None:
+            try:
+                return r['firm_id']
+            except Exception:
+                return r[0]
+    except Exception:
+        return None
+    return None
+
+
+def _matter_hearing_events(conn, uid, current_ws, ws_names=None, only_current_ws=False):
+    """Matter hearings (lpms_hearings) rendered as calendar-event dicts, so a
+    hearing recorded on a matter actually shows up on the Legal Calendar — it
+    used to live only on the matter's Hearings tab (lpms_hearings), while the
+    calendar read only calendar_events, so court dates silently never appeared.
+
+    Best-effort: ANY failure returns what we have and never breaks the calendar.
+    Events are read-only; their id is prefixed 'h' so the calendar DELETE path
+    (which keys on an integer PK) cannot touch a hearing owned by the matter."""
+    out = []
+    try:
+        firm_id = _firm_id_for_uid(conn, uid)
+        if firm_id is None:
+            return out
+        rows = conn.execute(
+            "SELECT h.id AS hid, h.hearing_date AS hdate, h.hearing_time AS htime, "
+            "       h.court AS hcourt, h.purpose AS hpurpose, h.status AS hstatus, "
+            "       ca.id AS cid, ca.title AS ctitle, ca.court AS ccourt, "
+            "       ca.workspace_id AS cws "
+            "FROM lpms_hearings h JOIN lpms_cases ca ON ca.id = h.case_id "
+            "WHERE h.firm_id = ? ORDER BY h.hearing_date ASC",
+            (firm_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                ws_id = row['cws']
+            except Exception:
+                ws_id = None
+            if only_current_ws and current_ws is not None and ws_id is not None and ws_id != current_ws:
+                continue
+            hdate = str(row['hdate'] or '')[:10]
+            if not hdate:
+                continue
+            htime = str(row['htime'] or '').strip()
+            ev_date = f"{hdate}T{htime}" if (htime and ':' in htime) else hdate
+            title = row['ctitle'] or 'Matter'
+            if row['hpurpose']:
+                title = f"{title} — {row['hpurpose']}"
+            out.append({
+                "id": f"h{row['hid']}",
+                "event_date": ev_date,
+                "event_type": "hearing",
+                "title": title,
+                "related_case_id": (str(row['cid']) if row['cid'] is not None else None),
+                "location": (row['hcourt'] or row['ccourt'] or ""),
+                "opposing_counsel": None,
+                "workspace_id": ws_id,
+                "workspace_name": (ws_names or {}).get(ws_id, "") if ws_id else "",
+                "is_current_workspace": (ws_id == current_ws) if current_ws is not None else True,
+                "source": "matter_hearing",
+                "read_only": True,
+            })
+    except Exception:
+        return out
+    return out
+
+
 @calendar_bp.route('/api/calendar/events', methods=['GET'])
 def get_calendar_events_all():
     import app as app_module
@@ -106,6 +181,8 @@ def get_calendar_events_all():
             )
         rows = c.fetchall()
         dict_rows = [dict(row) for row in rows]
+        # Union matter hearings (lpms_hearings) scoped to the active workspace.
+        dict_rows += _matter_hearing_events(conn, tenancy.current_uid(), _ws, only_current_ws=True)
         return jsonify({"events": dict_rows}), 200
     except Exception as e:
         current_app.logger.error(f"calendar list failed: {e}")
@@ -153,6 +230,8 @@ def get_all_workspace_events():
             d['is_current_workspace'] = (ws_id == current_ws) if current_ws is not None else True
             events.append(d)
 
+        # Union every matter hearing (all workspaces), classified current vs other client.
+        events += _matter_hearing_events(conn, uid, current_ws, ws_names=ws_names)
         return jsonify({"events": events}), 200
     except Exception as e:
         current_app.logger.error(f"all-workspace calendar failed: {e}")

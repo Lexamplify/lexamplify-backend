@@ -109,6 +109,23 @@ export default function UnfilledFieldsPanel({ variables, editor, bridge, onNotif
   const pending = variables.filter((v) => !applied[v.token]);
   const filledCount = variables.length - pending.length;
 
+  // A blank document has zero placeholders too — never mistake "empty" for
+  // "ready". Prefer the editor's own plain-text (bridge.text()/editor.getText())
+  // so we don't count the WordCraft HTML scaffold's <style> CSS as content;
+  // fall back to a stripped-HTML read only if neither is available.
+  let docText = '';
+  try {
+    if (bridge && typeof bridge.text === 'function') docText = bridge.text() || '';
+    else if (editor && typeof editor.getText === 'function') docText = editor.getText() || '';
+    else docText = (getHtml() || '')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;|&#160;/g, ' ');
+  } catch { docText = ''; }
+  docText = docText.replace(/\s+/g, ' ').trim();
+  const docEmpty = docText.length < 8;
+
   return (
     <div className="ufp">
       <style>{CSS}</style>
@@ -116,17 +133,26 @@ export default function UnfilledFieldsPanel({ variables, editor, bridge, onNotif
         <div className="ufp-head-title">Unfilled Fields</div>
         <div className="ufp-head-sub">
           {variables.length === 0
-            ? 'No placeholders in this draft.'
+            ? (docEmpty ? 'This draft is still empty.' : 'No placeholders left to fill.')
             : `${filledCount} of ${variables.length} filled`}
         </div>
       </div>
 
       <div className="ufp-list">
         {variables.length === 0 ? (
-          <div className="ufp-empty">
-            <CheckCircle2 size={28} />
-            All fields are filled — this draft is ready.
-          </div>
+          docEmpty ? (
+            <div className="ufp-empty">
+              <Sparkles size={28} />
+              This draft is empty. Ask the assistant on the right to draft it
+              (for example, “Draft a legal notice for recovery of rent arrears”),
+              or start typing in the document.
+            </div>
+          ) : (
+            <div className="ufp-empty">
+              <CheckCircle2 size={28} />
+              No placeholders left to fill. Read the draft through before you file it.
+            </div>
+          )
         ) : (
           variables.map(({ token, count }) => (
             <div key={token} className={`ufp-card ${applied[token] ? 'filled' : ''}`}>

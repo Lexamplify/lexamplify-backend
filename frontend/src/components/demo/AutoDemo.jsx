@@ -219,8 +219,10 @@ function makeDriver(ctl, navigate) {
   };
 
   const go = async (path, settle = 2600) => {
+    guard();                                   // never navigate a cancelled run
     const link = all(`a[href="#${path}"]`).find(visible);
     if (link) await cursorTo(link);
+    guard();                                   // re-check after the cursor delay
     navigate(path);
     await sleep(settle);
   };
@@ -429,13 +431,14 @@ export default function AutoDemo() {
   // Clean up overlay if the component unmounts mid-run.
   useEffect(() => () => { ctlRef.current.cancelled = true; window.__lxDemoRunning = false; removeOverlay(); }, []);
 
-  // Auto-start: forced (?demo=1) always; demo account once per session on /start.
+  // Auto-start ONLY when explicitly forced via ?demo=1 (for recorded/presented
+  // walkthroughs). The demo account no longer auto-plays on /start — an
+  // unprompted 14-stage tour that navigates the app and types into the
+  // assistant hijacks real work and clutters the account. Use the always-on
+  // "Play live demo" button to start it on demand instead.
   useEffect(() => {
     if (!enabled || running) return undefined;
-    let ran = false;
-    try { ran = sessionStorage.getItem(SESSION_KEY) === '1'; } catch { /* ignore */ }
-    const onStart = window.location.hash === '' || /#\/start\b/.test(window.location.hash) || window.location.hash === '#/';
-    if (forced || (isDemoAccount && onStart && !ran)) {
+    if (forced) {
       const t = setTimeout(() => {
         try { sessionStorage.setItem(SESSION_KEY, '1'); } catch { /* ignore */ }
         start();

@@ -169,7 +169,13 @@ def create_vault_workspace_blueprint(deps):
             drafts = 0
             week = 0
             for r in docs:
-                if (r["created_at"] or "") >= cutoff:
+                # created_at may come back as a datetime (some rows) or a string
+                # (others); normalise to the same 'YYYY-MM-DD HH:MM:SS' shape as
+                # cutoff so the comparison never raises TypeError (datetime >= str).
+                _ca = r["created_at"]
+                if hasattr(_ca, "strftime"):
+                    _ca = _ca.strftime("%Y-%m-%d %H:%M:%S")
+                if (_ca or "") >= cutoff:
                     week += 1
                 cl = (r["doc_class"] or "").strip()
                 if cl and cl.lower() not in ("unclassified", "other", "unknown"):
@@ -213,6 +219,11 @@ def create_vault_workspace_blueprint(deps):
             return jsonify(out), 200
         except Exception as exc:
             log(f"vault overview failed: {exc}")
+            try:
+                from flask import current_app
+                current_app.logger.exception("vault overview failed")
+            except Exception:
+                pass
             return err("Could not load the vault overview.", 500)
         finally:
             c.close()

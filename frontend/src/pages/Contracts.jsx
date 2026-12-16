@@ -11,9 +11,26 @@ function csrf() {
 }
 
 function fmtWhen(iso) {
-  if (!iso) return '';
-  // SQLite CURRENT_TIMESTAMP returns 'YYYY-MM-DD HH:MM:SS' in UTC. Treat as UTC.
-  const t = new Date(/Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : String(iso).replace(' ', 'T') + 'Z').getTime();
+  if (iso == null || iso === '') return '';
+  let t;
+  if (typeof iso === 'number' || /^\d+(\.\d+)?$/.test(String(iso))) {
+    // Epoch timestamp (optimistic rows store created_at as Unix SECONDS,
+    // e.g. Date.now()/1000). 10-digit = seconds, 13-digit = ms.
+    const n = Number(iso);
+    t = n < 1e12 ? n * 1000 : n;
+  } else {
+    const s = String(iso).trim();
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s) && !/[zZ]|[+-]\d\d:?\d\d$/.test(s)) {
+      // SQLite CURRENT_TIMESTAMP 'YYYY-MM-DD HH:MM:SS' is UTC with no zone —
+      // make the zone explicit so it is not read as local time.
+      t = new Date(s.replace(' ', 'T') + 'Z').getTime();
+    } else {
+      // Everything else JS Date parses natively: the API's RFC-2822/HTTP date
+      // ('Wed, 02 Dec 2026 12:34:11 GMT') and ISO strings that carry a zone.
+      t = new Date(s).getTime();
+    }
+  }
+  if (!Number.isFinite(t)) return '';   // never render "Invalid Date"
   const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
   if (mins < 2) return 'just now';
   if (mins < 60) return `${mins}m ago`;

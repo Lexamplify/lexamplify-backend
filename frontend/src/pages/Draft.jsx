@@ -5,6 +5,7 @@ import { useDocStore } from '../collab/useDocStore.js';
 import { getIdentity } from '../collab/identity.js';
 import ShareToCaseModal from '../components/collab/ShareToCaseModal.jsx';
 import { matchDocType } from '../utils/dictation.js';
+import { renderDraft, blocksToHtml } from '../services/draftApi.js';
 
 // Pull a plain-text label out of whatever shape the dispute-catalog entry uses.
 // Catalog entries can be strings OR objects with { label | text | fact | title | summary | stmt | ... }.
@@ -207,21 +208,22 @@ export default function Draft() {
     if (!tpl || starting) return;
     setStarting(true); setStartError('');
     try {
+      // Seed the new draft's facts with the active workspace's client
+      // details (name/address/email/phone). The lawyer never re-types
+      // their own client's identity. These are DEFAULTS — once the
+      // draft is open, editing a field in the form overrides them.
+      const facts = {
+        ...wsPrefill,
+        // Chunk 3 — any sections the lawyer unchecked are passed so
+        // render() skips every block under those headings.
+        _excluded_sections: Object.keys(excludedSections).filter((k) => excludedSections[k]),
+      };
       const res = await fetch(`${API_BASE}/api/drafts/sessions`, {
         method: 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
-        // Seed the new draft's facts with the active workspace's client
-        // details (name/address/email/phone). The lawyer never re-types
-        // their own client's identity. These are DEFAULTS — once the
-        // draft is open, editing a field in the form overrides them.
         body: JSON.stringify({
           type: tpl,
-          facts: {
-            ...wsPrefill,
-            // Chunk 3 — any sections the lawyer unchecked are passed so
-            // render() skips every block under those headings.
-            _excluded_sections: Object.keys(excludedSections).filter((k) => excludedSections[k]),
-          },
+          facts,
           title: (title.trim() || selected?.short || undefined),
         }),
       });
@@ -280,6 +282,36 @@ export default function Draft() {
             },
           }));
         } catch { /* seed is best-effort — ignore and open the empty editor */ }
+      } else {
+        // Plain document type (no dispute/library source): render the type's
+        // template so the editor opens with a court-correct starting draft —
+        // headings + [placeholders] that the Fields panel lists and the
+        // "fields need attention" counter tracks — instead of a blank page.
+        // This is a deterministic template render, not an AI/LLM call.
+        try {
+          const rendered = await renderDraft(tpl, facts);
+          const seedHtml = blocksToHtml(rendered?.blocks || []);
+          if (seedHtml && seedHtml.trim()) {
+            const me = getIdentity();
+            useDocStore.setState((s) => ({
+              docs: {
+                ...s.docs,
+                [id]: {
+                  id: String(id),
+                  title: title.trim() || selected?.short || 'Draft',
+                  matter: '',
+                  type: selected?.short || 'Document',
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                  ownerId: me.id,
+                  members: [{ id: me.id, name: me.name, email: 'you@chambers.in', role: 'owner' }],
+                  linkRole: 'viewer',
+                  seedHtml,
+                },
+              },
+            }));
+          }
+        } catch { /* render is best-effort — fall back to the blank editor + AI assistant */ }
       }
       navigate('/draft/' + id, { state: seedPrompt ? { prompt: seedPrompt } : undefined });
     } catch (e) {

@@ -59,6 +59,7 @@ import Signup from './pages/Signup.jsx';
 import FeaturesPage from './pages/FeaturesPage.jsx';
 import HowPage from './pages/HowPage.jsx';
 import FaqPage from './pages/FaqPage.jsx';
+import Pricing from './pages/Pricing.jsx';
 // Brand-new GTM landing variations, served standalone at /v1 and /v2.
 const V1Landing = lazy(() => import('./pages/v1/V1Landing.jsx'));
 const V2Landing = lazy(() => import('./pages/v2/V2Landing.jsx'));
@@ -106,6 +107,8 @@ const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics.jsx'));
 const AdminSystem = lazy(() => import('./pages/admin/AdminSystem.jsx'));
 const AdminAudit = lazy(() => import('./pages/admin/AdminAudit.jsx'));
 const AdminAIUsage = lazy(() => import('./pages/admin/AdminAIUsage.jsx'));
+const AdminBilling = lazy(() => import('./pages/admin/AdminBilling.jsx'));
+const Billing = lazy(() => import('./pages/Billing.jsx'));
 const AdminOutreach = lazy(() => import('./pages/admin/OutreachCRM.jsx'));
 
 // Gate the whole shell behind a real session. While the cookie is being verified
@@ -155,6 +158,7 @@ export default function App() {
           <Route path="/features" element={<FeaturesPage />} />
           <Route path="/how" element={<HowPage />} />
           <Route path="/faq" element={<FaqPage />} />
+          <Route path="/pricing" element={<Pricing />} />
           <Route path="/v1" element={<Suspense fallback={null}><V1Landing /></Suspense>} />
           <Route path="/v2" element={<Suspense fallback={null}><V2Landing /></Suspense>} />
           {/* Legal (public) */}
@@ -168,6 +172,7 @@ export default function App() {
             <Route path="/admin/users/:id" element={<AdminUserDetail />} />
             <Route path="/admin/analytics" element={<AdminAnalytics />} />
             <Route path="/admin/ai-usage" element={<AdminAIUsage />} />
+            <Route path="/admin/billing" element={<AdminBilling />} />
             <Route path="/admin/outreach" element={<AdminOutreach />} />
             <Route path="/admin/system" element={<AdminSystem />} />
             <Route path="/admin/audit" element={<AdminAudit />} />
@@ -186,6 +191,7 @@ export default function App() {
             <Route path="/calendar" element={<Calendar />} />
             <Route path="/library" element={<Library />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/billing" element={<Billing />} />
             {/* Nav aliases to the luxury equivalents */}
             <Route path="/start" element={<Home />} />
             <Route path="/today" element={<Today />} />
