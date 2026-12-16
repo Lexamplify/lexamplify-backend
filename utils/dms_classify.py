@@ -49,6 +49,22 @@ CLASSES = {
             (r"\bin\s+the\s+result\b", 1, A), (r"\bequivalent\s+citation", 2, H), (r"\bheadnote\b", 2, H),
             (r"\bcivil\s+appeal\s+no", 1, H), (r"\bcriminal\s+appeal\s+no", 1, H), (r"\b(?:insc|scc|air\s+\d{4}\s+sc)\b", 1, A),
             (r"\bfor\s+the\s+(?:reasons|foregoing\s+reasons)\s+(?:stated|recorded)\s+above\b", 1, A),
+            # Early, first-page signals so long judgments (whose operative "appeal allowed" line sits past the
+            # 20k-char scan window) still classify as Judgment, not Unclassified/Order/Petition.
+            (r"\b(?:civil|criminal)\s+appellate\s+jurisdiction\b", 3, A),
+            (r"\breportable\b", 2, H), (r"\bnon[\s-]?reportable\b", 2, H),
+            (r"\bdelivered\s+the\s+(?:following\s+)?judg(?:e)?ment\b|\bjudg(?:e)?ment\s+of\s+the\s+court\s+was\s+delivered\b", 3, A),
+            (r"\bleave\s+granted\b", 3, A),
+            (r"\breserved\s+on\b[^\n]{0,60}\bpronounced\s+on\b", 2, A),
+            (r"\bthis\s+appeal\s+(?:arises\s+out\s+of|is\s+directed\s+against|has\s+been\s+preferred)\b", 2, A),
+            # A decided judgment records appearances for BOTH sides and narrates the bench's
+            # reasoning — a fresh petition does neither. These separate a judgment that quotes
+            # the pleadings from the pleading itself (which fires Petition/Order signals).
+            (r"\bfor\s+the\s+respondent[\(s\)]*\s*[:.]", 2, A), (r"\bfor\s+the\s+appellant[\(s\)]*\s*[:.]", 2, A),
+            (r"\bwe\s+have\s+heard\b|\bheard\s+(?:the\s+)?learned\s+(?:senior\s+)?counsel\s+(?:for|appearing)\b", 2, A),
+            (r"\bthe\s+(?:present|instant)\s+(?:appeal|petition|appeals)\b", 1, A),
+            (r"\b(?:appeal|petition|appeals|petitions)\s+(?:is|are|stands?)\s+(?:accordingly\s+)?(?:allowed|dismissed|disposed)\b", 2, A),
+            (r"\barising\s+out\s+of\s+(?:slp|special\s+leave)\b", 2, A),
             (r"^\s*(?:निर्णय|फैसला|निर्णय-पत्र)\s*:?\s*$", 3, H), (r"निर्णय\s+(?:सुनाया|पारित|घोषित)", 3, A), (r"(?:याचिका|अपील|वाद)\s+(?:स्वीकार|निरस्त|खारिज|डिक्री)", 3, A),
         ],
     },
@@ -59,7 +75,7 @@ CLASSES = {
             (r"\b(?:writ\s+petition|petition\s+under|plaint|memorandum\s+of\s+appeal|criminal\s+(?:original\s+)?petition|revision\s+petition|special\s+leave\s+petition|original\s+application)\b", 3, H),
             (r"\bprayer\b", 2, A), (r"\bcause\s+of\s+action\b", 2, A), (r"\bunder\s+article\s+2(?:26|27|32)\b", 2, A),
             (r"\bvalue\s+of\s+(?:the\s+)?suit\b", 2, A), (r"\bjurisdiction\b.*\bcourt\b", 1, A), (r"\bpetitioner\b", 1, H), (r"\bplaintiff\b", 1, H),
-            (r"\bwhat\s+is\s+the\s+relief\b", 0, A), (r"\bsynopsis\s+and\s+list\s+of\s+dates\b", 2, H),
+            (r"\bwhat\s+is\s+the\s+relief\b", 0, A), (r"\bsynopsis\s+and\s+list\s+of\s+dates\b", 2, H), (r"\bmemo(?:randum)?\s+of\s+parties\b", 3, H), (r"^\s*list\s+of\s+dates\b", 2, H),
             (r"(?:रिट\s+)?याचिका(?!कर्ता)", 3, H), (r"वाद\s*पत्र|परिवाद\s*पत्र", 3, H), (r"सविनय\s+निवेदन|प्रार्थना\s+है\s+कि", 2, A), (r"वाद\s+का\s+कारण", 2, A),
         ],
     },
@@ -166,9 +182,9 @@ CLASSES = {
     "Correspondence / Letter": {
         "folder": "04 · Correspondence",
         "rules": [
-            (r"\bdear\s+(?:sir|madam|mr|ms|mrs|shri|smt)\b", 3, H), (r"\byours\s+(?:faithfully|sincerely|truly)\b|\bwith\s+regards\b|\bregards\b", 2, A),
-            (r"^\s*(?:sub(?:ject)?|re|ref)\s*[:.-]", 2, H), (r"^\s*from:\s|^\s*to:\s|^\s*cc:\s", 2, H), (r"\bplease\s+find\s+(?:attached|enclosed)\b", 2, A),
-            (r"\bkindly\s+(?:acknowledge|confirm|let\s+us\s+know)\b", 2, A),
+            (r"\bdear\s+(?:sir|madam|mr\.?|ms\.?|mrs\.?|shri|smt|client|counsel|m/s|team)\b", 3, H), (r"\byours\s+(?:faithfully|sincerely|truly)\b|\bwith\s+regards\b|\bregards\b|\bbest\s+regards\b", 2, A),
+            (r"^\s*(?:sub(?:ject)?|re|ref)\s*[:.-]", 2, H), (r"^\s*from:\s|^\s*to:\s|^\s*cc:\s", 2, H), (r"\bplease\s+find\s+(?:attached|enclosed|herewith|the\s|our\s|a\s)\b", 2, A),
+            (r"\bkindly\s+(?:acknowledge|confirm|let\s+us\s+know)\b", 2, A), (r"\bfurther\s+to\s+(?:our|your|my|the)\b", 2, A), (r"\bupdate\s+(?:you\s+)?(?:on|regarding)\b", 1, A),
         ],
     },
     "Invoice / Fee Note": {
@@ -191,6 +207,7 @@ CLASSES = {
         "rules": [
             (r"^\s*(?:annexure|annexures|exhibit|ex\.)\s*[-:.]?\s*[a-z]{0,2}[-\s]?\d+\b", 3, H), (r"\bmarked\s+(?:as\s+)?ex(?:hibit|\.)\b", 3, A),
             (r"\bex\.?\s*[pdrc][-\s]?\d+\b", 2, A), (r"^\s*list\s+of\s+(?:documents|annexures|exhibits)\b", 3, H),
+            (r"^\s*index\s+of\s+(?:documents|annexures|exhibits)\b|\bindex\s+of\s+documents\b", 6, H), (r"^\s*annexure\b", 2, H),
         ],
     },
     "Legal Opinion / Research Note": {

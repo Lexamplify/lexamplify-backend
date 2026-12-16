@@ -249,7 +249,10 @@ def test_render_and_export_roundtrip_over_http(world):
     pdf = a.post("/api/drafts/export", json={"document": doc, "format": "pdf"})
     assert pdf.status_code == 200 and pdf.data[:5] == b"%PDF-"
     bad = a.post("/api/drafts/export", json={"document": {"blocks": "x"}, "format": "docx"})
-    assert bad.status_code == 400 and bad.get_json()["code"] == "BAD_DOCUMENT"
+    # A non-list `blocks` is treated as empty (no exportable content), so the
+    # endpoint returns NO_CONTENT — a clean, plain 400. (BAD_DOCUMENT is reserved
+    # for an actual exporter exception on otherwise-valid blocks.)
+    assert bad.status_code == 400 and bad.get_json()["code"] == "NO_CONTENT"
 
 
 def test_csrf_is_required_for_mutating_calls(world):
@@ -295,7 +298,8 @@ def test_bad_inputs_give_plain_errors(world):
     assert a.post("/api/drafts/render", json={"type": "notice_138", "facts": [1, 2]}).get_json()["code"] == "BAD_FACTS"
     assert a.post("/api/drafts/render", json={"type": "notice_138", "facts": {"x": {"value": [1]}}}).status_code == 400
     assert a.post("/api/drafts/extract", json={"type": "notice_138", "text": " "}).get_json()["code"] == "NO_TEXT"
-    assert a.post("/api/drafts/extract", json={"type": "notice_138", "text": "x" * 400_001}).status_code == 413
+    # Source cap was raised to MAX_SOURCE_CHARS (1,000,000); anything over it is 413.
+    assert a.post("/api/drafts/extract", json={"type": "notice_138", "text": "x" * 1_000_001}).status_code == 413
     assert a.post("/api/drafts/verify", json={"text": "x" * 200_001, "facts": {}}).status_code == 413
     r = a.post("/api/drafts/verify", json={"type": "notice_138", "facts": FACTS, "text": "Owes Rs. 9,99,999."})
     assert r.get_json()["unverified_count"] == 1

@@ -56,7 +56,7 @@ const styles = `
     --muted: #868C8E;
     --muted-2: #B3B8B9;
     --rule: #D2D5D4;
-    --accent: #B24A2E;
+    --accent: #937243;
     --accent-soft: #EFDCD1;
     --major: #9C7A2E;
     --major-soft: #F1E6C9;
@@ -78,7 +78,7 @@ const styles = `
     --muted: #727776;
     --muted-2: #494E4D;
     --rule: #333939;
-    --accent: #CC6B48;
+    --accent: #B08D57;
     --accent-soft: #3B281F;
     --major: #D9AD5C;
     --major-soft: #35301C;
@@ -553,14 +553,6 @@ export default function LegalForms({ showSaveBar } = {}) {
     navigate('/contract-analyzer', { state: { importedDocument: docHtml } });
   };
 
-  // Hand the filled form to the WordCraft editor as an editable document.
-  const handleOpenInEditor = () => {
-    if (!activeTemplate) return;
-    const docHtml = generateExportHtml(activeTemplate.preview, activeTemplate.fields, formValues, !!activeTemplate.dispute);
-    const text = docHtml.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n').replace(/<[^>]+>/g, '').trim();
-    navigate('/editor', { state: { openDraft: { html: docHtml, text, title: activeTemplate.title } } });
-  };
-
   const handleSaveAndExit = async () => {
     if (!activeTemplate) return;
     setSaving(true);
@@ -768,19 +760,6 @@ export default function LegalForms({ showSaveBar } = {}) {
               <path d="M5 21h14" />
             </svg>
             {downloading ? 'Preparing DOCX…' : 'Download DOCX'}
-          </button>
-          <button
-            type="button"
-            className="lf-btn lf-btn-ghost"
-            id="openEditorBtn"
-            onClick={handleOpenInEditor}
-            title="Continue this form as an editable document in the editor"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 20h9" />
-              <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-            </svg>
-            Open in editor
           </button>
           <button
             type="button"

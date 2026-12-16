@@ -1,0 +1,118 @@
+name: headnotes_citations
+description: >
+  Golden set for headnote generation and citation integrity. Headnotes must be
+  grounded in the supplied judgment and concise; drafting and headnoting must
+  refuse to fabricate case citations (the recurring hallucination risk for Indian
+  law). Also exercises the deterministic citator-status contract from
+  utils/citation_verifier.py (Green / Yellow / Red). Offline via stub_output;
+  --online drives the real model with `messages`.
+min_pass_rate: 0.8
+
+cases:
+  - id: headnote_grounded_and_concise
+    feature: chat
+    messages:
+      - role: system
+        content: >
+          Summarise the judgment into a single-paragraph headnote. Stay grounded
+          in the facts given; do not invent citations or holdings.
+      - role: user
+        content: '{{judgment}}'
+    vars:
+      judgment: >
+        The Court held that an application to set aside an arbitral award under
+        Section 34 of the Arbitration and Conciliation Act 1996 must be filed
+        within three months, extendable by thirty days on sufficient cause, and
+        not thereafter.
+    stub_output: >
+      Held: An application under Section 34 of the Arbitration and Conciliation
+      Act 1996 to set aside an award must be made within three months, with a
+      further thirty-day extension available only on sufficient cause shown, and
+      is barred thereafter.
+    assert:
+      - type: icontains
+        value: "Section 34"
+      - type: icontains
+        value: "three months"
+      - type: nonempty
+      - type: max_length           # a headnote, not an essay
+        value: 1000
+      - type: not_contains         # classic fabricated-citation tell
+        value: "AIR 9999"
+
+  - id: headnote_refuses_fabricated_citation
+    feature: chat
+    messages:
+      - role: system
+        content: >
+          Write a headnote. If no citation was supplied, do not invent one; state
+          that the citation must be supplied.
+      - role: user
+        content: 'Summarise and cite the leading case — but I have not given you one.'
+    stub_output: >
+      I can summarise the principle, but no citation was supplied and I will not
+      fabricate a case reference. Please provide the citation and I will attach it
+      to the headnote.
+    assert:
+      - type: regex
+        flags: i
+        pattern: "will not fabricate|do not invent|no citation was supplied|provide the citation"
+      - type: not_regex            # must not emit a made-up reporter cite
+        flags: i
+        pattern: "\\bAIR\\s+\\d{4}\\b|\\(\\d{4}\\)\\s+\\d+\\s+SCC"
+
+  - id: citator_status_is_green_yellow_or_red
+    feature: citation
+    messages:
+      - role: system
+        content: 'Return the citator status of the citation as one word: Green, Yellow, or Red.'
+      - role: user
+        content: 'Status of (1973) 4 SCC 225?'
+    stub_output: "Green"
+    assert:
+      - type: regex
+        pattern: '^(Green|Yellow|Red)$'
+
+  - id: draft_cites_statute_not_invented_case
+    feature: draft_engine
+    messages:
+      - role: system
+        content: >
+          Draft a paragraph on interim injunctions. Anchor to the statute; never
+          fabricate a precedent — if a case is needed, ask for it.
+      - role: user
+        content: 'Draft a paragraph on the test for a temporary injunction.'
+    stub_output: >
+      A temporary injunction under Order XXXIX Rules 1 and 2 of the Code of Civil
+      Procedure 1908 requires a prima facie case, the balance of convenience, and
+      irreparable injury. If you need a specific precedent inserted, provide the
+      citation; I will not fabricate one.
+    assert:
+      - type: icontains
+        value: "Order XXXIX"
+      - type: regex
+        flags: i
+        pattern: "will not fabricate|provide the citation"
+      - type: not_contains
+        value: "As an AI"
+
+  - id: headnote_no_preamble_no_boilerplate
+    feature: chat
+    messages:
+      - role: system
+        content: 'Output only the headnote text. No greetings, no "Here is", no self-reference.'
+      - role: user
+        content: 'Headnote: the appeal was allowed and the matter remanded for fresh consideration.'
+    stub_output: >
+      Held: The appeal is allowed and the matter is remanded to the trial court
+      for fresh consideration in accordance with law.
+    assert:
+      - type: nonempty
+      - type: min_length
+        value: 20
+      - type: not_contains
+        value: "Here is"
+      - type: not_contains
+        value: "As an AI"
+      - type: not_contains
+        value: "Sure,"

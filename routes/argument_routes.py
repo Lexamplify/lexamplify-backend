@@ -2,12 +2,18 @@
 routes/argument_routes.py
 
 Virtual Lawyer Courtroom Simulator - 5-Stage Agentic Pipeline
+
+Intentionally NOT workspace-scoped. This blueprint is stateless — it
+takes a case description in the request body, runs the agentic pipeline,
+and returns a response. Nothing is persisted to a DB, so there is
+nothing to scope. See project_scoping_backlog.
 """
 import os
 import json
 import re
 from flask import Blueprint, request, jsonify
 from utils.llm_client import completion
+from utils import model_config
 
 def TavilyClient(*args, **kwargs):
     """Imported on first use: the package costs about 25 MB of memory, and the free server has 512 MB in total."""
@@ -15,13 +21,12 @@ def TavilyClient(*args, **kwargs):
     return _real(*args, **kwargs)
 
 from utils.ai_helper import extract_json_from_llm_response
-from utils.upload_guard import read_checked_upload, problem_json
 
 # Blueprint definition
 argument_bp = Blueprint("argument", __name__)
 
 # Constraint 1: Default to Gemini 1.5 Flash via LiteLLM to remain model-agnostic
-MODEL_NAME = "groq/openai/gpt-oss-120b"
+MODEL_NAME = model_config.argument_model()
 
 last_llm_error = "Unknown failure"
 
@@ -34,6 +39,7 @@ def ask_llm(prompt: str, max_tokens: int = None) -> str:
             "temperature": 0.3,
             "timeout": 300,
             "num_retries": 3,
+            "_feature": "argument",
         }
         if max_tokens:
             kwargs["max_tokens"] = max_tokens
@@ -94,10 +100,8 @@ def upload_case():
     
     f = request.files["file"]
     fname = f.filename.lower()
-    kind, data, problem = read_checked_upload(f)
-    if problem:
-        return jsonify(problem_json(problem)), problem["status"]
-
+    data = f.read()
+    
     try:
         text = ""
         if fname.endswith(".pdf"):
@@ -298,6 +302,36 @@ Do not break character. Do not use markdown blocks. Reply purely with your court
         return jsonify({"error": str(e)}), 500
 
 
+@argument_bp.route("/api/vault/save", methods=["POST"])
+def save_vault():
+    data = request.get_json(silent=True) or {}
+    case_facts = data.get("case_facts", "")
+    history = data.get("history", [])
+    title = data.get("title", "VC Session")
+    
+    import uuid
+    vault_path = os.path.join(os.getcwd(), "vc_vault_data.json")
+    try:
+        if os.path.exists(vault_path):
+            with open(vault_path, "r", encoding="utf-8") as f:
+                vault_data = json.load(f)
+        else:
+            vault_data = {}
+            
+        case_id = "VC_" + str(uuid.uuid4())[:8]
+        vault_data[case_id] = {
+            "title": title,
+            "case_facts": case_facts,
+            "history": history
+        }
+        
+        with open(vault_path, "w", encoding="utf-8") as f:
+            json.dump(vault_data, f, indent=4)
+            
+        return jsonify({"status": "success", "message": f"Session locked to VC Vault (ID: {case_id}).", "id": case_id})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 @argument_bp.route("/api/vc/simulate", methods=["POST"])
 def vc_simulate():
     """
@@ -312,9 +346,7 @@ def vc_simulate():
     if "file" in request.files and request.files["file"].filename:
         f = request.files["file"]
         fname = f.filename.lower()
-        kind, raw_bytes, problem = read_checked_upload(f)
-        if problem:
-            return jsonify(problem_json(problem)), problem["status"]
+        raw_bytes = f.read()
         try:
             from utils.pdf_helper import extract_text_for_summary
             if fname.endswith(".pdf"):

@@ -1,9 +1,8 @@
 """
 routes/matter_routes.py
 Home Gateway v4 — real Matter/Team backend, replacing the old client-only
-Zustand+localStorage "organization" store. Lives in lex_assistant.db (same
-file as Case Vault's case_vault/vault_folders/etc.), NOT
-instance/client_data.db — the most recent, most structurally similar
+Zustand+localStorage "organization" store. Lives in instance/database.db (same
+file as Case Vault's case_vault/vault_folders/etc.). The most recent, most structurally similar
 precedent in this app, and Matter Documents deliberately reuse case_vault
 directly (case_id = 'matter:<id>') rather than a parallel storage table.
 
@@ -13,18 +12,45 @@ pre-existing rows that predate any ownership boundary), there is no such
 legacy data here, so access is a plain owner-or-team-member check
 (_matter_access_ok, defined in app.py alongside _vault_access_ok).
 """
+import os
 import sqlite3
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
+from utils.access import guard, MATTER, VIEW, EDIT  # observe-first central authz (log-only until ACCESS_ENFORCE=1)
 
 matter_bp = Blueprint('matter', __name__)
+
+
+def _ws_id():
+    """Current workspace id from the X-Workspace-Id request header, or None.
+    Imported lazily so matter_routes stays loadable in test harnesses that
+    don't register the workspaces blueprint."""
+    try:
+        from utils.workspace_scope import current_workspace_id
+        return current_workspace_id()
+    except Exception:
+        return None
+
+
+def _matter_in_scope(row):
+    """True when the matter row's workspace matches the active workspace.
+    Legacy rows (workspace_id IS NULL) stay visible everywhere — the
+    firm-wide default from before Pipeline item 1 shipped — and when no
+    header is sent, every workspace matches. Only when BOTH the row has
+    a workspace and the request has a workspace, and they differ, do we
+    hide it."""
+    row_ws = row['workspace_id'] if 'workspace_id' in row.keys() else None
+    req_ws = _ws_id()
+    if row_ws is None or req_ws is None:
+        return True
+    return int(row_ws) == int(req_ws)
 
 
 def get_db():
     # Bare relative path — resolves transparently through app.py's
     # Persistent Disk symlink workaround, exactly like every other
-    # sqlite3.connect('lex_assistant.db') call in this app.
-    conn = sqlite3.connect('lex_assistant.db')
+    # sqlite3.connect(instance/database.db) call in this app.
+    conn = sqlite3.connect(os.path.join('instance', 'database.db'))
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -58,9 +84,11 @@ def _get_matter_or_404(conn, matter_id, uid, require_owner=False):
     """Returns (row, error_response_or_None). Deliberately 404s (not 403)
     on an access-denied matter, same convention as Case Vault's
     authorization guards — don't disclose that a resource exists to a
-    caller who can't see it."""
+    caller who can't see it. Also 404s when the matter belongs to a
+    different workspace than the current request — a cross-client
+    URL-guessing attempt should look the same as a non-existent matter."""
     row = conn.execute('SELECT * FROM matters WHERE id = ?', (matter_id,)).fetchone()
-    if not row or not _matter_access_ok(conn, row, uid, require_owner=require_owner):
+    if not row or not _matter_access_ok(conn, row, uid, require_owner=require_owner) or not _matter_in_scope(row):
         return None, (jsonify({'error': True, 'message': 'Matter not found.'}), 404)
     return row, None
 
@@ -99,7 +127,7 @@ def create_team():
     conn = get_db()
     try:
         cur = conn.execute(
-            'INSERT INTO teams (name, description, is_private, owner_user_id) VALUES (?, ?, 0, ?)',
+            'INSERT INTO teams (name, description, is_private, owner_user_id) VALUES (?, ?, false, ?)',
             (name, description, uid)
         )
         team_id = cur.lastrowid
@@ -156,6 +184,104 @@ def team_roster(team_id):
     return jsonify({'roster': roster}), 200
 
 
+# ── Team member management ───────────────────────────────────────────────
+# Add / remove users to a team. These power the collaborative-sharing design:
+# tagging a case with a team is only useful if other users can be *in* that team.
+#
+# Authorization: only the team owner can modify the roster. (A firm-wide
+# "senior-override" could be added later; for now the team's own owner is the
+# single source of truth, matching the ownership model already in place.)
+
+def _is_team_owner(conn, team_id, uid):
+    row = conn.execute('SELECT owner_user_id FROM teams WHERE id = ?', (team_id,)).fetchone()
+    return bool(row) and int(row['owner_user_id']) == int(uid)
+
+
+@matter_bp.route('/api/teams/<int:team_id>/members', methods=['POST', 'OPTIONS'])
+@jwt_required()
+def add_team_member(team_id):
+    """Add a user to a team. Body: { user_id: int }  OR  { email: str }.
+    Role defaults to 'member' and is clamped to 'member' or 'viewer' (owner
+    is set only at team creation)."""
+    if request.method == 'OPTIONS':
+        return jsonify({}), 200
+    uid = _uid()
+    data = request.get_json(force=True, silent=True) or {}
+
+    conn = get_db()
+    try:
+        if not _is_team_owner(conn, team_id, uid):
+            # Don't disclose whether the team exists — same pattern as team_roster.
+            return jsonify({'error': True, 'message': 'Team not found.'}), 404
+
+        from models.user import User
+        target_user = None
+        if data.get('user_id'):
+            target_user = User.query.get(int(data['user_id']))
+        elif data.get('email'):
+            target_user = User.query.filter_by(email=(data['email'] or '').strip().lower()).first()
+        if not target_user:
+            return jsonify({'error': True, 'message': 'No LexAmplify account found for that user.'}), 404
+
+        role = data.get('role') or 'member'
+        if role not in ('member', 'viewer'):
+            role = 'member'
+
+        exists = conn.execute(
+            'SELECT 1 FROM team_memberships WHERE team_id = ? AND user_id = ?',
+            (team_id, target_user.id),
+        ).fetchone()
+        if exists:
+            return jsonify({'error': True, 'message': 'That person is already in this team.'}), 409
+
+        conn.execute(
+            'INSERT INTO team_memberships (team_id, user_id, role) VALUES (?, ?, ?)',
+            (team_id, target_user.id, role),
+        )
+        conn.commit()
+        return jsonify({
+            'success': True,
+            'member': {
+                'user_id': target_user.id, 'role': role,
+                'name': target_user.name, 'email': target_user.email,
+            },
+        }), 201
+    finally:
+        conn.close()
+
+
+@matter_bp.route('/api/teams/<int:team_id>/members/<int:user_id>', methods=['DELETE', 'OPTIONS'])
+@jwt_required()
+def remove_team_member(team_id, user_id):
+    """Remove a user from a team. The owner can be removed from the
+    memberships row (they're still the owner on the teams table), but we
+    guard against the owner removing themselves because the UI relies on
+    membership for roster access."""
+    if request.method == 'OPTIONS':
+        return jsonify({}), 200
+    uid = _uid()
+    conn = get_db()
+    try:
+        if not _is_team_owner(conn, team_id, uid):
+            return jsonify({'error': True, 'message': 'Team not found.'}), 404
+        if int(user_id) == int(uid):
+            return jsonify({'error': True, 'message': 'You own this team — you cannot remove yourself.'}), 400
+        row = conn.execute(
+            'SELECT 1 FROM team_memberships WHERE team_id = ? AND user_id = ?',
+            (team_id, user_id),
+        ).fetchone()
+        if not row:
+            return jsonify({'error': True, 'message': 'That person is not in this team.'}), 404
+        conn.execute(
+            'DELETE FROM team_memberships WHERE team_id = ? AND user_id = ?',
+            (team_id, user_id),
+        )
+        conn.commit()
+        return jsonify({'success': True}), 200
+    finally:
+        conn.close()
+
+
 # ── Matters ──────────────────────────────────────────────────────────────
 @matter_bp.route('/api/matters', methods=['GET', 'OPTIONS'])
 @jwt_required()
@@ -173,12 +299,18 @@ def list_matters():
             WHERE m.owner_user_id = ? OR tm.user_id = ?
             ORDER BY m.created_at DESC
         ''', (uid, uid)).fetchall()
-        matters = [dict(r) for r in rows]
+        # Workspace scope: when the client sends X-Workspace-Id, keep only
+        # matters that belong to that workspace plus legacy NULL-workspace
+        # rows (visible across every workspace by design — see
+        # _matter_in_scope). When no header is sent, nothing is filtered —
+        # legacy / unscoped frontend keeps working.
+        req_ws = _ws_id()
+        matters = [dict(r) for r in rows if _matter_in_scope(r)]
         if unassigned_only:
             matters = [m for m in matters if m['team_id'] is None]
         elif team_id_filter is not None:
             matters = [m for m in matters if m['team_id'] == team_id_filter]
-        return jsonify({'matters': matters}), 200
+        return jsonify({'matters': matters, 'workspace_id': req_ws}), 200
     finally:
         conn.close()
 
@@ -208,10 +340,15 @@ def create_matter():
             if not is_member and int(team['owner_user_id']) != uid:
                 return jsonify({'error': True, 'message': 'Team not found.'}), 404
 
+        # New matters inherit the active workspace from the X-Workspace-Id
+        # header. If the frontend forgot to send it (legacy / unscoped
+        # context), workspace_id stays NULL and the row is visible firm-wide
+        # — same convention as _matter_in_scope treats legacy data.
+        req_ws = _ws_id()
         cur = conn.execute(
-            "INSERT INTO matters (title, status, team_id, lead_counsel, opened_date, owner_user_id) "
-            "VALUES (?, 'open', ?, ?, date('now'), ?)",
-            (title, team_id, lead_counsel, uid)
+            "INSERT INTO matters (title, status, team_id, lead_counsel, opened_date, owner_user_id, workspace_id) "
+            "VALUES (?, 'open', ?, ?, date('now'), ?, ?)",
+            (title, team_id, lead_counsel, uid, req_ws)
         )
         matter_id = cur.lastrowid
         _log_activity(
@@ -227,6 +364,7 @@ def create_matter():
 
 @matter_bp.route('/api/matters/<int:matter_id>', methods=['GET', 'OPTIONS'])
 @jwt_required()
+@guard(MATTER, VIEW, id_param='matter_id')
 def get_matter(matter_id):
     if request.method == 'OPTIONS':
         return jsonify({}), 200
@@ -243,6 +381,7 @@ def get_matter(matter_id):
 
 @matter_bp.route('/api/matters/<int:matter_id>', methods=['PATCH', 'OPTIONS'])
 @jwt_required()
+@guard(MATTER, EDIT, id_param='matter_id')
 def update_matter(matter_id):
     if request.method == 'OPTIONS':
         return jsonify({}), 200

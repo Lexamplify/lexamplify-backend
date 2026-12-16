@@ -1,7 +1,7 @@
 """
 utils/dms_index.py - schema, full-text index and search for the Document Hub.
 
-Everything lives in the same lex_assistant.db as Case Vault, in NEW tables only:
+Everything lives in the same instance/database.db as Case Vault, in NEW tables only:
 
     dms_docs       one row per stored file (1:1 with a case_vault row): hash, status,
                    classification, extracted facts, version chain, soft-delete, legal hold
@@ -38,10 +38,77 @@ MAX_TERMS = 12
 
 # ── connection ───────────────────────────────────────────────────────────────────────
 def connect(db_path):
-    conn = sqlite3.connect(db_path, timeout=30)
+    # The Document Hub is a genuine SQLite subsystem: it relies on FTS5 full-text
+    # search, SQLite temp tables, recursive CTEs and SQLite SQL throughout. On a
+    # Postgres deployment the global sqlite3.connect is monkey-patched to speak to
+    # Postgres (utils.legacy_sqlite_shim), which has none of those — so the hub
+    # ran its OWN real on-disk SQLite store instead, using the C-level connect
+    # from `_sqlite3` (below the patched module attribute). This keeps the hub
+    # fully functional; it is self-contained (its own case_vault + dms_* tables,
+    # created by ensure_schema).
+    # IMPORTANT: bypass the shim ONLY for the hub's OWN dedicated store
+    # (dms_hub.db). utils.lpms_store imports THIS same connect() as its _connect,
+    # and the Practice module must keep speaking to Postgres via the shim — using
+    # the C-level connect for it would silently route all cases/clients/members to
+    # a local SQLite file, split-braining Practice away from the rest of the app.
+    is_hub_store = bool(db_path) and "dms_hub" in str(db_path)
+    if is_hub_store:
+        try:
+            from _sqlite3 import connect as _real_connect  # type: ignore
+        except Exception:
+            _real_connect = sqlite3.connect
+        conn = _real_connect(db_path, timeout=30)
+    else:
+        conn = sqlite3.connect(db_path, timeout=30)   # shim on Postgres, real SQLite otherwise
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
+    if is_hub_store:
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+# The vault tables the hub joins against. On a single-SQLite deployment these are
+# created by the main app; when the hub runs its own store they must exist here
+# too, so ensure_schema creates them (idempotent, no-op if already present).
+_VAULT_DDL = """
+CREATE TABLE IF NOT EXISTS case_vault (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id      TEXT,
+    title        TEXT,
+    doc_type     TEXT,
+    content      TEXT,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    folder_id    INTEGER,
+    smart_title  TEXT,
+    tags         TEXT,
+    file_blob    BLOB,
+    file_format  TEXT,
+    user_id      INTEGER,
+    link_shared  INTEGER DEFAULT 0,
+    is_public    INTEGER NOT NULL DEFAULT 0,
+    workspace_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS vault_folders (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    parent_id    INTEGER,
+    user_id      INTEGER,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    protected    INTEGER DEFAULT 0,
+    link_shared  INTEGER DEFAULT 0,
+    workspace_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS document_vault_shares (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_type      TEXT NOT NULL,
+    node_id        INTEGER NOT NULL,
+    team_member_id INTEGER NOT NULL,
+    permission     TEXT NOT NULL DEFAULT 'view',
+    created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(node_type, node_id, team_member_id)
+);
+"""
 
 
 # ── schema ───────────────────────────────────────────────────────────────────────────
@@ -89,7 +156,8 @@ CREATE TABLE IF NOT EXISTS dms_docs (
     deleted_by    INTEGER,
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    TEXT,
-    processed_at  TEXT
+    processed_at  TEXT,
+    workspace_id  INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_dms_sha     ON dms_docs(sha256);
 CREATE INDEX IF NOT EXISTS ix_dms_group   ON dms_docs(group_id, version);
@@ -208,7 +276,21 @@ def ensure_schema(conn):
     """Idempotent. Safe to call on every start."""
     with contextlib.suppress(sqlite3.DatabaseError):
         conn.execute("PRAGMA journal_mode=WAL")      # readers no longer block the extraction workers
+    # The vault tables the hub joins against — created here so the hub works when
+    # it runs its own self-contained SQLite store (no-op if they already exist on
+    # a single-DB deployment).
+    with contextlib.suppress(sqlite3.DatabaseError):
+        conn.executescript(_VAULT_DDL)
     conn.executescript(_DDL)
+    # workspace_id (Phase-6 scoping): app.py's init_db also ALTERs dms_docs,
+    # but that runs against a different DB connection, so on any deployment /
+    # test where the DMS index lives in its own file the column is missing and
+    # every upload INSERT fails ("table dms_docs has no column named
+    # workspace_id"). Ensure it on the DMS connection itself. Idempotent.
+    with contextlib.suppress(sqlite3.OperationalError):
+        conn.execute("ALTER TABLE dms_docs ADD COLUMN workspace_id INTEGER")
+    with contextlib.suppress(sqlite3.OperationalError):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_dms_docs_ws ON dms_docs(workspace_id)")
     _ensure_fts(conn)
     for t in _TRIGGERS:
         conn.execute(t)
@@ -364,11 +446,18 @@ def highlight_words(terms):
 class Ctx:
     """Who is asking, and what they may see. Built once per request by the route layer."""
 
-    def __init__(self, uid, shared_folders=(), shared_docs=(), share_perm=None):
+    def __init__(self, uid, shared_folders=(), shared_docs=(), share_perm=None, workspace_id=None):
         self.uid = int(uid)
         self.shared_folders = set(shared_folders or ())
         self.shared_docs = set(shared_docs or ())
         self.share_perm = share_perm or (lambda doc_id: None)
+        # When set, the Document Hub is scoped to this client workspace (plus
+        # legacy NULL-workspace rows). Lets one firm keep each client's documents
+        # separate in the hub, matching how matters are workspace-scoped.
+        try:
+            self.workspace_id = int(workspace_id) if workspace_id else None
+        except (TypeError, ValueError):
+            self.workspace_id = None
 
 
 def _has_matter_tables(conn):
@@ -410,7 +499,14 @@ def visibility_sql(conn, ctx):
         parts.append(
             "cv.case_id IN (SELECT 'lpms:' || c.id FROM lpms_cases c JOIN lpms_members me ON me.firm_id = c.firm_id AND me.user_id = :uid AND me.active = 1 "
             "WHERE c.restricted = 0 OR me.role = 'senior' OR c.advocate_id = me.id)")
-    return "(" + " OR ".join(parts) + ")"
+    who = "(" + " OR ".join(parts) + ")"
+    # Scope to the active client workspace when one is set. workspace_id is a
+    # validated positive int (from the X-Workspace-Id header), so inlining it is
+    # injection-safe and avoids threading a param through every facet query dict.
+    ws = getattr(ctx, "workspace_id", None)
+    if ws:
+        return f"((d.workspace_id = {int(ws)} OR d.workspace_id IS NULL) AND {who})"
+    return who
 
 
 def matter_ids_for(conn, uid):

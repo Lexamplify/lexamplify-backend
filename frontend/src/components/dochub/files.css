@@ -403,6 +403,7 @@
   .fx-item .grip { display: none; }
   .fx-item .acts { grid-column: 1 / -1; justify-content: flex-end; }
   .fx-est { grid-template-columns: 1fr 1fr 1fr; }
+  .fx-addloc { grid-template-columns: 1fr; }
   .fx-optgrid.three { grid-template-columns: 1fr; }
   .fx-pickpanel { position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; max-height: 70vh; z-index: 960; }
   .fx-picklist { max-height: 50vh; }

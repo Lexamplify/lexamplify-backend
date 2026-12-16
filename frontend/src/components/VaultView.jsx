@@ -4,7 +4,14 @@ import { uploadDocument, fetchTrackedCases, saveTrackedCase, fetchCauselist } fr
 
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || ''; // relative — same-origin via Vite proxy in dev
-// Optional research service (library search + citation resolver). Empty = not deployed, feature stays off.
+// RETIRED BACKEND: the standalone `rag_server` sidecar that once powered
+// library search + citation resolution has been decommissioned. The two call
+// sites below (`/api/search`, `/api/resolve-citation`) are kept but fully
+// inert: they are guarded by `if (!RAG_SERVER_URL)` and VITE_RAG_SERVER_URL is
+// unset in every deployed environment, so library search quietly returns no
+// results and citation links fall back to an Indian Kanoon web search. Leave
+// the guards in place — do not call these paths without first standing up a
+// replacement research service and setting VITE_RAG_SERVER_URL.
 const RAG_SERVER_URL = (import.meta.env.VITE_RAG_SERVER_URL || '').replace(/\/$/, '');
 
 // Reconstruct full breadcrumb path from any folderId using the flat folder list

@@ -1022,6 +1022,33 @@ def create_vault_workspace_blueprint(deps):
                 from utils import tenancy
                 tenancy.prepare(team_conn, "team", ("team_members",), uid)
                 member_row = team_conn.execute('SELECT id, name, email FROM team_members WHERE id = ? AND owner_user_id = ?', (team_member_id, uid)).fetchone()
+                # Bridge: if the id isn't in the old team_members table, fall back to the LPMS members
+                # table (lpms_members) that the Settings → Team UI writes to. The sharer must be in the
+                # same firm as the target LPMS member; we then mirror a row into team_members (keyed by
+                # the LPMS id) so existing share-permission checks keep working unchanged.
+                if not member_row:
+                    try:
+                        lpms_row = app_module.db.execute(
+                            "SELECT lm.id, lm.name, lm.email, lm.user_id, lm.firm_id "
+                            "FROM lpms_members lm "
+                            "JOIN lpms_members me ON me.firm_id = lm.firm_id AND me.user_id = ? AND me.active = 1 "
+                            "WHERE lm.id = ? AND lm.active = 1",
+                            (uid, team_member_id)
+                        ).fetchone()
+                    except Exception:
+                        lpms_row = None
+                    if lpms_row:
+                        lpms_id, lpms_name, lpms_email, lpms_uid, _firm = lpms_row
+                        team_conn.execute(
+                            "INSERT OR IGNORE INTO team_members (id, owner_user_id, user_id, name, email, role) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (lpms_id, uid, lpms_uid, lpms_name, lpms_email, 'member')
+                        )
+                        team_conn.commit()
+                        member_row = team_conn.execute(
+                            'SELECT id, name, email FROM team_members WHERE id = ? AND owner_user_id = ?',
+                            (lpms_id, uid)
+                        ).fetchone()
             finally:
                 team_conn.close()
             if not member_row:
@@ -1371,10 +1398,13 @@ def create_vault_workspace_blueprint(deps):
             if existing:
                 return jsonify({'error': True, 'message': f'A folder named "{name}" already exists here.'}), 409
 
+            # Phase 4 scoping: stamp new folder with the active workspace.
+            from utils.workspace_scope import current_workspace_id
+            _ws_id = current_workspace_id()
             c = conn.cursor()
             c.execute(
-                'INSERT INTO vault_folders (name, parent_id, user_id) VALUES (?, ?, ?)',
-                (name, parent_id, uid)
+                'INSERT INTO vault_folders (name, parent_id, user_id, workspace_id) VALUES (?, ?, ?, ?)',
+                (name, parent_id, uid, _ws_id)
             )
             conn.commit()
             folder_id = c.lastrowid

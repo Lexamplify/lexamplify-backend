@@ -1298,6 +1298,15 @@
   .context-capsule .context-seg:nth-child(3) {
     display: none;
   }
+  /* The matters & teams grids use minmax(320px,1fr); the hard 320px track
+     minimum exceeds a ~360px phone's content width (24px padding each side)
+     and overflows the viewport. Collapse to a single column on phones — the
+     auto-fill already yields one column through most of this range, so this
+     only removes the overflow. */
+  .matters-grid,
+  .org-teams-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ==========================================================================

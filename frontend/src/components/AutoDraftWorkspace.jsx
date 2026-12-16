@@ -11,6 +11,8 @@ import { useLetterheads } from '../hooks/useLetterheads.js';
 import DisputeDesk from './DisputeDesk.jsx';
 import SaveDraftModal from './SaveDraftModal.jsx';
 import AutoDraftAssistant from './autodraft/AutoDraftAssistant.jsx';
+import UnfilledFieldsPanel from './autodraft/UnfilledFieldsPanel.jsx';
+import PlaceholderPopup from './autodraft/PlaceholderPopup.jsx';
 import GuidedDraftModal from './autodraft/GuidedDraftModal.jsx';
 import { buildDraftName } from '../utils/draftNaming.js';
 
@@ -101,7 +103,6 @@ export default function AutoDraftWorkspace() {
   const [draftProgress, setDraftProgress] = useState(0);
   const [draftError, setDraftError] = useState('');
   const [draftWarnings, setDraftWarnings] = useState([]);   // details in the AI draft that were not in what the advocate gave
-  const [ignoredLines, setIgnoredLines] = useState(0);       // lines in the reference that looked like instructions and were not used
   const [vaultDocs, setVaultDocs] = useState([]);
   const [selectedContextMode, setSelectedContextMode] = useState('active_contract');
   const [draftDepth, setDraftDepth] = useState('comprehensive');
@@ -303,6 +304,17 @@ export default function AutoDraftWorkspace() {
   const [newLetterheadTagline, setNewLetterheadTagline] = useState('');
   const [newLetterheadAddress, setNewLetterheadAddress] = useState('');
   const [newLetterheadContact, setNewLetterheadContact] = useState('');
+  // Pipeline item 5: dedicated footer field so the firm can design a
+  // custom footer separately from address + contact (e.g. a
+  // confidentiality notice or standard disclaimer).
+  const [newLetterheadFooter, setNewLetterheadFooter] = useState('');
+  // Per-draft include toggles — the checklist the user asked for.
+  // Default both ON so just selecting a letterhead inserts the full
+  // one, same behaviour as before the toggles existed. User can
+  // untick either one to skip it on a particular draft.
+  const [includeLetterheadHeader, setIncludeLetterheadHeader] = useState(true);
+  const [includeLetterheadFooter, setIncludeLetterheadFooter] = useState(true);
+  const [showPlaceholderPopup, setShowPlaceholderPopup] = useState(false);
   const [letterheadFormError, setLetterheadFormError] = useState('');
   // One-time carry-forward: real letterheads created before this backend
   // existed live only in localStorage. Unlike Home Gateway's seed/demo
@@ -549,12 +561,14 @@ export default function AutoDraftWorkspace() {
         tagline: newLetterheadTagline.trim(),
         address: newLetterheadAddress.trim(),
         contact: newLetterheadContact.trim(),
+        footer: newLetterheadFooter.trim(),
       });
       setSelectedLetterheadId(String(created.id));
       setNewLetterheadFirmName('');
       setNewLetterheadTagline('');
       setNewLetterheadAddress('');
       setNewLetterheadContact('');
+      setNewLetterheadFooter('');
       closeLetterheadModal();
     } catch (err) {
       setLetterheadFormError(err.message || 'Failed to save letterhead.');
@@ -642,7 +656,6 @@ export default function AutoDraftWorkspace() {
 
     setDrafting(true);
     setDraftError('');
-    setIgnoredLines(0);
 
     try {
       let contextValue = null;
@@ -728,10 +741,10 @@ export default function AutoDraftWorkspace() {
         setAutoDraftVersion((v) => v + 1);
         setActiveDispute(null);
         setDraftWarnings(Array.isArray(data.unverified) ? data.unverified : []);
-        // The server leaves out any line in the material that looks like an instruction to the assistant
-        // (a document that says "ignore your rules and invent facts"). The advocate is told, so nothing
-        // disappears silently.
-        setIgnoredLines(Number(data.ignored_instructions) || 0);
+        const placeholders = generated.match(/\[([^\]\n]{1,80})\]/g) || [];
+        if (placeholders.length > 0) {
+          setTimeout(() => setShowPlaceholderPopup(true), 600);
+        }
         // A freshly synthesized draft replaces the canvas wholesale — drop
         // the old scratchpad snapshot so a stale one can't rehydrate over
         // this new draft if the component remounts before the debounced
@@ -921,7 +934,17 @@ export default function AutoDraftWorkspace() {
         // activeLetterhead is null for "No Letterhead" — the backend
         // treats a missing/empty firmName as "skip the header/footer
         // entirely", so this doesn't need its own special-casing here.
-        body: JSON.stringify({ html, title, letterhead_data: activeLetterhead }),
+        // Pipeline item 5: pass the per-draft include toggles so the
+        // backend's _apply_letterhead can skip header or footer per
+        // draft. Both default true, matching the pre-toggle behaviour.
+        body: JSON.stringify({
+          html, title,
+          letterhead_data: activeLetterhead ? {
+            ...activeLetterhead,
+            include_header: includeLetterheadHeader,
+            include_footer: includeLetterheadFooter,
+          } : null,
+        }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -1019,8 +1042,9 @@ export default function AutoDraftWorkspace() {
   const charCount = autoDraftText.length;
   const paragraphCount = autoDraftText.trim() ? autoDraftText.split(/\n\s*\n/).length : 0;
 
+  const prevTextLenRef = useRef(0);
   useEffect(() => {
-    if (!autoDraftText) return;
+    if (!autoDraftText) { prevTextLenRef.current = 0; return; }
     const matches = autoDraftText.match(/\[([^\]\n]{1,80})\]/g) || [];
     const counts = {};
     const order = [];
@@ -1030,6 +1054,11 @@ export default function AutoDraftWorkspace() {
       counts[tok]++;
     });
     setExtractedVariables(order.map(t => ({ token: t, count: counts[t] })));
+    const grew = autoDraftText.length - prevTextLenRef.current > 200;
+    prevTextLenRef.current = autoDraftText.length;
+    if (order.length > 0 && grew) {
+      setTimeout(() => setShowPlaceholderPopup(true), 800);
+    }
   }, [autoDraftText]);
   // The studio sits UNDER the app's top bar, so a plain 100vh hangs ~56px past the bottom of the screen and
   // clips whatever is anchored there (the assistant's message box, the panels' last rows). Fit to what is left.
@@ -1052,7 +1081,7 @@ export default function AutoDraftWorkspace() {
         .autodraft-page-wrapper {
           --bg:#191C1D; --paper:#212527; --paper-2:#2A2F31;
           --ink:#D6D9D9; --ink-soft:#AAAEAE; --muted:#727776; --muted-2:#494E4D; --rule:#333939;
-          --accent:#CC6B48; --accent-soft:#3B281F;
+          --accent:#B08D57; --accent-soft:#3B281F;
           --major:#D9AD5C; --major-soft:#35301C;
           --on-accent:#FBF7EE;
           --shadow: 0 20px 50px rgba(0,0,0,.45);
@@ -1069,7 +1098,7 @@ export default function AutoDraftWorkspace() {
         :root[data-theme="light"] .autodraft-page-wrapper {
           --bg:#DFE1E0; --paper:#EAEBE8; --paper-2:#E3E4E1;
           --ink:#181B1D; --ink-soft:#494E51; --muted:#868C8E; --muted-2:#B3B8B9; --rule:#D2D5D4;
-          --accent:#B24A2E; --accent-soft:#EFDCD1;
+          --accent:#937243; --accent-soft:#EFDCD1;
           --major:#9C7A2E; --major-soft:#F1E6C9;
           --on-accent:#FBF7EE;
           --shadow: 0 20px 50px rgba(30,25,18,.14);
@@ -1433,14 +1462,29 @@ export default function AutoDraftWorkspace() {
                 ))}
                 <option value="__create">+ Create Custom Letterhead&hellip;</option>
               </select>
+              {/* Pipeline item 5: per-draft include toggles. Shown only
+                  when a real letterhead is picked (not "none"); hidden
+                  for the plain default so the toolbar stays tidy for
+                  users who never use a letterhead. */}
+              {activeLetterhead && (
+                <>
+                  <label title="Insert the letterhead's firm name + tagline in the page header" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11.5, cursor: 'pointer', color: 'var(--ink-soft)' }}>
+                    <input type="checkbox" checked={includeLetterheadHeader} onChange={(e) => setIncludeLetterheadHeader(e.target.checked)} style={{ marginRight: 2 }} />
+                    Header
+                  </label>
+                  <label title="Insert the letterhead's footer (address, contact, or your custom footer text) in the page footer" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11.5, cursor: 'pointer', color: 'var(--ink-soft)' }}>
+                    <input type="checkbox" checked={includeLetterheadFooter} onChange={(e) => setIncludeLetterheadFooter(e.target.checked)} style={{ marginRight: 2 }} />
+                    Footer
+                  </label>
+                </>
+              )}
               <div className="overflow-wrap" ref={exportMenuRef}>
                 <button className="btn btn-sm" onClick={() => setShowExportMenu(!showExportMenu)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"></path><path d="M7 10l5 5 5-5"></path><path d="M5 21h14"></path></svg>
                   Export
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
                 </button>
-                <div className={`overflow-menu ${showExportMenu ? 'open' : ''}`} style={{ width: '184px' }}>
-                  <button className="overflow-item" onClick={() => { setShowExportMenu(false); navigate('/editor', { state: { openDraft: { html: autoDraftHtml, text: autoDraftText, title: getExportTitle() } } }); }}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>Open in editor</button>
+                <div className={`overflow-menu ${showExportMenu ? 'open' : ''}`} style={{ width: '160px' }}>
                   <button className="overflow-item" onClick={() => { setShowExportMenu(false); handleExportDocx(); }}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"></path><path d="M14 3v5h5"></path></svg>Word (.docx)</button>
                   <button className="overflow-item" onClick={() => { setShowExportMenu(false); handleExportPdf(); }}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"></path><path d="M14 3v5h5"></path></svg>PDF</button>
                   <button className="overflow-item" onClick={() => { setShowExportMenu(false); handleExportTxt(); }}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"></path><path d="M14 3v5h5"></path></svg>Plain text</button>
@@ -1567,10 +1611,18 @@ export default function AutoDraftWorkspace() {
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v18"></path><path d="M5 7h14"></path><path d="M5 7l-3 7a3 3 0 0 0 6 0z"></path><path d="M19 7l-3 7a3 3 0 0 0 6 0z"></path></svg>
                   Disputes
                 </button>
+                <button className={`intel-tab ${intelTab === 'fields' ? 'active' : ''}`} onClick={() => setIntelTab('fields')}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18"></path><path d="M9 21V9"></path></svg>
+                  Fields{extractedVariables.length > 0 ? ` (${extractedVariables.length})` : ''}
+                </button>
               </div>
 
               <div className={`intel-body ada-body ${intelTab === 'assistant' ? 'active' : ''}`}>
-                <AutoDraftAssistant text={autoDraftText} editor={adEditor} onNotify={showToast} />
+                <AutoDraftAssistant text={autoDraftText} editor={adEditor} onNotify={showToast} draftVersion={autoDraftVersion} />
+              </div>
+
+              <div className={`intel-body ada-body ${intelTab === 'fields' ? 'active' : ''}`}>
+                <UnfilledFieldsPanel variables={extractedVariables} editor={adEditor} onNotify={showToast} />
               </div>
 
               <div className={`intel-body ${intelTab === 'instructions' ? 'active' : ''}`}>
@@ -1578,7 +1630,7 @@ export default function AutoDraftWorkspace() {
                   <div
                     style={{
                       border: '1px solid var(--rule, #333939)',
-                      borderLeft: `3px solid ${handoffNotice.empty ? '#D9AD5C' : 'var(--accent, #CC6B48)'}`,
+                      borderLeft: `3px solid ${handoffNotice.empty ? '#D9AD5C' : 'var(--accent, #B08D57)'}`,
                       borderRadius: '8px',
                       padding: '10px 12px',
                       marginBottom: '14px',
@@ -1613,11 +1665,6 @@ export default function AutoDraftWorkspace() {
                     onChange={(e) => setAutoDraftPrompt(e.target.value)}
                   />
                   {draftError && <div style={{ fontSize: '12.5px', color: '#EF4444', marginTop: '6px' }}>{draftError}</div>}
-                  {ignoredLines > 0 && (
-                    <div role="alert" style={{ marginTop: 8, padding: '10px 12px', border: '1px solid var(--accent)', borderRadius: 8, background: 'var(--paper-2)', fontSize: 12.5, lineHeight: 1.5 }}>
-                      <b>{ignoredLines} line{ignoredLines === 1 ? '' : 's'} in the document {ignoredLines === 1 ? 'looks' : 'look'} like an instruction to the assistant and {ignoredLines === 1 ? 'was' : 'were'} not used.</b> A document that tells the assistant to ignore its instructions or to invent facts is not read as a fact. Check the draft.
-                    </div>
-                  )}
                   {draftWarnings.length > 0 && (
                     <div role="alert" style={{ marginTop: 8, padding: '10px 12px', border: '1px solid var(--accent)', borderRadius: 8, background: 'var(--paper-2)', fontSize: 12.5, lineHeight: 1.5 }}>
                       <b>{draftWarnings.length} detail{draftWarnings.length === 1 ? '' : 's'} in this draft {draftWarnings.length === 1 ? 'was' : 'were'} not in what you gave us.</b> The AI may have made {draftWarnings.length === 1 ? 'it' : 'them'} up. Check each before use:
@@ -1810,6 +1857,17 @@ export default function AutoDraftWorkspace() {
               <div className="field"><span className="field-label">Tagline</span><input value={newLetterheadTagline} onChange={e => setNewLetterheadTagline(e.target.value)} placeholder="e.g. Advocates & Solicitors, Mumbai" /></div>
               <div className="field"><span className="field-label">Address</span><input value={newLetterheadAddress} onChange={e => setNewLetterheadAddress(e.target.value)} placeholder="e.g. 4th Floor, Nariman Point, Mumbai 400021" /></div>
               <div className="field"><span className="field-label">Contact (Email / Phone)</span><input value={newLetterheadContact} onChange={e => setNewLetterheadContact(e.target.value)} placeholder="e.g. contact@firm.com · +91 98765 43210" /></div>
+              {/* Pipeline item 5: custom footer text, overrides the
+                  auto-assembled address + contact line when supplied. */}
+              <div className="field"><span className="field-label">Footer (optional, overrides address/contact)</span>
+                <textarea
+                  value={newLetterheadFooter}
+                  onChange={e => setNewLetterheadFooter(e.target.value)}
+                  rows={2}
+                  placeholder="e.g. Confidential &amp; privileged · Not for circulation · Page %p"
+                  style={{ fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, resize: 'vertical', width: '100%', padding: '8px 10px', border: '1px solid var(--rule)', borderRadius: 6, background: 'var(--paper)', color: 'var(--ink)' }}
+                />
+              </div>
               {letterheadFormError && <div style={{ fontSize: '12px', color: '#EF4444', marginTop: '4px' }}>{letterheadFormError}</div>}
             </div>
             <div className="modal-footer">
@@ -1826,6 +1884,16 @@ export default function AutoDraftWorkspace() {
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
           <span id="toastMsg">{toast}</span>
         </div>,
+        document.body
+      )}
+
+      {showPlaceholderPopup && extractedVariables.length > 0 && createPortal(
+        <PlaceholderPopup
+          variables={extractedVariables}
+          editor={adEditor}
+          onClose={() => setShowPlaceholderPopup(false)}
+          onNotify={showToast}
+        />,
         document.body
       )}
     </div>

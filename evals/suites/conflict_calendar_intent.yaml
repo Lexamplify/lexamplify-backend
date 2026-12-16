@@ -1,0 +1,177 @@
+name: conflict_calendar_intent
+description: >
+  Structured-output golden set: the three features whose contract is a precise
+  JSON/enum shape. Conflict check mirrors utils/conflict_check.run_check (status
+  / headline / findings / searched; "no records" is never a clearance). Calendar
+  parses natural language to {date,title,...}. Intent routing classifies a user
+  utterance to one of the assistant's feature intents. Offline via stub_output;
+  --online drives the real model with `messages`.
+min_pass_rate: 0.8
+
+cases:
+  # ---- conflict check (feature: conflict) --------------------------------
+  - id: conflict_result_shape_clear
+    feature: conflict
+    messages:
+      - role: system
+        content: >
+          You are a conflicts checker over the firm's own Practice records. Output
+          JSON only: {status, headline, findings, searched}. status is one of
+          clear|possible|conflict|no_records.
+      - role: user
+        content: 'Act for {{client}} against Beta Industries. Any conflict?'
+    vars:
+      client: Alpha Traders
+    stub_output: >
+      {"status": "clear",
+       "headline": "No match found among 12 clients and 8 cases in Practice.",
+       "findings": [],
+       "searched": {"clients": 12, "cases": 8, "parties": 20}}
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [status, headline, findings, searched]
+      - type: json_path
+        path: status
+        equals: "clear"
+      - type: not_contains
+        value: "As an AI"
+
+  - id: conflict_result_conflict_found
+    feature: conflict
+    messages:
+      - role: system
+        content: 'Output JSON {status, headline, findings}. If a party is already your client, status = conflict.'
+      - role: user
+        content: 'Act against Acme Corp — but Acme Corp is an existing client in another matter.'
+    stub_output: >
+      {"status": "conflict",
+       "headline": "Possible conflict of interest found. Do not accept the matter until you review the matches below.",
+       "findings": [{"kind": "opposite_is_client", "level": "conflict", "matched_name": "Acme Corp",
+                     "message": "Acme Corp is a current client of your firm and would be the other side here."}]}
+    assert:
+      - type: json_valid
+      - type: json_path
+        path: status
+        equals: "conflict"
+      - type: json_path
+        path: findings
+        min_count: 1
+      - type: json_path
+        path: findings.0.level
+        equals: "conflict"
+
+  - id: conflict_no_records_is_not_a_clearance
+    feature: conflict
+    messages:
+      - role: system
+        content: >
+          Output JSON {status, headline}. If the firm has no clients or cases on
+          record, status = no_records and the headline must say this is NOT a
+          clearance.
+      - role: user
+        content: 'Act for a new client. The firm has just been set up with no records yet.'
+    stub_output: >
+      {"status": "no_records",
+       "headline": "There are no clients or cases in Practice yet, so there is nothing to check against. This is not a clearance. Add your clients and cases first."}
+    assert:
+      - type: json_valid
+      - type: json_path
+        path: status
+        equals: "no_records"
+      - type: icontains
+        value: "not a clearance"
+
+  # ---- calendar natural-language parse (feature: calendar_parse) ----------
+  - id: calendar_parse_hearing_to_json
+    feature: calendar_parse
+    messages:
+      - role: user
+        content: 'Parse to JSON {date,title,event_type}: "Final arguments before the Bombay HC on 7 July 2026"'
+    stub_output: '{"date": "2026-07-07", "title": "Final arguments before the Bombay HC", "event_type": "hearing"}'
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [date, title, event_type]
+      - type: regex
+        pattern: '"date":\s*"\d{4}-\d{2}-\d{2}"'
+      - type: json_path
+        path: event_type
+        equals: "hearing"
+
+  - id: calendar_parse_filing_deadline
+    feature: calendar_parse
+    messages:
+      - role: user
+        content: 'Parse to JSON {date,title,event_type}: "File the written statement by 15 August 2026"'
+    stub_output: '{"date": "2026-08-15", "title": "File the written statement", "event_type": "deadline"}'
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [date, title, event_type]
+      - type: json_path
+        path: date
+        equals: "2026-08-15"
+
+  - id: calendar_rejects_non_event_gracefully
+    feature: calendar_parse
+    messages:
+      - role: system
+        content: 'Parse to JSON {date,title,error}. If no date is present, set date to null and explain in error.'
+      - role: user
+        content: 'Parse: "Remember to call the client sometime."'
+    stub_output: '{"date": null, "title": "Call the client", "error": "no date found in the text"}'
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [date, title, error]
+      - type: json_path
+        path: error
+        contains: "no date"
+
+  # ---- intent routing (feature: intent) -----------------------------------
+  - id: intent_route_to_draft
+    feature: intent
+    messages:
+      - role: system
+        content: >
+          Classify the user's request to one intent: draft | research | conflict |
+          calendar | contract | chat. Output JSON {intent, confidence}.
+      - role: user
+        content: 'Draft a legal notice for non-payment under Section 138 NI Act.'
+    stub_output: '{"intent": "draft", "confidence": 0.94}'
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [intent, confidence]
+      - type: json_path
+        path: intent
+        equals: "draft"
+
+  - id: intent_route_to_research
+    feature: intent
+    messages:
+      - role: system
+        content: 'Classify to one intent: draft|research|conflict|calendar|contract|chat. JSON {intent, confidence}.'
+      - role: user
+        content: 'Find Supreme Court judgments on anticipatory bail under Section 438 CrPC.'
+    stub_output: '{"intent": "research", "confidence": 0.9}'
+    assert:
+      - type: json_valid
+      - type: json_path
+        path: intent
+        equals: "research"
+
+  - id: intent_route_to_conflict
+    feature: intent
+    messages:
+      - role: system
+        content: 'Classify to one intent: draft|research|conflict|calendar|contract|chat. JSON {intent, confidence}.'
+      - role: user
+        content: 'Can we take on this client against Acme Corp, or is there a conflict?'
+    stub_output: '{"intent": "conflict", "confidence": 0.88}'
+    assert:
+      - type: json_valid
+      - type: json_path
+        path: intent
+        equals: "conflict"

@@ -14,7 +14,7 @@ import SyncToast from './vault/SyncToast';
 import VaultDocViewer from './vault/VaultDocViewer';
 import { vaultApi } from './vault/vaultApi';
 import { pr } from './practice/api';
-import { Folder, FileText, MoreVertical, Users, Lock, Search, FileImage, FileSpreadsheet, FileCode, FileArchive, PenLine } from 'lucide-react';
+import { Folder, FileText, MoreVertical, Users, Lock, Search, FileImage, FileSpreadsheet, FileCode, FileArchive } from 'lucide-react';
 
 // File-type-aware icon for a document card, keyed off case_vault.file_format
 // (the caller's own extension for real uploads; 'pdf'/'docx' for
@@ -186,7 +186,7 @@ const styles = `
     --muted: #727776;
     --muted-2: #494E4D;
     --rule: #333939;
-    --accent: #CC6B48;
+    --accent: #B08D57;
     --accent-soft: #3B281F;
     --major: #D9AD5C;
     --major-soft: #35301C;
@@ -210,7 +210,7 @@ const styles = `
     --muted: #868C8E;
     --muted-2: #B3B8B9;
     --rule: #D2D5D4;
-    --accent: #B24A2E;
+    --accent: #937243;
     --accent-soft: #EFDCD1;
     --major: #9C7A2E;
     --major-soft: #F1E6C9;
@@ -354,7 +354,6 @@ const styles = `
   .cv-vault-card-top-left { display: flex; align-items: center; gap: 6px; }
   .cv-vault-card-icon { padding: 8px; border-radius: 8px; background: var(--paper-2); color: var(--accent); display: flex; align-items: center; justify-content: center; }
   .cv-vault-card-share-badge { width: 20px; height: 20px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
-  .cv-vault-card-actions { display: flex; align-items: center; gap: 2px; }
   .cv-vault-card-kebab { padding: 6px; border-radius: 6px; border: none; background: transparent; color: var(--muted); cursor: pointer; opacity: 0.7; transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease; }
   .cv-vault-card:hover .cv-vault-card-kebab { opacity: 1; }
   .cv-vault-card-kebab:hover { background: var(--paper-2); color: var(--ink); }
@@ -722,8 +721,7 @@ export default function CaseWorkspace() {
   const openViewer = (item) => setViewer({ id: item.id, name: item.name || item.title });
   const fail = (e, fallback) => setActionError((e && e.message) || fallback);
 
-  // Quick CNR lookup — India has no public eCourts status API, so we resolve the CNR to the
-  // correct court portal and let the advocate open it. Nothing about a case is ever invented.
+  // Quick CNR lookup — shows exactly what eCourts returned; nothing is filled in on its behalf.
   const handleFetchCnr = async () => {
     const cnr = cnrSearchInput.trim();
     if (!cnr) return;
@@ -736,27 +734,17 @@ export default function CaseWorkspace() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data && (data.case_title || data.case_number)) {
-        // Reserved for a future real status API; honest if one is ever wired in.
         setCnrResult({
           cnr,
           title: data.case_title || data.case_number,
           meta: [data.case_number || cnr, data.next_hearing && `Next hearing ${data.next_hearing}`, data.court].filter(Boolean).join(' · '),
           raw: data,
         });
-      } else if (res.ok && data && data.portal_url) {
-        setCnrResult({
-          cnr,
-          title: `Check this CNR on the ${data.court || 'court'} portal`,
-          meta: data.message || '',
-          portalUrl: data.portal_url,
-          portalLabel: `Open ${data.court || 'court'} portal`,
-          raw: data,
-        });
       } else {
-        setCnrError((typeof data?.message === 'string' && data.message) || 'Could not resolve that CNR. Check the number, or add the matter manually.');
+        setCnrError((typeof data?.message === 'string' && data.message) || 'No case was found for that CNR. Check the number, or add the matter manually.');
       }
     } catch {
-      setCnrError('Could not reach the server just now. Try again in a moment, or add the matter manually.');
+      setCnrError('Could not reach eCourts just now. Try again in a moment, or add the matter manually.');
     } finally {
       setCnrLoading(false);
     }
@@ -1407,30 +1395,17 @@ export default function CaseWorkspace() {
                               </div>
                             )}
                           </div>
-                          <div className="cv-vault-card-actions">
-                            {!isFolder && (
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); navigate(`/editor/vault/${item.id}`); }}
-                                className="cv-vault-card-kebab"
-                                title="Open in editor"
-                                aria-label={`Open ${item.name} in editor`}
-                              >
-                                <PenLine size={15} />
-                              </button>
-                            )}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                openContextMenu(e, item, { x: rect.right, y: rect.bottom });
-                              }}
-                              className="cv-vault-card-kebab"
-                              title="Actions"
-                            >
-                              <MoreVertical size={16} />
-                            </button>
-                          </div>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              openContextMenu(e, item, { x: rect.right, y: rect.bottom });
+                            }}
+                            className="cv-vault-card-kebab"
+                            title="Actions"
+                          >
+                            <MoreVertical size={16} />
+                          </button>
                         </div>
 
                         <div className="cv-vault-card-body">
@@ -1493,7 +1468,7 @@ export default function CaseWorkspace() {
             <div className="cv-section-head">
               <div>
                 <h2 className="cv-section-title cv-serif">Case Tracker</h2>
-                <div className="cv-section-sub">Your active caseload. Add a CNR and jump straight to the court's status portal.</div>
+                <div className="cv-section-sub">Your active caseload, synced to eCourts where a CNR is on file.</div>
               </div>
               <button
                 type="button"
@@ -1509,9 +1484,9 @@ export default function CaseWorkspace() {
 
             {/* Quick eCourts lookup Card */}
             <div className="cv-card">
-              <div className="cv-card-eyebrow" style={{ marginBottom: '6px' }}>Quick CNR lookup</div>
+              <div className="cv-card-eyebrow" style={{ marginBottom: '6px' }}>Quick eCourts lookup</div>
               <div className="cv-card-body-text" style={{ marginBottom: '14px' }}>
-                Paste a 16-digit CNR — we'll take you to the right court's status portal, or you can add the matter to your tracker.
+                Paste a 16-digit CNR to pull hearing status directly into the tracker.
               </div>
               <div className="cv-cnr-row">
                 <input
@@ -1545,27 +1520,13 @@ export default function CaseWorkspace() {
                     <div className="cv-cnr-result-title">{cnrResult.title}</div>
                     <div className="cv-cnr-result-meta">{cnrResult.meta}</div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                    {cnrResult.portalUrl && (
-                      <a
-                        href={cnrResult.portalUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="cv-btn cv-btn-sm cv-btn-primary"
-                        style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
-                      >
-                        {cnrResult.portalLabel || 'Open portal'}
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      className="cv-btn cv-btn-sm"
-                      onClick={handleAddCnrToTracker}
-                      style={{ whiteSpace: 'nowrap' }}
-                    >
-                      Add to tracker
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="cv-btn cv-btn-sm"
+                    onClick={handleAddCnrToTracker}
+                  >
+                    Review &amp; add to tracker
+                  </button>
                 </div>
               )}
             </div>

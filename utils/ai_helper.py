@@ -20,6 +20,7 @@ import time
 from collections import deque
 
 from utils.llm_client import completion, RateLimitError, Timeout as LLMTimeout
+from utils import model_config
 
 # Suppress excessive LiteLLM logging in the terminal
 
@@ -43,7 +44,15 @@ _THINK_BLOCK_RE = re.compile(r'<think>.*?</think>', re.DOTALL | re.IGNORECASE)
 # below sizes each individual call correctly; _call_with_rate_limit_retry
 # below handles the OTHER half — backing off and retrying when the account
 # hits the rolling ceiling regardless of this call's own size.
-_GROQ_TPM_BUDGET = 8000
+# The TPM budget was sized for Groq's on-demand tier (8000 TPM). When
+# OPENAI_API_KEY is set and GROQ_API_KEY isn't, llm_client routes every
+# call to OpenAI gpt-4o-mini which has 200K+ TPM — so throttling to 8K
+# just slow-walks the Contract Analyzer for no reason. Bump the ceiling
+# to 100K when we detect we're on OpenAI; keep the old 8K for Groq.
+if os.getenv("OPENAI_API_KEY") and not os.getenv("GROQ_API_KEY"):
+    _GROQ_TPM_BUDGET = int(os.getenv("LLM_TPM_BUDGET", "100000"))
+else:
+    _GROQ_TPM_BUDGET = int(os.getenv("LLM_TPM_BUDGET", "8000"))
 _GROQ_TPM_SAFETY_MARGIN = 400  # headroom for the char/4 estimate below being approximate
 _MIN_COMPLETION_TOKENS = 512
 _RATE_LIMIT_RETRY_DELAYS = (12, 20)  # seconds — enough for a per-minute window to partly recover
@@ -231,13 +240,15 @@ def ask_groq(system_prompt: str, user_msg: str, max_continuations: int = 0, dead
                 # finish_reason=="length" and either continue or accept.
                 call_kwargs['max_tokens'] = max(_MIN_COMPLETION_TOKENS, min(requested_max_tokens, headroom))
 
+            _cm, _cfb = model_config.chat_models()
             response = _call_with_rate_limit_retry(
                 deadline=deadline,
                 _reserve_tokens=_estimate_tokens(messages) + int(call_kwargs.get('max_tokens') or 1500),
-                model="groq/openai/gpt-oss-120b",
+                model=_cm,
                 messages=messages,
-                fallbacks=["groq/openai/gpt-oss-20b", "groq/qwen/qwen3.6-27b"],
+                fallbacks=_cfb,
                 drop_params=True,
+                _feature="chat",
                 **call_kwargs
             )
             choice = response.choices[0]

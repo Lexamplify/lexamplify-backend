@@ -315,3 +315,11 @@
   font-size: 0.85rem;
   text-align: center;
 }
+
+/* Mobile: the 340px card-grid track min exceeds a phone's usable width,
+   forcing horizontal scroll — collapse to a single column. */
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}

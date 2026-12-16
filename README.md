@@ -3,9 +3,13 @@
 Flask API for the LexAmplify legal‑AI platform: case/matter management, a document
 vault, AI drafting, contract review, legal research (Pinecone + LLM), cause‑list /
 eCourts sync, and a document‑management system. Background work runs on Celery +
-Redis; data lives in Postgres (Neon) with a thread‑local SQLite layer for the vault.
+Redis; data lives in Postgres (AWS RDS) with a thread‑local SQLite layer for the vault.
 
 The React frontend lives in [`frontend/`](frontend/) (see its own README).
+
+Production runs on a single AWS EC2 host (Caddy for TLS + reverse proxy, gunicorn under
+the `lexamplify-backend` systemd unit on `:8200`, AWS RDS for Postgres), deployed from the
+`release/founder-testing` branch. The full runbook is in [`DEPLOY.md`](DEPLOY.md).
 
 ---
 

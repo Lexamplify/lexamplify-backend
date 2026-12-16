@@ -30,9 +30,31 @@ rank-bm25
 # Document Hub (routes/dms_routes.py, utils/dms_*.py)
 Pillow==12.3.0
 pytesseract
+# RapidOCR for scanned PDFs — CPU-only, ONNX-runtime based (same model
+# architecture as PaddleOCR but ~30-50 MB models, ~100 MB RAM instead
+# of PaddlePaddle's ~400 MB combined footprint). Fits comfortably on
+# Render's 512 MB free tier. pytesseract above stays as a hard
+# fallback for the (uncommon) case where the ONNX wheels can't install.
+# Indra (datalab-to/indra): preferred OCR engine — ONNX CPU OCR,
+# ~1.6x faster than RapidOCR on CPU and better quality, lightweight
+# (no torch/CUDA) so it fits the 512 MB free tier too. Run single-
+# process (its multiprocessing path crashes in a server thread on
+# Windows). RapidOCR below stays as the automatic fallback.
+indra-ocr
+rapidocr-onnxruntime
 openpyxl
 cryptography
+# Async-worker support — ONLY consulted when GUNICORN_WORKER_CLASS=gevent
+# (gunicorn.conf.py post_fork). Installed but completely inert under the
+# default gthread worker: nothing imports them unless gevent is selected.
+# Read deploy/aws/GEVENT_ROLLOUT.md (GO/NO-GO audit) before flipping the flag.
+# psycogreen makes psycopg2 cooperate with gevent's loop; without it every
+# DB query blocks the whole event loop.
+gevent==24.11.1
+psycogreen==1.0.2
 segno
 numpy
 opencv-python-headless
 reportlab
+duckduckgo-search>=6.0
+sentry-sdk[flask]>=2.0  # error tracking + perf tracing; inert until SENTRY_DSN set (utils/observability.py)

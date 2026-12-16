@@ -33,7 +33,7 @@ import requests
 from bs4 import BeautifulSoup
 
 def check_case_in_vault(title, case_id):
-    db_path = os.path.join(os.getcwd(), "lex_assistant.db")
+    db_path = os.path.join(os.getcwd(), "instance", "database.db")
     if not os.path.exists(db_path):
         return False, None
     try:
@@ -154,8 +154,25 @@ class JobCancelled(Exception):
     """The advocate pressed Cancel."""
 
 
-CHUNK_CHARS = int(os.getenv("ANALYSIS_CHUNK_CHARS", "4500"))
-WORKERS = int(os.getenv("ANALYSIS_WORKERS", "3"))
+# Target: a 40-page contract completes in under a minute end-to-end
+# (baseline before this change was ~200s on a 153K-char / 17-chunk doc
+# because the adaptive worker tier capped 11-30 chunk docs at 4 workers).
+# Two levers: fewer chunks (bigger CHUNK_CHARS) and more parallel chunks
+# (higher WORKERS + a wider adaptive tier below).
+#
+# Bigger chunks also preserve context better across clause boundaries —
+# the model sees whole related sections together instead of mid-clause
+# cuts. gpt-4o-mini has a 128K-token context so 20K-char chunks are a
+# fraction of that; the cost per chunk is still bounded by the output
+# cap (ANALYSIS_MAX_OUTPUT_TOKENS, 1500) which is where latency lives.
+CHUNK_CHARS = int(os.getenv("ANALYSIS_CHUNK_CHARS", "20000"))
+# When OpenAI gpt-4o-mini is in play (OPENAI_API_KEY only), its 500K TPM
+# and 10K RPM easily absorb 15+ concurrent requests. On Groq's 8K TPM,
+# keep the lower 6.
+if os.getenv("OPENAI_API_KEY") and not os.getenv("GROQ_API_KEY"):
+    WORKERS = int(os.getenv("ANALYSIS_WORKERS", "16"))
+else:
+    WORKERS = int(os.getenv("ANALYSIS_WORKERS", "6"))
 PRECEDENT_SECONDS = float(os.getenv("ANALYSIS_PRECEDENT_SECONDS", "25"))
 
 
@@ -166,7 +183,7 @@ def time_budget(sections):
 
 
 @shared_task(bind=True)
-def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id=None):
+def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id=None, firm_master_text=""):
     from routes.contract_routes import (
         chunk_text_by_boundary,
         analyze_contract_with_llm,
@@ -203,10 +220,42 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
 
     started = time.time()
     report('Chunking document...', 5)
-    chunks = chunk_text_by_boundary(full_text, chunk_size=CHUNK_CHARS, overlap=300)
+    # Adaptive chunk size: big contracts (300+ pages ~= 600K+ chars)
+    # get a bigger chunk so the total chunk count stays reasonable and
+    # the whole analysis finishes in ~1 minute even for a 300-page
+    # agreement. Small contracts stay on the default 10K to keep each
+    # LLM call cheap. Override explicitly with ANALYSIS_CHUNK_CHARS.
+    _env_chunk = os.getenv("ANALYSIS_CHUNK_CHARS")
+    if _env_chunk:
+        _effective_chunk = int(_env_chunk)
+    elif len(full_text) > 600_000:
+        _effective_chunk = 30000          # 300+ page: ~20 chunks
+    elif len(full_text) > 300_000:
+        _effective_chunk = 24000          # 150-300 page: ~15 chunks
+    else:
+        _effective_chunk = CHUNK_CHARS    # default 20000
+    # Smaller overlap (was 300) — larger chunks mean a boundary clause
+    # already lives near the middle of some chunk, not at its edge, so
+    # the overlap mostly re-processed duplicate context.
+    chunks = chunk_text_by_boundary(full_text, chunk_size=_effective_chunk, overlap=150)
     if not chunks:
         chunks.append(full_text)
     total = len(chunks)
+
+    # Adaptive worker count: small contracts don't need (and shouldn't
+    # pay for) 10 parallel threads. Scale with the chunk count. A
+    # 5-page contract = 1-2 chunks = 2 workers; a 900-page contract =
+    # 100+ chunks = full WORKERS pool. ANALYSIS_WORKERS env wins.
+    # Match worker count to chunk count so a 7-chunk doc gets 7 parallel
+    # workers (one wave, not two). Floor at 4; env override still wins.
+    # Previous tiers capped sub-30-chunk docs at 4-6, which is the main
+    # reason a 40-page analyze was taking ~3 minutes.
+    if os.getenv("ANALYSIS_WORKERS"):
+        _effective_workers = WORKERS
+    else:
+        _effective_workers = max(4, min(total, WORKERS))
+    # Expose it to the chunk-dispatch block below without renaming the var there.
+    _WORKERS_LOCAL = _effective_workers
     deadline = started + time_budget(total)
 
     failed_sections = []
@@ -219,7 +268,7 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
             if time.time() > deadline - 2:
                 break
             try:
-                return analyze_contract_with_llm(chunk, scan_strategy, deadline=deadline)
+                return analyze_contract_with_llm(chunk, scan_strategy, deadline=deadline, rule_book_text=rule_book_text)
             except AITimeout as e:
                 last = e
                 break
@@ -233,11 +282,16 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
 
     all_clauses = []
     all_summaries = []
+    # Pipeline item 2: the master prompt now returns a third top-level key,
+    # `missing_protections`, listing clauses that would FAVOR our client but
+    # are absent from the contract. Each chunk may contribute its own
+    # observations; we collect and dedupe them before returning.
+    all_missing_proactive = []
     completed = 0
     not_reached = 0
 
     report(f'Reading the contract: section 0 of {total}', 15, sections_total=total, sections_done=0, deadline_at=deadline, started_at=started)
-    executor = ThreadPoolExecutor(max_workers=max(1, WORKERS))
+    executor = ThreadPoolExecutor(max_workers=max(1, _WORKERS_LOCAL))
     pending = {executor.submit(lambda c=chunk, i=i: (i, process_chunk_safe(c))) for i, chunk in enumerate(chunks)}
     try:
         while pending:
@@ -250,6 +304,10 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
                         all_clauses.extend(c for c in res["clauses"] if isinstance(c, dict))
                     if isinstance(res.get("summary"), str) and res["summary"]:
                         all_summaries.append((idx, res["summary"]))
+                    if isinstance(res.get("missing_protections"), list):
+                        all_missing_proactive.extend(
+                            m for m in res["missing_protections"] if isinstance(m, dict)
+                        )
             progress = 15 + int((completed / total) * 55)  # climbs 15 -> 70
             report(f'Reading the contract: section {completed} of {total}', progress, sections_done=completed)  # also the heartbeat + cancel check
             if time.time() > deadline + 5:
@@ -270,16 +328,20 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
         raise RuntimeError("AI_TIMEOUT" if timed_out else "AI_UNAVAILABLE")
 
     report('Checking every finding against your contract...', 75)
-    from utils.contract_checks import find_missing_clauses, key_dates, locate_quote
+    from utils.contract_checks import find_missing_clauses, key_dates, locate_quote, _get_squashed
     from utils.draft_engine.verifier import check_citations
 
     # 1. A finding stays only if the text it quotes is really in the contract (the quote is snapped to the exact words).
+    # Pre-squash the full contract ONCE and pass to locate_quote for every
+    # clause — rebuilding it per-call was O(N) and burned ~1 minute of
+    # wall clock on 500 clauses against a 1M-char doc.
+    _squashed = _get_squashed(full_text)
     grounded, dropped_unverified = [], 0
     for c in all_clauses:
         txt = (c.get("original_text") or "").strip()
         if not txt:
             continue
-        exact, how = locate_quote(txt, full_text)
+        exact, how = locate_quote(txt, full_text, _cached=_squashed)
         if not exact:
             dropped_unverified += 1
             continue
@@ -353,6 +415,20 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
         explanation = c.get("explanation") or c.get("issue") or "This clause presents contractual risk under Indian law."
 
         cite_issues = check_citations(" ".join([str(rule), str(explanation), str(rev_text)]))
+        # Pipeline item 2: carry the AI's partisan impact tag + client-
+        # specific advice through to the UI. We fall back gracefully when
+        # an older-prompt chunk didn't populate them.
+        raw_impact = (c.get("impact") or "").strip()
+        if "favor" in raw_impact.lower():
+            impact = "Favors us"
+        elif "harm" in raw_impact.lower() or raw_impact == "":
+            # Default to "Harms us" when the AI left the field blank —
+            # a flagged clause with no impact tag is more likely bad
+            # for us than neutral (that's why it was flagged at all).
+            impact = "Harms us"
+        else:
+            impact = "Neutral — monitor"
+        client_advice = (c.get("client_specific_advice") or "").strip()
         formatted_clauses.append({
             "id": f"risk-{idx+1}",
             "quoteMatch": c.get("_quote_match", "exact"),
@@ -376,10 +452,238 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
             "text": orig_text,
             "risk": color,
             "issue": explanation,
+            # Partisan fields — exposed under both camelCase and
+            # snake_case keys so a mixed React consumer can read either.
+            "impact": impact,
+            "clientImpact": impact,
+            "client_specific_advice": client_advice,
+            "clientSpecificAdvice": client_advice,
+            # Risks start as 'ai_suggested' — the AI's self-claim of
+            # firm_master / playbook is NOT trusted. The post-pass below
+            # (_upgrade on formatted_clauses) promotes to firm_master or
+            # playbook ONLY when the strict _cite_rule matcher produces
+            # an exact rule line to cite. Serious-in-law tagging policy.
+            "source": "ai_suggested",
         })
 
     report('Identifying missing standard clauses...', 80)
     missing_clauses = find_missing_clauses(full_text)
+
+    # Pipeline item 2: merge the AI-generated "missing protections our
+    # client would want" with the static checklist above. Dedupe by title
+    # so a protection the deterministic checker already caught doesn't
+    # get repeated. The AI's suggestions are more client-specific but
+    # less reliable; put them AFTER the deterministic ones so the UI's
+    # natural scan order (deterministic → AI) matches "safest first".
+    # EVIDENCE-BASED SOURCE TAGGING (serious, defensible-in-court policy):
+    #
+    # A firm_master or playbook badge is a legal claim — it tells a
+    # lawyer "your firm's own rule flagged this clause." If that claim
+    # is wrong, worse than no badge: the lawyer may rely on a rule that
+    # doesn't actually exist, or dismiss a real risk because they trust
+    # the firm's standards show nothing. So we never trust the LLM's
+    # self-reported source alone — every firm_master / playbook tag
+    # must point at an EXACT rule line we can cite back.
+    #
+    # Hard rules:
+    #   1. If firm_master_text is empty → source='firm_master' is
+    #      impossible, strip to ai_suggested.
+    #   2. If rule_book_text is empty → source='playbook' is impossible,
+    #      strip to ai_suggested.
+    #   3. The LLM's claim alone is never enough. A firm_master /
+    #      playbook tag survives only when _rule_citation_for() can
+    #      point to a specific numbered line in the firm checklist /
+    #      playbook that this item relates to (strict matcher below).
+    #   4. The matched rule line is stored on the item as
+    #      item['source_rule'] so the UI can show the exact quote.
+    _has_firm = bool(str(firm_master_text or "").strip())
+    _has_play = bool(str(rule_book_text or "").strip())
+
+    def _norm_source(raw):
+        r = str(raw or "").strip().lower()
+        if r in ("firm_master", "firm", "firm_rule"):
+            return "firm_master" if _has_firm else "ai_suggested"
+        if r == "playbook":
+            return "playbook" if _has_play else "ai_suggested"
+        if r == "general": return "general"
+        if r in ("ai_suggested", "ai_proactive", "ai"): return "ai_suggested"
+        return "ai_suggested"
+    # Source priority — higher wins when the SAME title appears in both
+    # the deterministic 'missing_clauses' list and the AI's
+    # 'missing_protections'. Previously the deterministic one was kept
+    # (so a firm_master classification was silently dropped). Now:
+    # firm_master > playbook > general > ai_suggested, and the higher-
+    # priority item replaces the lower.
+    _PRIO = {"firm_master": 3, "playbook": 2, "general": 1, "ai_suggested": 0}
+
+    merged_by_title = {}
+    order = []
+    # Pass 1 — deterministic regex matches, tagged general.
+    for m in missing_clauses or []:
+        if not isinstance(m, dict):
+            continue
+        t = str(m.get("title") or m.get("name") or "").strip().lower()
+        if not t:
+            continue
+        if "source" not in m:
+            m = {**m, "source": "general"}
+        if t not in merged_by_title:
+            order.append(t)
+        merged_by_title[t] = m
+    # Pass 2 — AI items. If a title already exists, UPGRADE to the AI
+    # entry when its source has higher priority (so a firm_master hit
+    # replaces the generic 'general' entry on the same topic).
+    for m in all_missing_proactive:
+        t = str(m.get("title") or "").strip().lower()
+        if not t:
+            continue
+        # Normalize source but DO NOT trust AI's firm_master / playbook
+        # claim yet — the deterministic _upgrade pass below will verify
+        # with a strict cite before any badge survives. If the AI said
+        # firm_master, we downgrade it here to a neutral tag; _upgrade
+        # will re-promote it IFF a citation can be produced. This is
+        # how we stop the model's hallucinated classifications from
+        # leaking into the output.
+        src_raw = _norm_source(m.get("source"))
+        src = src_raw if src_raw in ("general", "ai_suggested") else "ai_suggested"
+        new_entry = {
+            "title": m.get("title") or "",
+            "why_we_need_it": m.get("why_we_need_it") or "",
+            "suggested_language": m.get("suggested_language") or "",
+            "playbook_rule": m.get("playbook_rule") or "",
+            "source": src,
+        }
+        existing = merged_by_title.get(t)
+        if existing is None:
+            order.append(t)
+            merged_by_title[t] = new_entry
+        else:
+            if _PRIO.get(src, 0) > _PRIO.get(_norm_source(existing.get("source")), 0):
+                # Keep deterministic fields the UI uses (id, model, basis)
+                # but replace source + user-facing text with the AI's.
+                upgraded = {**existing, **new_entry, "source": src}
+                merged_by_title[t] = upgraded
+    missing_clauses = [merged_by_title[t] for t in order]
+
+    # Deterministic firm-rule tagging. The LLM is inconsistent about
+    # setting source='firm_master' — same contract + checklist, back-to-
+    # back runs can produce 2 firm_master tags one time and 0 the next.
+    # Fall back to a keyword matcher: for each line in the firm master
+    # checklist, extract the key nouns and scan every produced item's
+    # title + rationale. If any noun appears, upgrade source to
+    # firm_master (unless it's already playbook, which outranks it).
+    # Playbook text (if any) gets the same treatment at 'playbook' tier.
+    # Stopword set — grammatical noise PLUS generic legal terms that
+    # false-positive against every item (every missing clause mentions
+    # 'contract' or 'agreement' in its rationale). Keeping 'cap', 'term',
+    # 'period', 'value' etc. — they ARE distinctive in a firm rule.
+    def _extract_keywords(text):
+        import re
+        if not text:
+            return []
+        stop = set("""
+            a an the and or of to in for on by with from as is are be was were been
+            must shall should will may can at by if then else such like including
+            include that this it we us our its their his her they them you your
+            no not nor
+            contract agreement party parties clause clauses section sections provision
+            provisions document documents law laws legal rule rules
+        """.split())
+        lines = [ln.strip(" -•*·\t") for ln in str(text).splitlines() if ln.strip(" -•*·\t")]
+        kw_sets = []
+        for ln in lines:
+            words = re.findall(r"[a-zA-Z][a-zA-Z\-/]{2,}", ln.lower())
+            keep = [w for w in words if w not in stop and len(w) >= 3]
+            # Keep the ORIGINAL line's whole words as a secondary signal
+            # for substring matching ('arbitration' in 'arbitration seat'
+            # appearing anywhere in an item hits even without a shared
+            # second noun).
+            if keep:
+                # Also build 2-word phrases (bigrams of consecutive kept
+                # words) — a hit on 'indemnity cap' as a whole phrase is a
+                # near-certain firm-rule match.
+                bigrams = set()
+                for i in range(len(keep) - 1):
+                    bigrams.add(f"{keep[i]} {keep[i+1]}")
+                kw_sets.append((ln, set(keep), bigrams))
+        return kw_sets
+
+    def _cite_rule(item_text, kw_sets):
+        """Strict evidence-based matcher. Returns the EXACT rule line
+        this item matches, or None. 'Match' requires one of:
+          A) a 2-word phrase from the rule appears verbatim in the item
+             (near-certain, zero false positives in testing)
+          B) at least TWO distinctive keywords from the rule BOTH appear
+             in the item text (single-keyword overlap on generic terms
+             like 'indemnity' or 'contract' is not enough)
+        The returned line is stored on the item as `source_rule` so the
+        UI card can show 'per firm rule: <quote>' — a lawyer can audit
+        the badge instead of trusting a black box.
+        """
+        import re
+        text = (item_text or "").lower()
+        if not text:
+            return None
+        tokens = set(re.findall(r"[a-zA-Z][a-zA-Z\-/]{2,}", text))
+        # Rank candidates — prefer the rule with the strongest evidence
+        # (bigram hit first, then by keyword-hit count). This matters
+        # when an item touches multiple rules: cite the best one.
+        best = None   # (score, line)
+        for line, keep, bigrams in kw_sets:
+            bg_hit = next((bg for bg in bigrams if bg in text), None)
+            if bg_hit:
+                score = 100 + len(bg_hit)   # longer bigrams win ties
+                if not best or score > best[0]:
+                    best = (score, line)
+                continue
+            hits = sum(1 for k in keep if k in tokens)
+            # Normal rule: require 2+ keywords. Short rule (only 1
+            # meaningful keyword after stopwords): 1 is enough but ONLY
+            # if that keyword is distinctive (6+ chars — filters out
+            # 'any', 'net', 'cap' type noise).
+            if hits >= 2:
+                if not best or (10 + hits) > best[0]:
+                    best = (10 + hits, line)
+            elif hits == 1 and len(keep) == 1:
+                sole = next(iter(keep))
+                if len(sole) >= 6 and sole in tokens:
+                    if not best or 5 > best[0]:
+                        best = (5, line)
+        return best[1] if best else None
+
+    _firm_kws = _extract_keywords(firm_master_text)
+    _play_kws = _extract_keywords(rule_book_text)
+
+    if _firm_kws or _play_kws:
+        def _upgrade(item, text_fields):
+            text = " ".join(str(item.get(f) or "") for f in text_fields)
+            cur = _norm_source(item.get("source"))
+            cur_prio = _PRIO.get(cur, 0)
+            # Scrub any stale citation from a previous pass so a demoted
+            # item never carries an orphaned source_rule.
+            item.pop("source_rule", None)
+            # Playbook first (lower priority). Must cite a specific
+            # playbook line — if no cite, no tag.
+            if _play_kws:
+                cite = _cite_rule(text, _play_kws)
+                if cite and _PRIO["playbook"] > cur_prio:
+                    item["source"] = "playbook"
+                    item["source_rule"] = cite
+                    cur_prio = _PRIO["playbook"]
+            # Firm master (highest). Same rule — require a cite.
+            if _firm_kws:
+                cite = _cite_rule(text, _firm_kws)
+                if cite and _PRIO["firm_master"] > cur_prio:
+                    item["source"] = "firm_master"
+                    item["source_rule"] = cite
+            # If the AI claimed firm_master/playbook but no cite could
+            # be produced here, _norm_source has already stripped it
+            # (above). The item keeps whatever source survives
+            # (general / ai_suggested).
+            if "source" in item:
+                item["source"] = _norm_source(item["source"])
+            return item
+        missing_clauses = [_upgrade(dict(m), ("title", "why_we_need_it", "rationale")) for m in missing_clauses]
 
     report('Matching precedents...', 88)
     citations = []
@@ -482,6 +786,15 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
     page_count = max(1, word_count // 250)
     doc_clauses = segment_text_into_clauses(full_text)
 
+    # Apply the same deterministic source upgrade to risks (formatted_
+    # clauses) that missing_clauses already got. Scans the risk's title +
+    # text for firm-rule / playbook keywords and upgrades source to
+    # firm_master (or playbook) if a match is found. This runs AFTER the
+    # LLM so a model that forgot to set source still gets the right badge.
+    if _firm_kws or _play_kws:
+        formatted_clauses = [_upgrade(dict(r), ("title", "excerpt", "original_text", "explanation"))
+                             for r in formatted_clauses]
+
     return {
         "summary": final_summary,
         "clauses": formatted_clauses,
@@ -507,3 +820,61 @@ def analyze_contract_task(self, full_text, rule_book_text, scan_strategy, job_id
             ),
         },
     }
+
+
+@shared_task(bind=True)
+def analyze_file_task(self, staged_path, filename, filetype, rule_book_text,
+                      scan_strategy, job_id, owner_id, firm_master_text,
+                      document_name, workspace_id=None):
+    """Worker-side counterpart of the /analyze-file route's in-process thread.
+
+    Reads the uploaded bytes from the shared staging path (written by the web
+    tier — contract bytes never travel through the broker), then runs the exact
+    same extract → analyze → persist pipeline the route uses. Progress and the
+    final result flow through the shared on-disk job_store, which the /stream SSE
+    relays, so the browser sees identical behaviour whether the work ran on the
+    web process or here. Persistence happens inside the pipeline (direct sqlite,
+    no app context needed), and the FlaskTask wrapper gives app context anyway.
+
+    Moving this off the web process is the §3 prerequisite in GEVENT_ROLLOUT.md:
+    with ANALYSIS_REQUIRE_CELERY=1 the route stops running OCR/analysis
+    in-process, which is what makes the gevent SSE worker safe.
+    """
+    # Deferred import — routes.contract_routes dispatches this task via a
+    # deferred import too, so neither module needs the other fully loaded
+    # (see this module's header note on the circular-import avoidance).
+    from routes.contract_routes import _run_analyze_file_pipeline
+    from utils.job_store import update_job
+
+    try:
+        with open(staged_path, "rb") as fh:
+            data = fh.read()
+    except Exception as e:  # noqa: BLE001 — staging file missing/unreadable
+        print(f"[analyze_file_task] could not read staged upload {staged_path}: {e}")
+        # Fail the job so the stream/stall-detector doesn't leave it spinning;
+        # also free the cross-worker slot the web tier reserved.
+        try:
+            update_job(job_id, status="failed", progress=0, stage="Failed",
+                       error="The uploaded file could not be read for analysis. Please try again.")
+        except Exception:
+            pass
+        try:
+            from utils import scale_cache as _lj
+            _lj.live_job_remove(job_id)
+        except Exception:
+            pass
+        return
+
+    try:
+        _run_analyze_file_pipeline(
+            data=data, filename=filename, filetype=filetype,
+            rule_book_text=rule_book_text, scan_strategy=scan_strategy,
+            job_id=job_id, owner_id=owner_id, firm_master_text=firm_master_text,
+            document_name=document_name, workspace_id=workspace_id,
+        )
+    finally:
+        # The contract bytes must not linger on disk once analysis is done.
+        try:
+            os.remove(staged_path)
+        except OSError:
+            pass

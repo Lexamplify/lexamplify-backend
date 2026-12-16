@@ -36,12 +36,12 @@ def real(tmp_path_factory):
     mp.setenv("LPMS_SCHEDULER", "0")
     import app as app_module
     importlib.reload(app_module)
-    from tests.helpers_app import create_app_here
-    flask_app = create_app_here(app_module, mp)
+    flask_app = app_module.create_app()
     flask_app.config.update(TESTING=True)
-    # never reach for the network: the AI call fails instantly and the viewer must fall back to a plain read-out
-    import utils.ai_helper as ai
-    mp.setattr(ai, "ask_groq", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network in tests")))
+    # The AI call must fail instantly so the viewer falls back to a plain read-out. That stub is applied
+    # per-test in `fresh_allowances` (function scope), NOT here: this fixture is module-scoped and is
+    # imported into several other test modules, so a monkeypatch left on the shared ai_helper here would
+    # outlive this module and leak the stub into unrelated tests (e.g. the ask_groq timeout/deadline tests).
     yield flask_app, app_module
     try:
         app_module._DMS_BP.worker.stop(timeout=10)
@@ -51,9 +51,14 @@ def real(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def fresh_allowances(real):
+def fresh_allowances(real, monkeypatch):
     from utils.limiter import limiter
     limiter.reset()
+    # never reach for the network: the AI call fails instantly and the viewer must fall back to a plain
+    # read-out. Applied here (function scope) so it is undone after every test and never leaks into later
+    # modules that share the module-scoped `real` app.
+    import utils.ai_helper as ai
+    monkeypatch.setattr(ai, "ask_groq", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network in tests")))
 
 
 class Browser:
@@ -93,10 +98,14 @@ class Browser:
 def test_a_new_user_sees_zeros_and_an_empty_timeline_not_sample_data(real):
     u = Browser(real[0])
     o = u.get("/api/vault/overview").get_json()
+    # A brand-new self-serve user now gets their own (empty) personal practice
+    # on sign-up, so `practice` is True — but every COUNT must still be zero and
+    # there must be no sample/seed data. That empty-not-faked guarantee is what
+    # this test protects.
     assert o["documents"] == 0 and o["matters"] == 0 and o["categories"] == 0 and o["drafts"] == 0
-    assert o["documents_this_week"] == 0 and o["hearings_this_week"] == 0 and o["practice"] is False and o["case_docs"] == {}
+    assert o["documents_this_week"] == 0 and o["hearings_this_week"] == 0 and o["practice"] is True and o["case_docs"] == {}
     t = u.get("/api/vault/timeline").get_json()
-    assert t["events"] == [] and t["practice"] is False
+    assert t["events"] == [] and t["practice"] is True
 
 
 def test_practice_cases_hearings_and_documents_flow_into_the_vault_numbers_and_timeline(real):
@@ -312,7 +321,10 @@ def test_save_as_cannot_reach_other_users_folders_matters_or_documents(real):
     fid = a.send("post", "/api/vault/folders", {"name": "Mine"}).get_json()["id"]
     did = a.upload("a.pdf", make_pdf([ORDER_TEXT]))
     dest = b.get("/api/vault/destinations").get_json()
-    assert dest["folders"] == [] and dest["practice"]["enabled"] is False
+    # b now has their own (empty) personal practice from sign-up, so it is
+    # enabled — but b still has zero folders of their own, and (asserted below)
+    # cannot reach a's folders, documents or practice cases.
+    assert dest["folders"] == [] and dest["practice"]["enabled"] is True
     mine = f"/api/vault/documents/{did}/save-as"
     assert b.send("post", mine, {"html": "<p>x</p>", "format": "docx", "destination": "vault"}).status_code == 404
     other_doc = b.upload("b.pdf", make_pdf([ORDER_TEXT]))

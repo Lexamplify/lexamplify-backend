@@ -50,7 +50,9 @@ def test_vault_draft_save_lands_on_disk_in_disk_mode(tmp_path, monkeypatch):
                      "title": "Disk durability", "format": "docx", "destination": "vault"})
     assert r.status_code in (200, 201), r.get_json()
     # The document bytes must be a file on disk, and the SQLite row only a reference.
-    con = sqlite3.connect(str(tmp_path / "lex_assistant.db"))
+    # The vault blueprint (app.py) writes case_vault into instance/database.db, resolved
+    # against the CWD that make_app chdir's to (tmp_path) — not lex_assistant.db.
+    con = sqlite3.connect(str(tmp_path / "instance" / "database.db"))
     row = con.execute("SELECT file_blob FROM case_vault ORDER BY id DESC LIMIT 1").fetchone()
     con.close()
     raw = row[0]

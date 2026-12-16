@@ -101,8 +101,12 @@ def test_each_firm_only_ever_sees_its_own_records(world):
     _seed(a)
     rb = _check(b, "Kumar Traders", ["Sundaram Agencies"])
     assert rb["status"] == "no_records" and rb["searched"]["clients"] == 0       # firm B cannot see firm A's clients or cases
+    # A registered user gets a personal firm (register bootstraps one via
+    # _ensure_personal_firm), so c's check runs against an EMPTY practice and
+    # honestly reports no_records — never a NO_FIRM crash, and never firm A's data.
     r = c.post("/api/practice/conflicts/check", json={"client_name": "x"})
-    assert r.status_code == 403 and r.get_json()["code"] == "NO_FIRM"            # no practice yet: a plain message, not a crash
+    assert r.status_code == 200 and r.get_json()["status"] == "no_records"
+    assert r.get_json()["searched"]["clients"] == 0
 
 
 def test_inputs_are_validated_and_errors_are_plain(world):
@@ -130,8 +134,10 @@ def test_the_older_conflict_screen_answers_from_real_records_too(world):
     assert r["status"] == "High Conflict" and any("Kumar Traders" in x["excerpt"] for x in r["results"])
     assert a.post("/api/conflict/check", json={"entity_name": "Rajesh Sharma"}).get_json()["status"] == "Clear"
     assert b.post("/api/conflict/check", json={"entity_name": "Kumar Traders"}).get_json()["status"] == "No Records"
-    nofirm = c.post("/api/conflict/check", json={"entity_name": "x"})
-    assert nofirm.status_code == 403 and "message" in nofirm.get_json()
+    # c has a personal firm (registration bootstraps one) but no records, so the
+    # older screen answers "No Records" from its empty practice, not a 403.
+    empty = c.post("/api/conflict/check", json={"entity_name": "x"})
+    assert empty.status_code == 200 and empty.get_json()["status"] == "No Records"
     assert a.post("/api/conflict/check", json={"entity_name": ""}).status_code == 400
 
 

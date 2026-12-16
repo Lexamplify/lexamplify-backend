@@ -99,8 +99,7 @@ def _symlink_onto_persistent_disk(relative_path):
 # this env var points at its mount path — locally it's unset, so this
 # block is a no-op and both paths resolve exactly as they always have.
 if _persistent_data_dir and os.path.isdir(_persistent_data_dir):
-    _symlink_onto_persistent_disk('lex_assistant.db')
-    _symlink_onto_persistent_disk(os.path.join('instance', 'client_data.db'))
+    _symlink_onto_persistent_disk(os.path.join('instance', 'database.db'))
 
 # timeout: the Document Hub's extraction workers write to this same file from their own
 # connections, so a write here may have to wait a moment for one of theirs to finish. sqlite3's
@@ -116,6 +115,13 @@ class _ThreadLocalDB:
     def _conn(self):
         c = getattr(self._local, "c", None)
         if c is None:
+            # Ensure the parent dir exists first: on a brand-new deployment (or an
+            # isolated test that chdir's to an empty dir) 'instance/' may not exist
+            # yet, and sqlite3.connect fails with "unable to open database file",
+            # which silently skipped the whole raw-sqlite schema bootstrap.
+            _d = os.path.dirname(self._path)
+            if _d:
+                os.makedirs(_d, exist_ok=True)
             c = sqlite3.connect(self._path, check_same_thread=False, timeout=30)
             self._local.c = c
         return c
@@ -130,7 +136,7 @@ class _ThreadLocalDB:
     def __iter__(self):
         return iter(self._conn())
 
-db = _ThreadLocalDB('lex_assistant.db')
+db = _ThreadLocalDB(os.path.join('instance', 'database.db'))
 
 def _backfill_public_vault_rows(conn):
     """One-time backfill run only when the is_public column is first added.
@@ -162,286 +168,19 @@ def _backfill_public_vault_rows(conn):
 
 
 def init_db():
-    conn = db
-    c = conn.cursor()
-    c.execute('DROP TABLE IF EXISTS calendar_events')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS calendar_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_date TEXT,
-            event_type TEXT,
-            title TEXT,
-            related_case_id TEXT,
-            location TEXT,
-            opposing_counsel TEXT
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS case_vault (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            case_id TEXT,
-            title TEXT,
-            doc_type TEXT,
-            content TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # Adjacency-list folder hierarchy for Case Vault
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS vault_folders (
-            id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT    NOT NULL,
-            parent_id INTEGER REFERENCES vault_folders(id) ON DELETE CASCADE,
-            user_id INTEGER,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # Migration: add folder_id + smart_title + tags + file_blob + file_format + ratio_headnote to case_vault if not present
-    for _col, _type in (('folder_id', 'INTEGER'), ('smart_title', 'TEXT'), ('tags', 'TEXT'), ('file_blob', 'BLOB'), ('file_format', 'TEXT'), ('ratio_headnote', 'TEXT')):
-        try:
-            c.execute(f'ALTER TABLE case_vault ADD COLUMN {_col} {_type}')
-        except Exception:
-            pass
-    # Ownership boundary — nullable, and deliberately NEVER backfilled for
-    # pre-existing rows (see the vault authorization audit): every row that
-    # predates this column has no reliable owner in the data itself, so it
-    # stays NULL rather than being fabricated.
-    # New rows written through the now-authenticated vault endpoints always
-    # get a real user_id going forward.
-    for _tbl in ('case_vault', 'vault_folders'):
-        try:
-            c.execute(f'ALTER TABLE {_tbl} ADD COLUMN user_id INTEGER')
-        except Exception:
-            pass
-    try:
-        c.execute('ALTER TABLE case_vault ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0')
-    except Exception:
-        pass
-    else:
-        _backfill_public_vault_rows(conn)
-    # Standard-blueprint folders (see /api/vault/folders/init-blueprint) are
-    # marked protected so they can't be renamed/deleted out from under a
-    # matter with linked documents — everything else defaults unprotected.
-    try:
-        c.execute('ALTER TABLE vault_folders ADD COLUMN protected BOOLEAN DEFAULT 0')
-    except Exception:
-        pass
-    # Per-node "Anyone with the link" toggle (Phase 2 sharing) — distinct
-    # from an explicit per-person share row in document_vault_shares below.
-    for _tbl in ('case_vault', 'vault_folders'):
-        try:
-            c.execute(f'ALTER TABLE {_tbl} ADD COLUMN link_shared BOOLEAN DEFAULT 0')
-        except Exception:
-            pass
-    # Explicit per-person shares (Phase 2 sharing), uniform across folders
-    # and documents. Cascade is NOT stored here — sharing a folder grants
-    # access to its contents by walking the ancestor chain at
-    # permission-check time (see _effective_permission), so moving a folder
-    # or adding new children later can never leave a stale/duplicated grant
-    # behind. UNIQUE lets a re-share just update the existing row's
-    # permission instead of accumulating duplicates.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS document_vault_shares (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            node_type      TEXT    NOT NULL CHECK (node_type IN ('folder', 'document')),
-            node_id        INTEGER NOT NULL,
-            team_member_id INTEGER NOT NULL,
-            permission     TEXT    NOT NULL DEFAULT 'view' CHECK (permission IN ('view', 'edit')),
-            created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(node_type, node_id, team_member_id)
-        )
-    ''')
-    # AI Provenance / Audit Trail — links saved docs to the agent conversation that produced them
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS vault_audit (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            folder_id      INTEGER REFERENCES vault_folders(id) ON DELETE SET NULL,
-            vault_doc_id   INTEGER,
-            session_title  TEXT,
-            messages_json  TEXT,
-            created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # Phase 3 — the real Provenance Trail. Kept separate from vault_audit
-    # above (which stays exactly as-is, still serving its narrower "AI
-    # conversation behind one saved document" purpose) since this instead
-    # records every mutation across the whole vault: folder/document
-    # create/rename/move/delete, upload, share/unshare, link-share toggle.
-    # One GLOBAL linear hash chain, not per-node — content_hash chains off
-    # the previous row's content_hash (see _write_provenance), so altering
-    # or deleting any past row breaks every hash after it. node_id and
-    # owner_user_id are snapshots at write time and are NOT re-validated
-    # against current state, since a deleted node's history must survive
-    # its own deletion for this to be worth anything as a real audit trail.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS vault_provenance (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            node_type      TEXT NOT NULL CHECK (node_type IN ('folder', 'document')),
-            node_id        INTEGER,
-            node_name      TEXT NOT NULL,
-            action         TEXT NOT NULL,
-            actor_user_id  INTEGER,
-            owner_user_id  INTEGER,
-            detail         TEXT,
-            content_hash   TEXT NOT NULL,
-            created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # ── Home Gateway v4 — real Matter/Team backend ──────────────────────────
-    # Replaces the old client-only Zustand+localStorage "organization" store.
-    # Lives alongside case_vault/vault_folders in this same lex_assistant.db
-    # connection (not instance/client_data.db) — the most recent, most
-    # structurally similar precedent in this app, and Matter Documents
-    # deliberately reuse case_vault directly (case_id = 'matter:<id>', see
-    # the /api/matters/<id>/documents route) rather than a parallel storage
-    # table, so keeping them in the same physical database avoids any
-    # cross-database join question for that reuse.
-    #
-    # Every row here gets a real owner_user_id from creation onward (unlike
-    # Case Vault's legacy NULL-is-shared carve-out, which exists only for
-    # pre-existing unowned rows that predate any ownership boundary) —
-    # there is no such legacy data for Matter/Team, so ownership is a plain
-    # equality check, or team membership for team-scoped matters.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS teams (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            name           TEXT    NOT NULL,
-            description    TEXT,
-            is_private     BOOLEAN NOT NULL DEFAULT 0,
-            owner_user_id  INTEGER NOT NULL,
-            created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS team_memberships (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-            user_id     INTEGER NOT NULL,
-            role        TEXT    NOT NULL DEFAULT 'member',
-            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(team_id, user_id)
-        )
-    ''')
-    # team_id is genuinely nullable — this is the actual fix for "a matter
-    # cannot exist without immediately belonging to a team" (Home Gateway
-    # v4 brief §7): a lawyer working solo can create a matter with no team
-    # at all, and assign one later via PATCH /api/matters/<id>/team.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS matters (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            title          TEXT    NOT NULL,
-            status         TEXT    NOT NULL DEFAULT 'open',
-            team_id        INTEGER REFERENCES teams(id) ON DELETE SET NULL,
-            lead_counsel   TEXT,
-            opened_date    DATE,
-            owner_user_id  INTEGER NOT NULL,
-            created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS deadlines (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            matter_id     INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-            title         TEXT    NOT NULL,
-            date          DATE,
-            description   TEXT,
-            ai_extracted  BOOLEAN NOT NULL DEFAULT 0,
-            created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # Named tasks_matter (not `tasks`) — that name is already the Team
-    # screen's own task board (routes/team_routes.py), an unrelated feature.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS tasks_matter (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            matter_id   INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-            title       TEXT    NOT NULL,
-            done        BOOLEAN NOT NULL DEFAULT 0,
-            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS handoff_notes (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            matter_id       INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-            author_user_id  INTEGER NOT NULL,
-            text            TEXT    NOT NULL,
-            created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # Named matter_activity (not reusing vault_audit/vault_provenance) —
-    # this is Matter Workspace's own activity spine, a different feature
-    # from Case Vault's audit/provenance trails.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS matter_activity (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            matter_id   INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-            text        TEXT    NOT NULL,
-            created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # Auto-Draft Studio v1 — real per-user persistence for letterheads
-    # (previously localStorage only) and saved drafts (previously a single
-    # unauthenticated global saved_drafts_data.json file that let any
-    # logged-in user see/delete every other user's drafts). Both owned
-    # outright, same convention as teams/matters above.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS letterheads (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_user_id   INTEGER NOT NULL,
-            name            TEXT    NOT NULL,
-            tagline         TEXT,
-            address         TEXT,
-            contact         TEXT,
-            auto_detected   BOOLEAN NOT NULL DEFAULT 0,
-            created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    # id stays a client-generated TEXT primary key (e.g. `draft_<ts>_<rand>`)
-    # rather than an autoincrement surrogate — DraftsModal.jsx/
-    # AutoDraftWorkspace.jsx already mint and pass this id, and its own
-    # optimistic localStorage fallback (dropped below) relied on the same
-    # id being stable across both writes, so keeping it avoids a shape
-    # change on the frontend.
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS saved_drafts (
-            id             TEXT    PRIMARY KEY,
-            owner_user_id  INTEGER NOT NULL,
-            title          TEXT    NOT NULL,
-            raw_text       TEXT,
-            clauses_json   TEXT,
-            summary        TEXT,
-            created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS document_chunks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            case_id INTEGER,
-            document_id INTEGER NOT NULL,
-            chunk_index INTEGER NOT NULL,
-            chunk_text TEXT NOT NULL,
-            embedding TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS chat_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            user_message TEXT NOT NULL,
-            bot_response TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    conn.commit()
+    # Single schema source of truth: the full, idempotent, additive set of
+    # CREATE TABLE / ALTER statements now lives in utils.schema_bootstrap and is
+    # shared verbatim with create_app() (see the "DATABASE BUILDER" block), so
+    # the two can never drift. _backfill_public_vault_rows is injected (rather
+    # than imported there) to keep the one-time is_public backfill behaviour.
+    from utils.schema_bootstrap import bootstrap_core_schema
+    bootstrap_core_schema(db, backfill_public_vault_rows=_backfill_public_vault_rows)
 
 load_dotenv()
 
 jwt = JWTManager()
 
-DB_PATH = os.path.join('instance', 'client_data.db')
+DB_PATH = os.path.join('instance', 'database.db')
 
 def init_sqlite_db():
     os.makedirs('instance', exist_ok=True)
@@ -477,14 +216,20 @@ def init_sqlite_db():
         company TEXT
     )''')
     
-    # Ensure missing schema columns are dynamically appended
-    for col, col_type in [("cnr", "TEXT"), ("title", "TEXT"), ("next_hearing_date", "DATE")]:
+    # Ensure missing schema columns are dynamically appended. owner_user_id /
+    # workspace_id are the tenancy-scoping columns: they were previously only
+    # added by utils.tenancy's lazy per-request ALTER, so a FRESH database (or a
+    # worker that never served a scoped request first) was missing them and the
+    # causelist "add tracked case" insert 500'd. Guaranteeing them at boot closes
+    # that gap. (ALTER is idempotent via the OperationalError catch.)
+    for col, col_type in [("cnr", "TEXT"), ("title", "TEXT"), ("next_hearing_date", "DATE"),
+                          ("owner_user_id", "TEXT"), ("workspace_id", "INTEGER")]:
         try:
             c.execute(f"ALTER TABLE tracked_cases ADD COLUMN {col} {col_type}")
         except sqlite3.OperationalError:
             pass
             
-    for col, col_type in [("contact", "TEXT"), ("company", "TEXT")]:
+    for col, col_type in [("contact", "TEXT"), ("company", "TEXT"), ("workspace_id", "INTEGER")]:
         try:
             c.execute(f"ALTER TABLE clients ADD COLUMN {col} {col_type}")
         except sqlite3.OperationalError:
@@ -512,6 +257,13 @@ def init_sqlite_db():
         notes TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )''')
+    # Tenancy columns guaranteed at boot (were only added by the lazy per-request
+    # ALTER, so a fresh DB 500'd on generate-invoice).
+    for col, col_type in [("owner_user_id", "TEXT"), ("workspace_id", "INTEGER")]:
+        try:
+            c.execute(f"ALTER TABLE invoices ADD COLUMN {col} {col_type}")
+        except sqlite3.OperationalError:
+            pass
     c.execute('''CREATE TABLE IF NOT EXISTS ip_assets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ip_type TEXT,
@@ -528,7 +280,8 @@ def init_sqlite_db():
         name TEXT,
         email TEXT,
         role TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        workspace_id INTEGER
     )''')
     # Resolved lazily (case-insensitive email match against the real `users`
     # table) whenever the roster is listed or a share is created — see
@@ -554,6 +307,18 @@ def init_sqlite_db():
         notes TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )''')
+
+    # Workspace scoping: ensure every workspace-scoped table carries workspace_id
+    # on a fresh database. These columns were historically added by
+    # migrate_to_workspaces.py against the legacy SQLite file and are absent on a
+    # clean Postgres; the INSERTs reference them, so add them idempotently.
+    for _wt in ('calendar_events', 'case_vault', 'chat_history', 'clauses',
+                'clients', 'matters', 'team_members', 'time_entries', 'vault_folders'):
+        try:
+            c.execute(f"ALTER TABLE {_wt} ADD COLUMN workspace_id INTEGER")
+        except sqlite3.OperationalError:
+            pass
+
     conn.commit()
     conn.close()
 
@@ -1257,13 +1022,13 @@ def _lpms_send_email(to, subject, body):
 def _lpms_document_hook(case_id, doc_id, title, uid, action):
     """The Document Hub reports a file added to a Practice case (timeline, audit log, notifications)."""
     from utils.lpms_store import record_document_event
-    record_document_event(os.path.realpath('lex_assistant.db'), case_id, doc_id, title, uid, action)
+    record_document_event(os.path.realpath(os.path.join('instance', 'database.db')), case_id, doc_id, title, uid, action)
 
 
 def _lpms_db_path():
     """The very file the Practice blueprint was mounted on (fixed at start-up, so a changed working directory cannot point the gate elsewhere)."""
     from flask import current_app
-    return current_app.extensions.get('lpms_db_path') or os.path.realpath('lex_assistant.db')
+    return current_app.extensions.get('lpms_db_path') or os.path.realpath(os.path.join('instance', 'database.db'))
 
 
 def _lpms_login_gate(user, otp):
@@ -1300,6 +1065,22 @@ def create_app():
     # request-scoped case). Harmless to set unconditionally: it never
     # overrides the scheme ProxyFix derives from a real request.
     app.config['PREFERRED_URL_SCHEME'] = 'https'
+
+    # Error tracking + optional perf tracing. Inert until SENTRY_DSN is set;
+    # initialised early so it captures failures during the rest of app setup.
+    try:
+        from utils.observability import init_sentry
+        init_sentry(app)
+    except Exception:
+        app.logger.warning("observability init skipped", exc_info=True)
+
+    # Distributed tracing — OFF unless AI_OTEL_ENABLED=1. Fail-open: any import
+    # or init error leaves tracing off and never breaks boot (see utils/otel.py).
+    try:
+        from utils.otel import init_tracing
+        init_tracing(app)
+    except Exception:
+        app.logger.warning("otel init skipped", exc_info=True)
 
     @app.after_request
     def add_cors_headers(response):
@@ -1413,18 +1194,55 @@ def create_app():
             raise RuntimeError(msg)
     app.config['JWT_SECRET_KEY'] = _jwt_secret
 
-    # Optional error reporting. Does nothing unless SENTRY_DSN is set AND the sentry-sdk package is installed.
-    if os.getenv('SENTRY_DSN'):
-        try:
-            import sentry_sdk
-            sentry_sdk.init(dsn=os.getenv('SENTRY_DSN'), traces_sample_rate=0.0, send_default_pii=False)
-            print('[app] error reporting is on.')
-        except Exception as _exc:
-            print(f'[app] SENTRY_DSN is set but error reporting could not start: {_exc}')
+    # Error reporting is owned solely by utils.observability.init_sentry(app) above
+    # (called ~L1066). A second sentry_sdk.init() here was redundant AND unsafe: it
+    # passed a bare config with no _before_send PII scrubber, so on any sentry-sdk
+    # where it didn't error it would re-init the SDK and clobber the hardened client
+    # (PII leak risk on a legal product). It also spammed "[app] ... could not start"
+    # on sentry-sdk 3.x (which rejects send_default_pii). Removed — one init only.
 
     app.config['UPLOAD_FOLDER'] = os.getenv('UPLOAD_FOLDER', 'static/uploads')
     app.config['MAX_CONTENT_LENGTH'] = int(os.getenv('MAX_CONTENT_LENGTH', 104857600))  # 100 MB
     app.config['SQLITE_DB_PATH'] = DB_PATH
+
+    # ── Workspace refactor (phased rollout) ─────────────────────────
+    # False while the refactor is in flight — every existing code path
+    # keeps its current behaviour. Phases 2–8 of workspaces-refactor
+    # branch gate their new code on this flag. See:
+    # C:\Users\Dell\.claude\plans\as-a-feature-wise-glowing-shannon.md
+    # Default ON — the workspace UI (switcher + /workspaces page) is the new
+    # normal. Opt out with WORKSPACES_ENABLED=false if you need the pre-Phase-2
+    # behaviour for debugging.
+    app.config['WORKSPACES_ENABLED'] = os.getenv('WORKSPACES_ENABLED', 'true').lower() in ('1', 'true', 'yes')
+    # Secure by default: when a route is guarded with @requires_workspace, a
+    # caller who is not a member of the requested workspace is blocked (403),
+    # not merely logged. (Today no route applies the decorator — the live
+    # cross-tenant protection is the per-query firm_id scoping in
+    # workspace_routes / lpms_cases / draft_engine / workspace_context — so
+    # this default is zero-risk and future-proofs any route that adopts it.)
+    # Override with WORKSPACE_ISOLATION_MODE=observe only for debugging.
+    app.config['WORKSPACE_ISOLATION_MODE'] = os.getenv('WORKSPACE_ISOLATION_MODE', 'enforce').lower()
+    # Central X-Workspace-Id authorization gate (utils/access.header_workspace_block_reason).
+    # Independent of WORKSPACE_ISOLATION_MODE above so switching it on cannot be
+    # done by accident. 'observe' (default) logs a would-be block but lets the
+    # request through — zero user impact, safe to deploy. Flip to 'enforce'
+    # (WORKSPACE_HEADER_AUTHZ=enforce) once the observe logs are clean to turn
+    # the header from a trusted filter into an authorized one across every
+    # resource route at once. 'off' disables the gate entirely.
+    app.config['WORKSPACE_HEADER_AUTHZ'] = os.getenv('WORKSPACE_HEADER_AUTHZ', 'observe').lower()
+
+    # Transparent redirect from the two legacy sqlite files to the single
+    # consolidated one. Every raw `sqlite3.connect('lex_assistant.db')` and
+    # `sqlite3.connect(DB_PATH)` call in the ~20 remaining route/utility
+    # modules now reads from instance/database.db without any per-route edit.
+    # Removed once routes are migrated to SQLAlchemy. Opt-out with
+    # LEGACY_SQLITE_SHIM=off (useful when pointing at a Postgres target).
+    if os.getenv('LEGACY_SQLITE_SHIM', 'on').lower() not in ('0', 'false', 'off'):
+        try:
+            from utils.legacy_sqlite_shim import install as _install_shim
+            _install_shim(app)
+        except Exception as _e:  # noqa: BLE001 — never fail boot over the shim
+            app.logger.warning(f"legacy_sqlite_shim not installed: {_e}")
 
     # ── JWT: HttpOnly cookie transport, never localStorage ──────────────
     # Short-lived access token + long-lived refresh token is what makes
@@ -1501,8 +1319,16 @@ def create_app():
     # celery_init_app itself, to avoid a celery_app<->app.py import cycle at
     # module load time) is what lets routes reach current_app.extensions
     # 'celery' without re-importing app.py from inside a task module.
-    app.config['CELERY_BROKER_URL'] = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
-    app.config['CELERY_RESULT_BACKEND'] = os.getenv('CELERY_RESULT_BACKEND', 'redis://localhost:6379/0')
+    # Default Celery to the SAME Redis the rest of the app uses (REDIS_URL),
+    # not a bare localhost URL. In prod REDIS_URL carries auth (redis://:pw@…);
+    # the old 'redis://localhost:6379/0' default has no password, so the worker
+    # silently failed to connect to an auth-required Redis and durable jobs never
+    # ran — the app then fell back to in-process threads (lost on restart).
+    # Explicit CELERY_BROKER_URL/CELERY_RESULT_BACKEND still override this.
+    _redis_default = (os.getenv('REDIS_URL') or os.getenv('RATELIMIT_STORAGE_URI')
+                      or 'redis://localhost:6379/0')
+    app.config['CELERY_BROKER_URL'] = os.getenv('CELERY_BROKER_URL', _redis_default)
+    app.config['CELERY_RESULT_BACKEND'] = os.getenv('CELERY_RESULT_BACKEND', _redis_default)
     from celery_app import celery_init_app
     celery_init_app(app)
 
@@ -1515,7 +1341,24 @@ def create_app():
     from routes.sso_routes import init_sso
     init_sso(app)
 
+    # Clerk → app-session bridge (inert until CLERK_SECRET_KEY + CLERK_ISSUER set)
+    from routes.clerk_auth import init_clerk
+    init_clerk(app)
+
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+    # B1 fix — single schema source: init_db() builds the raw-sqlite tables
+    # (clients, tracked_cases, time_entries, invoices, ip_assets, tasks,
+    # contract_analyses, user_notification_settings, case_messages, …) that the
+    # legacy raw-sqlite routes depend on. It used to run ONLY under
+    # `if __name__ == '__main__'`, so under gunicorn (app:create_app()) those
+    # tables were never guaranteed on a fresh disk, and any NEW raw table added
+    # to init_db() silently never shipped to prod. It MUST run before
+    # init_sqlite_db() (which ALTERs those tables to add columns). Idempotent
+    # (CREATE ... IF NOT EXISTS); best-effort so a failure is logged, never fatal.
+    try:
+        init_db()
+    except Exception as e:
+        app.logger.warning(f"init_db() raw-sqlite bootstrap skipped: {e}")
     init_sqlite_db()
 
     # ── Document Hub (/api/dms) ─────────────────────────────────────────
@@ -1526,14 +1369,34 @@ def create_app():
     global _DMS_BP
     try:
         from routes.dms_routes import create_dms_blueprint
-        _DMS_BP = create_dms_blueprint({
-            'db_path': os.path.realpath('lex_assistant.db'),
-            'shared': _dms_shared,
-            'folder_access': _dms_folder_access,
-            'on_lpms_document': _lpms_document_hook,
-            'user_name': lambda uid: (_lpms_user(uid) or {}).get('name'),
-            'log': lambda msg: print(f'[dms] {msg}'),
-        })
+        # The Document Hub is a SQLite-native subsystem (FTS5, temp tables,
+        # recursive CTEs). On a Postgres deployment the main DB can't host it, so
+        # the hub runs its OWN self-contained on-disk SQLite store (dms_index.connect
+        # opens it with the real _sqlite3 connect, below the pg_compat shim, and
+        # ensure_schema creates the vault tables it needs). In that mode sharing is
+        # owner-scoped and folder access is permissive — the store is per-app, not
+        # wired into the Postgres Case Vault. On a single-SQLite deployment it keeps
+        # the integrated behaviour (shared DB + the real sharing/folder helpers).
+        _dms_on_postgres = str(app.config.get('SQLALCHEMY_DATABASE_URI', '')).startswith('postgresql')
+        if _dms_on_postgres:
+            _dms_cfg = {
+                'db_path': os.path.realpath(os.path.join('instance', 'dms_hub.db')),
+                'shared': lambda uid: (set(), set(), (lambda doc_id: None)),
+                'folder_access': lambda folder_id, uid, require_edit=True: True,
+                'on_lpms_document': None,
+                'user_name': lambda uid: (_lpms_user(uid) or {}).get('name'),
+                'log': lambda msg: print(f'[dms] {msg}'),
+            }
+        else:
+            _dms_cfg = {
+                'db_path': os.path.realpath(os.path.join('instance', 'database.db')),
+                'shared': _dms_shared,
+                'folder_access': _dms_folder_access,
+                'on_lpms_document': _lpms_document_hook,
+                'user_name': lambda uid: (_lpms_user(uid) or {}).get('name'),
+                'log': lambda msg: print(f'[dms] {msg}'),
+            }
+        _DMS_BP = create_dms_blueprint(_dms_cfg)
         # Its own per-user allowance instead of the app-wide default (a bulk upload legitimately makes
         # hundreds of requests, and one office often shares one IP). Preflights do not count.
         limiter.limit(os.getenv('DMS_RATE_LIMIT', '1200 per minute'), key_func=_dms_rate_key,
@@ -1550,7 +1413,7 @@ def create_app():
     global _LPMS_BP
     try:
         from routes.lpms_routes import create_lpms_blueprint
-        _lpms_db = os.path.realpath('lex_assistant.db')
+        _lpms_db = os.path.realpath(os.path.join('instance', 'database.db'))
         _LPMS_BP = create_lpms_blueprint({
             'db_path': _lpms_db,
             'get_user': _lpms_user, 'find_user': _lpms_find_user, 'create_user': _lpms_create_user, 'set_password': _lpms_set_password,
@@ -1589,7 +1452,7 @@ def create_app():
             return bool(row and _vault_access_ok('document', doc_id, row[0], user_id, require_edit=require_edit))
 
         app.register_blueprint(create_vault_workspace_blueprint({
-            'db_path': os.path.realpath('lex_assistant.db'),
+            'db_path': os.path.realpath(os.path.join('instance', 'database.db')),
             'scope': _vw_scope,
             'access': _vw_access,
             'folder_ok': lambda folder_id, user_id: _dms_folder_access(folder_id, user_id, require_edit=True),
@@ -1604,6 +1467,17 @@ def create_app():
         traceback.print_exc()
 
     # /api/ai/extract-file moved to routes/ai_routes.py (ai_bp), registered above.
+
+    # ── Vault Folders API ─────────────────────────────────────────────────────
+
+
+    # Real multipart file upload into the vault — distinct from /api/vault/save,
+    # which only ever renders app-generated text content into a blob. This is
+    # the actual "Upload here" / dropzone target: the caller's own file bytes,
+    # unmodified, stored in file_blob. No real auto-classification pipeline
+    # exists anywhere in the app yet (uploads everywhere else in the product
+    # get a placeholder tag too), so this deliberately doesn't invent one here.
+
 
     # The Vault Sharing API (four handlers) moved to routes/vault_workspace_routes.py
     # (vault_workspace); _fetch_vault_node_owner/_fetch_vault_node_name now live at module level.
@@ -1626,6 +1500,12 @@ def create_app():
     # The citation API (POST/DELETE) moved to routes/vault_workspace_routes.py
     # (vault_workspace); _CITATION_INSERT_SQL/_CITATION_DELETE_SQL now live at module level.
 
+
+
+
+
+
+
     # Register blueprints
     from routes.auth_routes import auth_bp
     from routes.sso_routes import sso_bp
@@ -1645,6 +1525,7 @@ def create_app():
     from routes.team_routes import team_bp
     from routes.matter_routes import matter_bp
     from routes.letterhead_routes import letterhead_bp
+    from routes.clause_routes import clause_bp
     from routes.dispute_routes import dispute_bp
 
     app.register_blueprint(court_bp)
@@ -1656,30 +1537,106 @@ def create_app():
     app.register_blueprint(team_bp)
     app.register_blueprint(matter_bp)
     app.register_blueprint(letterhead_bp)
+    app.register_blueprint(clause_bp)
+
+    # Workspaces (Phase 2 of workspaces-refactor). Gated by WORKSPACES_ENABLED
+    # so the branch stays mergeable even while partially built. The models are
+    # always imported so db.create_all() builds the two tables either way —
+    # that is safe (empty tables cost nothing) and lets Phase 4 scope features
+    # against the schema without a second migration.
+    try:
+        from models.workspace import Workspace, WorkspaceMember  # noqa: F401 — register
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning(f"workspaces models not loaded: {_e}")
+    if app.config.get("WORKSPACES_ENABLED"):
+        try:
+            from routes.workspace_routes import workspace_bp
+            app.register_blueprint(workspace_bp)
+            app.logger.info("workspaces: /api/workspaces endpoints registered")
+        except Exception as _e:  # noqa: BLE001
+            app.logger.warning(f"workspace blueprint not registered: {_e}")
     app.register_blueprint(dispute_bp)  # url_prefix baked into dispute_bp: /api/disputes
     from routes.draft_engine_routes import drafts_bp
     from routes.audit_routes import audit_bp
     app.register_blueprint(drafts_bp)  # /api/drafts (guided drafting engine); url_prefix baked in
     app.register_blueprint(audit_bp)   # /api/audit (own activity + CSV); url_prefix baked in
+    # Cookie-consent record (DPDP). POST /api/consent, tolerant/non-critical.
+    # Registered AUTHENTICATED-only on purpose: it is NOT added to the public
+    # API allowlist, so it records a signed-in user's choice (consent proof tied
+    # to identity) without exposing an unauthenticated public write endpoint.
+    # Anonymous banner POSTs get 401 and are swallowed client-side; the browser's
+    # localStorage remains the source of truth for the banner either way.
+    from routes.consent_routes import consent_bp
+    app.register_blueprint(consent_bp)  # /api/consent; url_prefix baked in
+    # Case Collaboration blueprint — plan compiled-scribbling-scott.md phase 2.
+    # /api/collab/{cases,messages,share,...}; url_prefix baked into collab_bp.
+    try:
+        from routes.collab_routes import collab_bp
+        app.register_blueprint(collab_bp)
+        app.logger.info("collab: /api/collab endpoints registered")
+        from routes.collab_ydoc import collab_ydoc_bp
+        app.register_blueprint(collab_ydoc_bp)
+        app.logger.info("collab: /api/collab/ydoc real-time co-editing registered")
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning(f"collab blueprint not registered: {_e}")
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
     app.register_blueprint(sso_bp)  # url_prefix already baked into sso_bp's own definition
     app.register_blueprint(library_bp)  # url_prefix already baked into library_bp's own definition
     app.register_blueprint(firm_library_bp)  # /api/firm-library, /saved and /external-search; url_prefix baked in
+    from routes.vault_files_routes import vault_files_bp
+    app.register_blueprint(vault_files_bp)  # /api/vault/folders, /documents, /meta
     app.register_blueprint(legal_research_bp)  # /api/legal-research and /document/<case_id>; no prefix
     app.register_blueprint(assistant_bp)  # /api/document/<case_id>, /api/chat, /api/kanoon-redirect; no prefix
     app.register_blueprint(ai_bp, url_prefix='/api/ai')
+    from routes.stt_routes import stt_bp
+    app.register_blueprint(stt_bp)  # /api/stt: voice typing (speech-to-text), signed-in only
+    from routes.agent_routes import agent_bp
+    app.register_blueprint(agent_bp)  # /api/agent: Executive Assistant (autonomous agent)
     app.register_blueprint(doc_bp, url_prefix='/api/documents')
     app.register_blueprint(contract_bp, url_prefix='/api/contract')
+    # Workspaces refactor — register the DB consolidation CLI command.
+    # Invoke with: flask --app app db-consolidate [--dry-run] [--only=t1,t2]
+    try:
+        from scripts.consolidate_dbs import register as _register_consolidate
+        _register_consolidate(app)
+    except Exception as _e:  # noqa: BLE001 — never fail boot over a CLI command
+        app.logger.warning(f"db-consolidate CLI not registered: {_e}")
+    # Phase 7 of workspaces-refactor — assign existing cases + unscoped data
+    # to the new workspaces model. Invoke with:
+    #   flask --app app db-migrate-workspaces [--dry-run]
+    try:
+        from scripts.migrate_to_workspaces import register as _register_mig
+        _register_mig(app)
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning(f"db-migrate-workspaces CLI not registered: {_e}")
+    try:
+        from scripts.seed_workspace_demo import register as _register_seed
+        _register_seed(app)
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning(f"seed-workspace-demo CLI not registered: {_e}")
+    try:
+        from scripts.redesign_workspace_as_client import register as _register_redesign
+        _register_redesign(app)
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning(f"db-redesign-client-workspaces CLI not registered: {_e}")
+
     from routes.page_routes import page_bp
     app.register_blueprint(page_bp)  # server-rendered pages: /, /login, /signup, /dashboard, /contract-viewer
     from routes.health_routes import health_bp
     app.register_blueprint(health_bp)  # /api/ping, /api/status
+    from routes.demo_routes import demo_bp
+    app.register_blueprint(demo_bp)  # /api/demo-requests (public "Book a demo" form)
+    from routes.admin_routes import admin_bp
+    app.register_blueprint(admin_bp)  # /api/admin/* (operator console; each route @admin_required)
+    from routes.admin_platform_routes import admin_platform_bp
+    app.register_blueprint(admin_platform_bp)  # /api/admin/platform/* (health/dlq/circuit; @admin_required)
+
+    from routes.erasure_routes import erasure_bp
+    app.register_blueprint(erasure_bp)  # /api/admin/erase-subject (DPDP right-to-erasure; @admin_required; NOT public)
     from routes.calendar_routes import calendar_bp
     app.register_blueprint(calendar_bp)  # /api/calendar/*, /api/ecourts/sync, /api/districts
     from routes.cases_routes import cases_bp
     app.register_blueprint(cases_bp)  # /api/cases/autocomplete
-    from routes.vault_files_routes import vault_files_bp
-    app.register_blueprint(vault_files_bp)  # /api/vault/folders, /documents, /meta
 
     # Keep-alive health check — always 200 while the server is up.
     # The client clears its interval on 401/403 from other protected endpoints.
@@ -1721,6 +1678,7 @@ def create_app():
         from models.document import Document
         from models.court_models import JudicialOfficer, SupremeCourtRoster
         from models.draft_session import DraftSession, DraftVersion, UserFlag  # noqa: F401 — registers the tables
+        from models.collab_ydoc import CollabYUpdate  # noqa: F401 — real-time co-editing update log
         from models.revoked_token import RevokedToken  # noqa: F401 — registers the table
         from models.audit_event import AuditEvent  # noqa: F401 — registers the table
         sqlalchemy_db.create_all()
@@ -1756,6 +1714,144 @@ def create_app():
         except Exception as e:
             app.logger.warning(f"users.phone_verified column check passed or not needed: {e}")
 
+        # users.password_changed_at (unix epoch) — set on every password change/
+        # reset; the JWT blocklist loader rejects tokens issued before it so a
+        # reset actually evicts live sessions. Idempotent via try/except.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at BIGINT;"))
+                else:
+                    conn.execute(sqlalchemy_db.text("ALTER TABLE users ADD COLUMN password_changed_at BIGINT;"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"users.password_changed_at column check passed or not needed: {e}")
+
+        # Admin-portal columns on `users` (status / plan / sign-in telemetry).
+        # Same idempotent ALTER pattern as phone_verified above — Postgres gets
+        # ADD COLUMN IF NOT EXISTS, SQLite the plain form guarded by try/except.
+        for _col, _type_pg, _type_sqlite in [
+            ("status",          "VARCHAR(20) NOT NULL DEFAULT 'active'", "VARCHAR(20) NOT NULL DEFAULT 'active'"),
+            ("status_reason",   "VARCHAR(300)", "VARCHAR(300)"),
+            ("plan",            "VARCHAR(30) NOT NULL DEFAULT 'free'", "VARCHAR(30) NOT NULL DEFAULT 'free'"),
+            ("plan_status",     "VARCHAR(20) NOT NULL DEFAULT 'none'", "VARCHAR(20) NOT NULL DEFAULT 'none'"),
+            ("trial_ends_at",   "TIMESTAMP", "DATETIME"),
+            ("plan_updated_at", "TIMESTAMP", "DATETIME"),
+            ("plan_updated_by", "INTEGER", "INTEGER"),
+            ("last_login_at",   "TIMESTAMP", "DATETIME"),
+            ("last_login_ip",   "VARCHAR(64)", "VARCHAR(64)"),
+        ]:
+            try:
+                with sqlalchemy_db.engine.connect() as conn:
+                    if _is_postgres:
+                        conn.execute(sqlalchemy_db.text(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {_col} {_type_pg};"))
+                    else:
+                        conn.execute(sqlalchemy_db.text(f"ALTER TABLE users ADD COLUMN {_col} {_type_sqlite};"))
+                    conn.commit()
+            except Exception as e:
+                app.logger.warning(f"users.{_col} column check passed or not needed: {e}")
+
+        # Plan enforcement: per-user action metering (the monthly AI-action
+        # quota). created_at is stored as an ISO TEXT string so the rolling
+        # window compares text-vs-text (ISO sorts chronologically) and never
+        # trips the Postgres "operator does not exist: timestamp >= text" class.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS usage_events ("
+                        " id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL,"
+                        " kind VARCHAR(40) NOT NULL, created_at VARCHAR(32) NOT NULL)"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS usage_events ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,"
+                        " kind VARCHAR(40) NOT NULL, created_at VARCHAR(32) NOT NULL)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_usage_user_kind_at ON usage_events(user_id, kind, created_at)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"usage_events table check passed or not needed: {e}")
+
+        # AI gateway metering: one row per LLM call (tokens/cost/model/latency).
+        # METADATA ONLY — no prompt/response text is ever stored (see
+        # utils/ai_events.py). created_at is ISO TEXT like usage_events above.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_events ("
+                        " id SERIAL PRIMARY KEY, created_at VARCHAR(32) NOT NULL, user_id INTEGER,"
+                        " feature VARCHAR(60), provider VARCHAR(20), model VARCHAR(80),"
+                        " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER,"
+                        " est_cost_usd DOUBLE PRECISION, latency_ms INTEGER, outcome VARCHAR(20),"
+                        " fallback_from VARCHAR(80), request_id VARCHAR(64))"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_events ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, created_at VARCHAR(32) NOT NULL, user_id INTEGER,"
+                        " feature VARCHAR(60), provider VARCHAR(20), model VARCHAR(80),"
+                        " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER,"
+                        " est_cost_usd REAL, latency_ms INTEGER, outcome VARCHAR(20),"
+                        " fallback_from VARCHAR(80), request_id VARCHAR(64))"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_events_created ON ai_events(created_at)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_events_user_created ON ai_events(user_id, created_at)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_events_model ON ai_events(model)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"ai_events table check passed or not needed: {e}")
+
+        # AI credit ledger: firm-scoped, soft, auditable. One signed `consume`
+        # row mirrors each metered AI call (see utils/ai_credits.py), plus
+        # allocation/adjustment rows. METADATA ONLY — token counts + a credit
+        # delta, never prompt/response text. created_at is ISO TEXT like above.
+        # Additive and flag-gated (CREDITS_ENABLED / CREDITS_ENFORCE): the table
+        # existing changes no behaviour.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_credit_ledger ("
+                        " id SERIAL PRIMARY KEY, firm_id INTEGER NOT NULL, created_at VARCHAR(32) NOT NULL,"
+                        " kind VARCHAR(20) NOT NULL, credits DOUBLE PRECISION NOT NULL, reason VARCHAR(40),"
+                        " ai_event_id INTEGER, model VARCHAR(80), tokens INTEGER)"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_credit_ledger ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, firm_id INTEGER NOT NULL, created_at VARCHAR(32) NOT NULL,"
+                        " kind VARCHAR(20) NOT NULL, credits REAL NOT NULL, reason VARCHAR(40),"
+                        " ai_event_id INTEGER, model VARCHAR(80), tokens INTEGER)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_credit_firm ON ai_credit_ledger(firm_id)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_credit_firm_created ON ai_credit_ledger(firm_id, created_at)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"ai_credit_ledger table check passed or not needed: {e}")
+
+        # Collaboration plan B6: audit_events gets structured target_type /
+        # target_id so "shared contract 42 with user 7" is filterable
+        # instead of only free-text in the detail column. SQLite-side only
+        # — raw sqlite3 ALTERs in init_db cover lex_assistant.db but
+        # audit_events lives on the SQLAlchemy connection (instance/
+        # database.db), so we need the ALTER here too.
+        for _col, _type_pg, _type_sqlite in [
+            ("target_type", "VARCHAR(40)", "VARCHAR(40)"),
+            ("target_id",   "VARCHAR(64)", "VARCHAR(64)"),
+        ]:
+            try:
+                with sqlalchemy_db.engine.connect() as conn:
+                    if _is_postgres:
+                        conn.execute(sqlalchemy_db.text(f"ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS {_col} {_type_pg};"))
+                    else:
+                        conn.execute(sqlalchemy_db.text(f"ALTER TABLE audit_events ADD COLUMN {_col} {_type_sqlite};"))
+                    conn.commit()
+            except Exception as e:
+                app.logger.warning(f"audit_events.{_col} column check passed or not needed: {e}")
+
         # One-time (idempotent) carry-over of anyone who registered through
         # the old raw-sqlite auth path in routes/auth_routes.py before it
         # was switched to this table — see services/legacy_user_migration.py.
@@ -1763,259 +1859,36 @@ def create_app():
         migrate_legacy_sqlite_users(sqlalchemy_db, User)
 
     # --- START DATABASE BUILDER ---
+    # Single schema source of truth. This block used to inline its OWN set of
+    # CREATE TABLE statements — a stale SUBSET of init_db()'s (missing
+    # contract_analyses, user_notification_settings, the case_messages family,
+    # and the workspace/conflict/audit column migrations) while uniquely adding
+    # case_vault.validity_status. The two drifted every time a table or column
+    # was added to only one. Both now call the ONE idempotent, additive
+    # bootstrap in utils.schema_bootstrap (the UNION of what either path created,
+    # validity_status included), so create_app() creates exactly the same full
+    # schema init_db() does and they can never diverge again.
     import sqlite3
     try:
-        # Connect to your exact database file
-        conn = sqlite3.connect('lex_assistant.db')
-        c = conn.cursor()
-        
-        # Build the Case Vault table
-        c.execute('''
-            CREATE TABLE IF NOT EXISTS case_vault (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                case_id TEXT,
-                title TEXT,
-                doc_type TEXT,
-                content TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # Build the Calendar Events table
-        c.execute('''
-            CREATE TABLE IF NOT EXISTS calendar_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_date TEXT,
-                event_type TEXT,
-                title TEXT,
-                related_case_id TEXT,
-                location TEXT,
-                opposing_counsel TEXT
-            )
-        ''')
-        # Migrate existing DB if new columns are missing
-        for _col in ('location', 'opposing_counsel', 'google_event_id'):
-            try:
-                conn.execute(f'ALTER TABLE calendar_events ADD COLUMN {_col} TEXT')
-            except Exception:
-                pass
-
-        # Chat history table — same DDL as init_db(), so a fresh deploy and an
-        # upgraded deployment end up with the same schema. POST /api/ai/chat
-        # writes here; without this the INSERT is swallowed and history is lost.
-        c.execute('''
-            CREATE TABLE IF NOT EXISTS chat_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER,
-                user_message TEXT NOT NULL,
-                bot_response TEXT NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-
-        # Vault folders table + case_vault migration
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS vault_folders (
-                id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                name      TEXT NOT NULL,
-                parent_id INTEGER REFERENCES vault_folders(id) ON DELETE CASCADE,
-                user_id   INTEGER,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        for _col, _type in (
-            ('folder_id', 'INTEGER'), ('smart_title', 'TEXT'), ('tags', 'TEXT'),
-            ('file_blob', 'BLOB'), ('file_format', 'TEXT'),
-            # Firm Library dense-table columns — SQLite ADD COLUMN can't take
-            # a non-constant default via ALTER for existing rows in older
-            # sqlite builds, but a literal string default IS allowed and
-            # backfills every existing row to 'Green' (matches
-            # verify_citation_status()'s baseline assumption: unverified
-            # case law is presumed good law until a scrape says otherwise).
-            ('validity_status', "TEXT DEFAULT 'Green'"), ('ratio_headnote', 'TEXT'),
-        ):
-            try:
-                conn.execute(f'ALTER TABLE case_vault ADD COLUMN {_col} {_type}')
-            except Exception:
-                pass
-        # Vault authorization boundary — nullable and never backfilled for
-        # pre-existing rows. See the Case Vault authorization audit: rows
-        # that predate this column have no attributable owner in the data
-        # (case_id is a free-text string, not a user reference), so they
-        # stay NULL ("legacy/shared") rather than being assigned an owner
-        # that would be a fabrication. New rows get a real user_id from the
-        # authenticated session going forward.
-        for _tbl in ('case_vault', 'vault_folders'):
-            try:
-                conn.execute(f'ALTER TABLE {_tbl} ADD COLUMN user_id INTEGER')
-            except Exception:
-                pass
-        try:
-            conn.execute('ALTER TABLE case_vault ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0')
-        except Exception:
-            pass
-        else:
-            _backfill_public_vault_rows(conn)
-        try:
-            conn.execute('ALTER TABLE vault_folders ADD COLUMN protected BOOLEAN DEFAULT 0')
-        except Exception:
-            pass
-        for _tbl in ('case_vault', 'vault_folders'):
-            try:
-                conn.execute(f'ALTER TABLE {_tbl} ADD COLUMN link_shared BOOLEAN DEFAULT 0')
-            except Exception:
-                pass
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS document_vault_shares (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                node_type      TEXT    NOT NULL CHECK (node_type IN ('folder', 'document')),
-                node_id        INTEGER NOT NULL,
-                team_member_id INTEGER NOT NULL,
-                permission     TEXT    NOT NULL DEFAULT 'view' CHECK (permission IN ('view', 'edit')),
-                created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(node_type, node_id, team_member_id)
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS vault_audit (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                folder_id      INTEGER REFERENCES vault_folders(id) ON DELETE SET NULL,
-                vault_doc_id   INTEGER,
-                session_title  TEXT,
-                messages_json  TEXT,
-                created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS vault_provenance (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                node_type      TEXT NOT NULL CHECK (node_type IN ('folder', 'document')),
-                node_id        INTEGER,
-                node_name      TEXT NOT NULL,
-                action         TEXT NOT NULL,
-                actor_user_id  INTEGER,
-                owner_user_id  INTEGER,
-                detail         TEXT,
-                content_hash   TEXT NOT NULL,
-                created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-
-        # Home Gateway v4 — Matter/Team backend (see init_db()'s copy of
-        # this schema for the full rationale comment).
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS teams (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                name           TEXT    NOT NULL,
-                description    TEXT,
-                is_private     BOOLEAN NOT NULL DEFAULT 0,
-                owner_user_id  INTEGER NOT NULL,
-                created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS team_memberships (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-                user_id     INTEGER NOT NULL,
-                role        TEXT    NOT NULL DEFAULT 'member',
-                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(team_id, user_id)
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS matters (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                title          TEXT    NOT NULL,
-                status         TEXT    NOT NULL DEFAULT 'open',
-                team_id        INTEGER REFERENCES teams(id) ON DELETE SET NULL,
-                lead_counsel   TEXT,
-                opened_date    DATE,
-                owner_user_id  INTEGER NOT NULL,
-                created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS deadlines (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                matter_id     INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-                title         TEXT    NOT NULL,
-                date          DATE,
-                description   TEXT,
-                ai_extracted  BOOLEAN NOT NULL DEFAULT 0,
-                created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS tasks_matter (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                matter_id   INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-                title       TEXT    NOT NULL,
-                done        BOOLEAN NOT NULL DEFAULT 0,
-                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS handoff_notes (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                matter_id       INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-                author_user_id  INTEGER NOT NULL,
-                text            TEXT    NOT NULL,
-                created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS matter_activity (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                matter_id   INTEGER NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
-                text        TEXT    NOT NULL,
-                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS letterheads (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                owner_user_id   INTEGER NOT NULL,
-                name            TEXT    NOT NULL,
-                tagline         TEXT,
-                address         TEXT,
-                contact         TEXT,
-                auto_detected   BOOLEAN NOT NULL DEFAULT 0,
-                created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS saved_drafts (
-                id             TEXT    PRIMARY KEY,
-                owner_user_id  INTEGER NOT NULL,
-                title          TEXT    NOT NULL,
-                raw_text       TEXT,
-                clauses_json   TEXT,
-                summary        TEXT,
-                created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-
-        # Build the Document Chunks table
-        c.execute('''
-            CREATE TABLE IF NOT EXISTS document_chunks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                case_id INTEGER,
-                document_id INTEGER NOT NULL,
-                chunk_index INTEGER NOT NULL,
-                chunk_text TEXT NOT NULL,
-                embedding TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        conn.commit()
+        # Connect to the exact database file (symlinked onto the persistent disk
+        # / routed to RDS via the pg_compat shim in production).
+        os.makedirs('instance', exist_ok=True)
+        conn = sqlite3.connect(os.path.join('instance', 'database.db'))
+        from utils.schema_bootstrap import bootstrap_core_schema
+        bootstrap_core_schema(conn, backfill_public_vault_rows=_backfill_public_vault_rows)
         conn.close()
         print("Database tables verified successfully!")
     except Exception as e:
         print(f"Database setup error: {e}")
     # --- END DATABASE BUILDER ---
+
+    # Read-only: warn (log only, no changes) when an OLD local SQLite file lacks the workspace_id columns.
+    try:
+        from utils.schema_check import warn_if_local_schema_is_old
+        with app.app_context():
+            warn_if_local_schema_is_old(app, sqlalchemy_db.engine)
+    except Exception as _e:  # noqa: BLE001 — a check must never stop the app starting
+        app.logger.warning(f"local schema check skipped: {_e}")
 
     # ── Default-deny sign-in gate ────────────────────────────────────────
     # Many older endpoints (clients, billing, cause list, IP, calendar, contract tools, AI tools, the court proxy)
@@ -2023,7 +1896,12 @@ def create_app():
     # credits. Instead of trusting every route to remember, every /api/ call needs a valid session unless it is on
     # this short public list. OPTIONS (CORS preflight) always passes.
     _PUBLIC_API_PREFIXES = ("/api/auth/",)
-    _PUBLIC_API_EXACT = {"/api/ping"}
+    # The court-data sync routes authenticate with their own ?token= shared
+    # secret (ADMIN_SYNC_TOKEN) and are meant to be hit by a browser / cron with
+    # no session, so they are exempt from the JWT gate (they fail closed on a
+    # bad/missing token themselves).
+    _PUBLIC_API_EXACT = {"/api/ping", "/api/admin/sync-court-data", "/api/admin/daily-refresh",
+                         "/api/demo-requests"}
 
     @app.before_request
     def _require_sign_in_for_api():
@@ -2037,12 +1915,130 @@ def create_app():
         verify_jwt_in_request()   # raises the JWT errors handled below (401 with a friendly body)
         return None
 
+    # Central IDOR gate: an authenticated /api/ request that carries
+    # X-Workspace-Id must be allowed to see that workspace, not merely be
+    # signed in. Without this the header is a trusted *filter* — any firm's
+    # workspace id reachable by guessing. The workspace-management blueprint
+    # (/api/workspaces...) is exempt: it authorizes off its URL <wid> param,
+    # not the header. See utils/access.header_workspace_block_reason.
+    _WS_AUTHZ_EXEMPT_PREFIXES = ("/api/auth/", "/api/workspaces")
+
+    @app.before_request
+    def _authorize_workspace_header():
+        mode = (app.config.get("WORKSPACE_HEADER_AUTHZ") or "observe").lower()
+        if mode == "off":
+            return None
+        if request.method == "OPTIONS":
+            return None
+        path = request.path or ""
+        if not path.startswith("/api/"):
+            return None
+        if path in _PUBLIC_API_EXACT or path.startswith(_WS_AUTHZ_EXEMPT_PREFIXES):
+            return None
+        if not request.headers.get("X-Workspace-Id"):
+            return None
+        try:
+            from utils.access import header_workspace_block_reason
+            from flask_jwt_extended import get_jwt_identity
+            uid = get_jwt_identity()
+            reason = header_workspace_block_reason(uid)
+        except Exception:
+            app.logger.exception("workspace header authz gate failed open")
+            return None
+        if reason is None:
+            return None
+        if mode == "enforce":
+            app.logger.warning(
+                f"workspace header authz DENIED ({reason}): user={uid} "
+                f"ws={request.headers.get('X-Workspace-Id')} path={path}"
+            )
+            return jsonify({"error": True, "code": "forbidden_workspace",
+                            "message": "You do not have access to this workspace."}), 403
+        app.logger.warning(
+            f"workspace header authz would deny ({reason}) [observe]: user={uid} "
+            f"ws={request.headers.get('X-Workspace-Id')} path={path}"
+        )
+        return None
+
+    # Stash the caller's identity for the DB layer: pg_compat pushes it into
+    # session GUCs (app.user_id / app.workspace_id) on every connection
+    # checkout so Row-Level Security can see who is asking. Inert until RLS
+    # policies read those GUCs. firm_id is resolved later, by the first policy
+    # that needs it, to keep a firm lookup out of the per-request hot path now.
+    @app.before_request
+    def _set_db_identity():
+        try:
+            path = request.path or ""
+            if not path.startswith("/api/") or path.startswith("/api/auth/"):
+                return None
+            from utils.request_identity import set_identity
+            from utils.workspace_scope import current_workspace_id
+            from flask_jwt_extended import get_jwt_identity
+            uid = None
+            try:
+                uid = get_jwt_identity()
+            except Exception:
+                uid = None
+            set_identity(user_id=uid, workspace_id=current_workspace_id(), firm_id=None)
+        except Exception:
+            pass
+        return None
+
+    @app.teardown_request
+    def _clear_db_identity(exc=None):
+        try:
+            from utils.request_identity import clear_identity
+            clear_identity()
+        except Exception:
+            pass
+
     # A signed-out session must stop working at once, not when the cookie happens to expire.
+    # When REVOCATION_CACHE=on, a shared Redis cache answers the common
+    # "not revoked" case so this check costs no DB round-trip on the hot path
+    # (every authenticated request runs it). The DB stays the source of truth:
+    # logout writes the jti to both the DB and the cache, and a cache miss
+    # falls through to the DB and negative-caches the result briefly. Inert
+    # (pure DB) unless the flag is on AND Redis is reachable.
+    _REVOCATION_CACHE = os.getenv("REVOCATION_CACHE", "").lower() in ("1", "on", "true", "yes")
+
     @jwt.token_in_blocklist_loader
     def _jwt_is_revoked(jwt_header, jwt_payload):
+        jti = jwt_payload.get("jti")
         try:
             from models.revoked_token import RevokedToken
-            return sqlalchemy_db.session.query(RevokedToken.id).filter_by(jti=jwt_payload.get("jti")).first() is not None
+            if _REVOCATION_CACHE and jti:
+                try:
+                    from utils.scale_cache import revocation_status, mark_not_revoked
+                    cached = revocation_status(jti)
+                    if cached is not None:
+                        return cached          # True=revoked / False=known-good, no DB hit
+                except Exception:
+                    pass
+            revoked = sqlalchemy_db.session.query(RevokedToken.id).filter_by(jti=jti).first() is not None
+            if _REVOCATION_CACHE and jti and not revoked:
+                try:
+                    from utils.scale_cache import mark_not_revoked
+                    mark_not_revoked(jti)      # short negative cache; a racing revoke is caught within TTL
+                except Exception:
+                    pass
+            if revoked:
+                return True
+            # Password-change eviction: a token issued BEFORE the user last
+            # changed their password is revoked, so a reset actually ends any
+            # still-live session (e.g. a compromised one) instead of leaving it
+            # valid for the refresh lifetime. Best-effort: a missing column /
+            # NULL / lookup failure must never lock anyone out.
+            try:
+                iat = jwt_payload.get("iat")
+                sub = jwt_payload.get("sub")
+                if iat and sub:
+                    from models.user import User as _User
+                    pca = sqlalchemy_db.session.query(_User.password_changed_at).filter_by(id=int(sub)).scalar()
+                    if pca and int(iat) < int(pca):
+                        return True
+            except Exception:
+                pass
+            return False
         except Exception:
             app.logger.exception("revocation check failed")
             return False   # a broken blocklist table must not lock every advocate out
@@ -2088,6 +2084,7 @@ def create_app():
     def _security_headers(resp):
         h = resp.headers
         h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("X-Frame-Options", "SAMEORIGIN")  # clickjacking: no foreign site may frame our responses
         h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if (request.path or "").startswith("/api/") and request.path != "/api/proxy":
@@ -2141,11 +2138,44 @@ def create_app():
             return resp
         return jsonify({"error": text, "message": text, "code": f"HTTP_{e.code}", "request_id": _rid()}), e.code
 
+    # SQLite words these "no such column" / "has no column named"; Postgres says `column "x" does not exist` / `relation "x" does not exist`.
+    _SCHEMA_ERROR_RE = re.compile(r'no such (column|table)|has no column named|(column|relation) "[^"]+" does not exist', re.I)
+
+    def _is_schema_mismatch(e):
+        from sqlalchemy.exc import OperationalError, ProgrammingError
+        return isinstance(e, (OperationalError, ProgrammingError)) and bool(_SCHEMA_ERROR_RE.search(str(getattr(e, 'orig', None) or e)))
+
     @app.errorhandler(SQLAlchemyError)
     def handle_db_error(e):
         app.logger.error(f"[{_rid()}] Database Error: {e}")
+        # A missing table/column is a code-vs-database mismatch, not a sleeping database: say so (and don't ask the user to retry).
+        if _is_schema_mismatch(e):
+            return jsonify({"error": True, "code": "DB_SCHEMA_MISMATCH", "request_id": _rid(),
+                            "message": "This feature needs a database update that has not been applied yet. "
+                                       "Please contact support and quote the reference below."}), 500
         return jsonify({"error": True, "code": "DB_UNAVAILABLE", "request_id": _rid(),
                         "message": "The database is not responding. It may be waking up. Please try again in a few seconds."}), 503
+
+    import sqlite3 as _sqlite3
+
+    @app.errorhandler(_sqlite3.Error)
+    def handle_sqlite_error(e):
+        # The large family of raw-sqlite3 routes (client, billing, calendar,
+        # letterhead, contract, causelist, vault_*) raise sqlite3.Error, which
+        # the SQLAlchemyError handler above never sees — so a schema mismatch or
+        # a transient "database is locked" fell through to a flat SERVER_ERROR
+        # 500 with no retry signal. Mirror handle_db_error for them.
+        msg = str(e)
+        app.logger.error(f"[{_rid()}] SQLite Error: {e}")
+        if _SCHEMA_ERROR_RE.search(msg):
+            return jsonify({"error": True, "code": "DB_SCHEMA_MISMATCH", "request_id": _rid(),
+                            "message": "This feature needs a database update that has not been applied yet. "
+                                       "Please contact support and quote the reference below."}), 500
+        if "database is locked" in msg.lower() or "database is busy" in msg.lower():
+            return jsonify({"error": True, "code": "DB_UNAVAILABLE", "request_id": _rid(),
+                            "message": "The database is busy. Please try again in a few seconds."}), 503
+        return jsonify({"error": True, "code": "DB_ERROR", "request_id": _rid(),
+                        "message": "A database error occurred. Please try again. If it keeps happening, quote the reference below."}), 500
 
     @app.errorhandler(Exception)
     def handle_generic_exception(e):
@@ -2232,6 +2262,24 @@ def create_app():
 
 if __name__ == '__main__':
     init_db()
+    # The Flask auto-reloader spawns a child process; the user kept
+    # seeing TWO python processes (parent watcher + child server), and
+    # on every edit the child was restarted — killing every in-flight
+    # analyze_file / collab / vault thread mid-run. User's complaint:
+    # "contract analysis disappeared after a few minutes", "stuck at
+    # 2%". The old env-var defaults still allowed FLASK_DEBUG=1 /
+    # FLASK_RELOADER=1 (which were set in this environment) to turn
+    # the reloader back on. Hard-code it OFF so there is exactly ONE
+    # process no matter what env the user runs it with.
+    #
+    # Also neutralize the Flask-level env vars BEFORE create_app() so
+    # Flask doesn't pick up debug=True from the environment and quietly
+    # re-enable auto-reload via app.debug.
+    for _k in ("FLASK_DEBUG", "FLASK_ENV", "FLASK_RELOADER"):
+        os.environ.pop(_k, None)
     app = create_app()
+    app.debug = False
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    # threaded=True still lets the dev server handle /analyses/active
+    # polls while a background OCR / analysis thread is CPU-busy.
+    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False, threaded=True)

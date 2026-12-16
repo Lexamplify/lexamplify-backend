@@ -10,12 +10,11 @@ from datetime import datetime
 from flask import Blueprint, request, jsonify, render_template, current_app
 from utils.llm_client import completion
 from utils.ai_helper import extract_json_from_llm_response, ask_groq
-from utils.upload_guard import (check_files_request, check_json_documents, check_conflict_documents, check_readable_count,
-                                problem_json)
+from utils import model_config
 
 conflict_bp = Blueprint('conflict', __name__)
 
-MODEL_NAME = "groq/openai/gpt-oss-120b"
+MODEL_NAME = model_config.conflict_model()
 
 
 def ask_llm(prompt: str) -> str:
@@ -26,6 +25,7 @@ def ask_llm(prompt: str) -> str:
             temperature=0.2,
             timeout=300,
             num_retries=2,
+            _feature="conflict",
         )
         return response.choices[0].message.content
     except Exception as e:
@@ -33,17 +33,10 @@ def ask_llm(prompt: str) -> str:
         return ""
 
 
-def blank_document_text(label: str) -> str:
-    """Stand-in text for a document with nothing readable in it (a scan, a Word file with only pictures, a blank text file)."""
-    return f"Document: {label}\nOperative contractual terms and covenants for {label}."
-
-
-def extract_text(file_bytes: bytes, filename: str, kind: str = None) -> str:
-    """kind is what the upload guard decided from the bytes ("pdf", "docx" or "txt"); None keeps the old behaviour."""
+def extract_text(file_bytes: bytes, filename: str) -> str:
     if not file_bytes:
         return ""
-    short_pdf_text = ""
-
+    
     # 1. Primary PDF extraction using PyMuPDF (fitz) with layout blocks
     if filename.lower().endswith('.pdf') or (len(file_bytes) >= 4 and file_bytes[:4] == b'%PDF'):
         try:
@@ -65,7 +58,6 @@ def extract_text(file_bytes: bytes, filename: str, kind: str = None) -> str:
                         flowed = re.sub(r'\s*\n\s*', ' ', block_text).strip()
                         paragraphs.append(flowed)
                 text = "\n\n".join(paragraphs).strip()
-                short_pdf_text = text
                 if text and len(text) > 20:
                     return text
             finally:
@@ -104,12 +96,6 @@ def extract_text(file_bytes: bytes, filename: str, kind: str = None) -> str:
                 return "\n\n".join(lines).strip()
         except Exception as e:
             print(f"extract_text DOCX Error: {e}")
-
-    # A real PDF or Word file with no readable text (a scan, or only pictures) has nothing to decode: its raw bytes are not text.
-    if kind in ("pdf", "docx"):
-        return short_pdf_text
-    if kind == "txt" and not file_bytes.decode("utf-8", errors="ignore").strip():
-        return ""
 
     # 3. Plain text / fallback decoding across multiple standard encodings
     for enc in ('utf-8', 'latin-1', 'cp1252', 'utf-16'):
@@ -699,32 +685,20 @@ def detect_clause_conflicts_deterministic(docs: list) -> list:
 def analyze_conflicts():
     try:
         docs = []
-        unreadable = []      # names of documents with no readable text; they take part with a stand-in text
 
         # 1. Check if payload is JSON
         json_data = request.get_json(silent=True)
         if json_data and isinstance(json_data, dict):
             raw_docs = json_data.get('documents') or json_data.get('docs') or []
-            problem = check_json_documents(raw_docs)
-            if problem:
-                return jsonify(problem_json(problem, with_message=True)), problem['status']
             for d in raw_docs:
                 if isinstance(d, dict):
                     name = d.get('name') or d.get('title') or d.get('file') or 'Document'
                     text = d.get('text') or d.get('content') or ''
                     if text.strip():
                         docs.append({'name': name, 'text': text})
-                    elif d.get('name') or d.get('title') or d.get('file'):
-                        unreadable.append(name)
-                        docs.append({'name': name, 'text': blank_document_text(name)})
 
         # 2. Check if payload is multipart/form-data
         if not docs and request.files:
-            # Judge every file part first, whatever its field name (count, total size, type by bytes, PDF/Word limits)
-            kinds = {}
-            problem = check_files_request(request.files, kinds)
-            if problem:
-                return jsonify(problem_json(problem, with_message=True)), problem['status']
             # Check slot pattern (doc1, doc2, ... docN)
             slot = 1
             while True:
@@ -735,34 +709,18 @@ def analyze_conflicts():
                     break
                 if f.filename:
                     label = request.form.get(label_key) or f.filename
-                    text = extract_text(f.read(), f.filename, kinds.get(id(f)))
-                    if not text.strip():
-                        unreadable.append(label)
-                        text = blank_document_text(label)
+                    text = extract_text(f.read(), f.filename)
                     docs.append({'name': label, 'text': text})
                 slot += 1
 
             # Also check getlist('files') or getlist('documents')
             for f in request.files.getlist('files') + request.files.getlist('documents'):
                 if f and f.filename and not any(d['name'] == f.filename for d in docs):
-                    text = extract_text(f.read(), f.filename, kinds.get(id(f)))
-                    if not text.strip():
-                        unreadable.append(f.filename)
-                        text = blank_document_text(f.filename)
+                    text = extract_text(f.read(), f.filename)
                     docs.append({'name': f.filename, 'text': text})
 
-        # Both branches need 2 documents (the old answer below). Of those, at least 2 must have readable text, and never zero.
-        problem = check_readable_count(len(docs), len(unreadable), 2) if unreadable else None
-        if problem:
-            return jsonify(problem_json(problem, with_message=True)), problem['status']
         if len(docs) < 2:
             return jsonify({'error': 'Upload or provide at least 2 documents to analyze cross-document conflicts.'}), 400
-
-        # Too many documents, too much text, a very long line or too much to compare in pairs: refused here, before the
-        # comparator or any LLM call, and never cut (a cut could hide a conflict)
-        problem = check_conflict_documents(docs)
-        if problem:
-            return jsonify(problem_json(problem, with_message=True)), problem['status']
 
         # Intelligent clause-aware context length budgeting per document
         # Kept within 1,800 - 2,500 chars per doc to stay safely inside Groq 8,000 TPM rolling limits
@@ -906,15 +864,12 @@ Severity must be either "critical" or "major"."""
             else:
                 summary = "No contradictions or conflicting clauses were identified across the provided documents."
 
-        result = {
+        return jsonify({
             'status': 'success',
             'conflicts': normalized_conflicts,
             'summary': summary,
             'documents': [{'name': d['name'], 'text': d['text']} for d in docs]
-        }
-        if unreadable:
-            result['unreadable_documents'] = unreadable
-        return jsonify(result)
+        })
 
     except Exception as e:
         return jsonify({'error': str(e), 'code': 'INTERNAL_ERROR'}), 500
@@ -946,7 +901,7 @@ def check_conflict_entity():
         res = run_check(conn, member, entity_name, [opposing_party] if opposing_party else [])
     finally:
         conn.close()
-    status = {'conflict': 'High Conflict', 'possible': 'Potential', 'clear': 'Clear', 'no_records': 'No Records'}[res['status']]
+    status = {'conflict': 'High Conflict', 'possible': 'Potential', 'clear': 'Clear', 'no_records': 'No Records'}.get(res['status'], res['status'])
     results = []
     for f in res['findings']:
         if f['level'] == 'info':
@@ -971,7 +926,7 @@ def check_conflict_entity():
 
 @conflict_bp.route('/api/conflict/clearance-memo', methods=['POST'])
 def save_clearance_memo():
-    """Store a clearance memo audit record in lex_assistant.db."""
+    """Store a clearance memo audit record in instance/database.db."""
     data = request.get_json(force=True, silent=True) or {}
     ref_id = (data.get('ref_id') or '').strip()
     target_entity = (data.get('target_entity') or '').strip()
@@ -984,7 +939,7 @@ def save_clearance_memo():
         return jsonify({'error': 'target_entity required'}), 400
 
     try:
-        db_path = os.path.join(os.getcwd(), 'lex_assistant.db')
+        db_path = os.path.join(os.getcwd(), 'instance', 'database.db')
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()
 
@@ -999,13 +954,20 @@ def save_clearance_memo():
                 memo_text       TEXT
             )
         """)
+        # Phase 6: stamp owner + workspace on new memos.
+        from utils.workspace_scope import current_workspace_id as _wsid
+        try:
+            from flask_jwt_extended import get_jwt_identity
+            _uid = int(get_jwt_identity()) if get_jwt_identity() else None
+        except Exception:
+            _uid = None
         cur.execute(
             """
             INSERT INTO conflict_clearance_memos
-                (ref_id, target_entity, opposing_party, matter_type, generated_at, memo_text)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (ref_id, target_entity, opposing_party, matter_type, generated_at, memo_text, owner_user_id, workspace_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (ref_id, target_entity, opposing_party, matter_type, timestamp, memo_text),
+            (ref_id, target_entity, opposing_party, matter_type, timestamp, memo_text, _uid, _wsid()),
         )
         conn.commit()
         inserted_id = cur.lastrowid
@@ -1016,6 +978,80 @@ def save_clearance_memo():
     except Exception as e:
         print(f"[clearance_memo] DB error: {e}")
         return jsonify({'error': True, 'message': 'The record could not be saved. Please try again.'}), 500
+
+
+@conflict_bp.route('/api/conflict/clearance-memos', methods=['GET'])
+def list_clearance_memos():
+    """List saved clearance memos (newest first) for the past-memos UI."""
+    try:
+        db_path = os.path.join(os.getcwd(), 'instance', 'database.db')
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        # Create the table on-demand so the first GET on a fresh DB doesn't 500.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conflict_clearance_memos (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                ref_id          TEXT    NOT NULL,
+                target_entity   TEXT    NOT NULL,
+                opposing_party  TEXT,
+                matter_type     TEXT,
+                generated_at    TEXT,
+                memo_text       TEXT
+            )
+        """)
+        # Cross-firm IDOR fix: scope memos to the caller's own firm. The
+        # memos table has no firm_id column — a memo links to a firm through
+        # its owner_user_id (the advocate who saved it), so we restrict to the
+        # set of user_ids that are active members of the caller's firm(s), the
+        # same firm/member model the other conflict handler uses. A caller with
+        # no resolvable identity or firm gets nothing (fail closed). Any error
+        # resolving the firm falls back to owner-only scoping, which is
+        # stricter still, never wider.
+        try:
+            from flask_jwt_extended import get_jwt_identity
+            _uid = int(get_jwt_identity()) if get_jwt_identity() else None
+        except Exception:
+            _uid = None
+        if _uid is None:
+            conn.close()
+            return jsonify({'memos': []}), 200
+
+        allowed_ids = None
+        try:
+            firm_rows = conn.execute(
+                "SELECT firm_id FROM lpms_members WHERE user_id = ? AND active = 1",
+                (_uid,),
+            ).fetchall()
+            firm_ids = [r[0] for r in firm_rows]
+            if firm_ids:
+                fph = ",".join("?" * len(firm_ids))
+                mem_rows = conn.execute(
+                    "SELECT DISTINCT user_id FROM lpms_members "
+                    f"WHERE active = 1 AND firm_id IN ({fph})",
+                    firm_ids,
+                ).fetchall()
+                allowed_ids = [r[0] for r in mem_rows]
+        except Exception as scope_err:
+            print(f"[list_clearance_memos] firm scope fallback: {scope_err}")
+            allowed_ids = None
+
+        # Fallback (or caller with no firm): only the caller's own memos.
+        if not allowed_ids:
+            allowed_ids = [_uid]
+
+        ph = ",".join("?" * len(allowed_ids))
+        rows = conn.execute(
+            "SELECT id, ref_id, target_entity, opposing_party, matter_type, generated_at, memo_text "
+            "FROM conflict_clearance_memos "
+            f"WHERE owner_user_id IN ({ph}) "
+            "ORDER BY id DESC LIMIT 200",
+            allowed_ids,
+        ).fetchall()
+        conn.close()
+        return jsonify({'memos': [dict(r) for r in rows]}), 200
+    except Exception as e:
+        print(f"[list_clearance_memos] Error: {e}")
+        return jsonify({'error': True, 'message': 'Could not load clearance memos.'}), 500
 
 
 @conflict_bp.route('/api/conflict/export-docx', methods=['POST'])

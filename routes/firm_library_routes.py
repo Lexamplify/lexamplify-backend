@@ -4,6 +4,11 @@ routes/firm_library_routes.py - Firm Library routes.
 Houses the core list/create handlers (GET/POST /api/firm-library) as well as
 the user's saved drafts and the Pinecone-backed external case-law search.
 
+Intentionally NOT workspace-scoped. The firm library is shared firm-wide
+knowledge (precedents, saved drafts the firm reuses, external case-law
+search) — the same resource is relevant to every client. See
+project_scoping_backlog memory for the rationale.
+
 Blueprint: /api/firm-library
   GET  /api/firm-library
   POST /api/firm-library
@@ -35,16 +40,11 @@ def get_firm_library():
         old_rf = conn.row_factory
         conn.row_factory = sqlite3.Row
         try:
-            # Schema inspection rather than a hardcoded column list — if
-            # case_vault is ever migrated to rename/drop a column, this
-            # route degrades to the case_id fallback below instead of
-            # 500ing on "no such column".
             table_cols = {row[1] for row in conn.execute("PRAGMA table_info('case_vault')").fetchall()}
             descriptive_col = next(
                 (c for c in ('case_name', 'description', 'title', 'smart_title') if c in table_cols),
                 None
             )
-
             select_cols = ['id', 'case_id', 'created_at']
             if descriptive_col and descriptive_col not in select_cols:
                 select_cols.append(descriptive_col)
@@ -59,13 +59,10 @@ def get_firm_library():
                     where.append('user_id = ?')
                 params.append(uid)
             if app_module._dms_present() and 'file_blob' in table_cols:
-                # Files that went in through the Document Hub have no text or blob in this row, so
-                # there is nothing to read here - they live in the Document Hub, not the Firm Library.
                 where.append("NOT (file_blob IS NULL AND COALESCE(content, '') = '' AND EXISTS "
                              "(SELECT 1 FROM dms_docs _dd WHERE _dd.doc_id = case_vault.id))")
             query = f"SELECT {', '.join(select_cols)} FROM case_vault WHERE {' AND '.join(where)} ORDER BY created_at DESC"
             rows = conn.execute(query, params).fetchall()
-
             docs = []
             for r in rows:
                 raw_title = r[descriptive_col] if descriptive_col else None
@@ -83,11 +80,6 @@ def get_firm_library():
                     'author': 'Internal Vault',
                     'validity_status': (r['validity_status'] if 'validity_status' in row_keys else None) or 'Green',
                     'ratio_headnote': (r['ratio_headnote'] if 'ratio_headnote' in row_keys else None) or '',
-                    # Truncated — this is a list endpoint returning every
-                    # entry at once; the accordion reader only needs a
-                    # preview, not the full document (a large judgment's
-                    # full text here would bloat every single list
-                    # fetch, not just the one row someone expands).
                     'content': ((r['content'] if 'content' in row_keys else None) or '')[:4000],
                 })
         finally:
@@ -110,9 +102,9 @@ def create_firm_library_entry():
     uid = app_module._current_vault_user_id()
     try:
         data = request.get_json(silent=True) or {}
-        title = (data.get('title') or '').strip()
+        title = str(data.get('title') or '').strip()
         html = data.get('html') or ''
-        category = (data.get('category') or 'Draft').strip()
+        category = str(data.get('category') or 'Draft').strip()
 
         if not title:
             return jsonify({'error': True, 'message': 'Title is required.'}), 400
@@ -129,10 +121,6 @@ def create_firm_library_entry():
         conn.commit()
         inserted_id = c.lastrowid
 
-        # Best-effort local index write — never blocks/fails the save
-        # itself (index_document already swallows its own errors), so
-        # a slow-to-load embedding model can't turn a document save
-        # into a 500.
         try:
             from utils.local_search import index_document
             index_document(inserted_id, title, html)

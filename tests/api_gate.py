@@ -13,9 +13,14 @@ in this file (and reviewed).
 """
 import re
 
-# The gate's own list (app.py: _PUBLIC_API_PREFIXES / _PUBLIC_API_EXACT).
+# The gate's own list — a faithful mirror of app.py's _PUBLIC_API_PREFIXES /
+# _PUBLIC_API_EXACT. Keep these two in step with app.py: a route the real gate
+# lets through must be listed here, or the matrix test flags it as a drift.
+# The admin ops routes are gate-public but enforce their own admin check (403 to
+# anon); /api/demo-requests is gate-public and does its own field validation.
 PUBLIC_API_PREFIXES = ("/api/auth/",)
-PUBLIC_API_EXACT = {"/api/ping"}
+PUBLIC_API_EXACT = {"/api/ping", "/api/admin/sync-court-data", "/api/admin/daily-refresh",
+                    "/api/demo-requests"}
 
 # What the gate answers when there is no session (app.py: _jwt_missing).
 GATE_CODE = "AUTH_REQUIRED"

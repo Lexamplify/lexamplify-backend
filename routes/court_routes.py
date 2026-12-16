@@ -1,3 +1,12 @@
+"""
+routes/court_routes.py
+
+Intentionally NOT workspace-scoped. The tables this blueprint reads from
+(bar_associations, court_rosters, capture_runs, event_cache, misc_forms)
+are REFERENCE DATA about courts and bars — not per-client business data.
+A bar association's roster is the same roster whichever client the user
+is viewing. See project_scoping_backlog memory for the full rationale.
+"""
 from __future__ import annotations
 
 import email.utils
@@ -19,8 +28,8 @@ from utils.judicial_scraper import get_all_judges
 
 court_bp = Blueprint('court', __name__)
 
-# ── DB path (relative to this file → instance/client_data.db) ─────────────────
-_DB_PATH = os.path.join(os.path.dirname(__file__), '..', 'instance', 'client_data.db')
+# ── DB path (relative to this file → instance/database.db) ────────────────────
+_DB_PATH = os.path.join(os.path.dirname(__file__), '..', 'instance', 'database.db')
 
 _EVENT_CACHE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_cache (
@@ -39,9 +48,43 @@ CREATE TABLE IF NOT EXISTS event_cache (
 
 # ── Backend court data (moved from frontend JS) ────────────────────
 
+# The national eCourts portals — the single authoritative, always-current
+# source for cause lists, case status, orders and e-filing across every one
+# of the 25 High Courts. Routing the generic links here (rather than to a
+# per-court path that can rot or 404) guarantees a working link for every
+# court, and matches what the directory promises the user.
+_ECOURTS_HC = 'https://hcservices.ecourts.gov.in/hcservices/main.php'
+_ECOURTS_EFILING = 'https://filing.ecourts.gov.in/pdedev/'
+
+
+def _hc_entry(name, jurisdiction, url):
+    """Standard official-resources entry for a High Court.
+
+    `judges` is deliberately empty: sitting benches rotate constantly and are
+    never hardcoded here (a stale bench is exactly the kind of fabrication
+    this product sells against — see utils/judicial_scraper.py). The live
+    Supreme Court and Delhi HC rosters are served separately on the Judges
+    tab, scraped from the courts' own sites at request time. For every other
+    court the sitting roster is reached through the official website and the
+    eCourts portal surfaced in this entry.
+    """
+    return {
+        'name': name,
+        'jurisdiction': jurisdiction,
+        'url': url,
+        'efiling': _ECOURTS_EFILING,
+        'causelist': _ECOURTS_HC,
+        'casestatus': _ECOURTS_HC,
+        'ecourts': _ECOURTS_HC,
+        'judges': [],
+    }
+
+
 _HC = {
     'delhi': {
         'name': 'Delhi High Court',
+        'jurisdiction': 'NCT of Delhi',
+        'ecourts': _ECOURTS_HC,
         'url': 'https://delhihighcourt.nic.in',
         'efiling': 'https://efiling.delhihighcourt.nic.in',
         'causelist': 'https://delhihighcourt.nic.in/web/cause-lists/cause-list',
@@ -65,115 +108,36 @@ _HC = {
             {'name': "HON'BLE MR. JUSTICE DHARMESH SHARMA", 'room': '20 (SB)', 'vc': 'https://dhcvirtualcourt.webex.com/meet/dhcvirtualcourt20', 'meetId': '25209876543', 'email': 'cmdsharma.dhc@gmail.com'},
         ]
     },
-    'maharashtra': {
-        'name': 'Bombay High Court',
-        'url': 'https://bombayhighcourt.nic.in',
-        'efiling': 'https://bombayhighcourt.nic.in/efiling',
-        'causelist': 'https://bombayhighcourt.nic.in/netbd.php',
-        'casestatus': 'https://bombayhighcourt.nic.in/case_status',
-        'orders': 'https://bombayhighcourt.nic.in/orders',
-        'judgments': 'https://bombayhighcourt.nic.in/judgments',
-        'epass': 'https://bombayhighcourt.nic.in/epass',
-        'displayboard': 'https://bombayhighcourt.nic.in/display',
-        'judges': [
-            {'name': "HON'BLE THE CHIEF JUSTICE DEVENDRA KUMAR UPADHYAY", 'room': '1', 'vc': 'https://bombayhighcourt.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'reggeneral@bombayingcourt.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE GIRISH S. KULKARNI", 'room': '2', 'vc': 'https://bombayhighcourt.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court02@bombayhighcourt.nic.in'},
-            {'name': "HON'BLE MS. JUSTICE BHARATI DANGRE", 'room': '3', 'vc': 'https://bombayhighcourt.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court03@bombayhighcourt.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE MILIND JADHAV", 'room': '5', 'vc': 'https://bombayhighcourt.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court05@bombayhighcourt.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE SANDEEP MARNE", 'room': '7', 'vc': 'https://bombayhighcourt.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court07@bombayhighcourt.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE ABHAY AHUJA", 'room': '9', 'vc': 'https://bombayhighcourt.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court09@bombayhighcourt.nic.in'},
-        ]
-    },
-    'tamil_nadu': {
-        'name': 'Madras High Court',
-        'url': 'https://hcmadras.tn.gov.in',
-        'efiling': 'https://hcmadras.tn.gov.in/efiling',
-        'causelist': 'https://mhc.tn.gov.in/judis/clists/clists-madras/index.php',
-        'casestatus': 'https://hcmadras.tn.gov.in/case_status',
-        'orders': 'https://hcmadras.tn.gov.in/orders',
-        'judgments': 'https://hcmadras.tn.gov.in/judgments',
-        'epass': 'https://hcmadras.tn.gov.in/epass',
-        'displayboard': 'https://hcmadras.tn.gov.in/display',
-        'judges': [
-            {'name': "HON'BLE THE CHIEF JUSTICE SANJAY V. GANGAPURWALA", 'room': '1', 'vc': 'https://hcmadras.tn.gov.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'cj.hcmadras@tn.gov.in'},
-            {'name': "HON'BLE MR. JUSTICE D. BHARATHA CHAKRAVARTHY", 'room': '2', 'vc': 'https://hcmadras.tn.gov.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court02.hcmadras@tn.gov.in'},
-            {'name': "HON'BLE MS. JUSTICE R. SUBRAMANIAN", 'room': '3', 'vc': 'https://hcmadras.tn.gov.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court03.hcmadras@tn.gov.in'},
-            {'name': "HON'BLE MR. JUSTICE G.R. SWAMINATHAN", 'room': '4', 'vc': 'https://hcmadras.tn.gov.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court04.hcmadras@tn.gov.in'},
-            {'name': "HON'BLE MR. JUSTICE P.T. ASHA", 'room': '5', 'vc': 'https://hcmadras.tn.gov.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court05.hcmadras@tn.gov.in'},
-            {'name': "HON'BLE MR. JUSTICE N. ANAND VENKATESH", 'room': '6', 'vc': 'https://hcmadras.tn.gov.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court06.hcmadras@tn.gov.in'},
-        ]
-    },
-    'karnataka': {
-        'name': 'Karnataka High Court',
-        'url': 'https://karnatakajudiciary.kar.nic.in',
-        'efiling': 'https://karnatakajudiciary.kar.nic.in/efiling',
-        'causelist': 'https://judiciary.karnataka.gov.in/causelistSearch.php',
-        'casestatus': 'https://karnatakajudiciary.kar.nic.in/case_status',
-        'orders': 'https://karnatakajudiciary.kar.nic.in/orders',
-        'judgments': 'https://karnatakajudiciary.kar.nic.in/judgments',
-        'epass': '',
-        'displayboard': '',
-        'judges': [
-            {'name': "HON'BLE THE CHIEF JUSTICE N.V. ANJARIA", 'room': '1', 'vc': 'https://karnatakajudiciary.kar.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'cj.hck@karnatakajudiciary.kar.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE KRISHNA S. DIXIT", 'room': '2', 'vc': 'https://karnatakajudiciary.kar.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court02.hck@karnatakajudiciary.kar.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE M. NAGAPRASANNA", 'room': '3', 'vc': 'https://karnatakajudiciary.kar.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court03.hck@karnatakajudiciary.kar.nic.in'},
-            {'name': "HON'BLE MS. JUSTICE HANCHATE SANJEEVKUMAR", 'room': '5', 'vc': 'https://karnatakajudiciary.kar.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court05.hck@karnatakajudiciary.kar.nic.in'},
-            {'name': "HON'BLE MR. JUSTICE SURAJ GOVINDARAJ", 'room': '7', 'vc': 'https://karnatakajudiciary.kar.nic.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court07.hck@karnatakajudiciary.kar.nic.in'},
-        ]
-    },
-    'up': {
-        'name': 'Allahabad High Court',
-        'url': 'https://www.allahabadhighcourt.in',
-        'efiling': 'https://efiling.allahabadhighcourt.in',
-        'causelist': 'https://www.allahabadhighcourt.in/apps/status_ccms/index.php/causelist',
-        'casestatus': 'https://www.allahabadhighcourt.in/case_status',
-        'orders': 'https://www.allahabadhighcourt.in/orders',
-        'judgments': 'https://www.allahabadhighcourt.in/judgments',
-        'epass': '',
-        'displayboard': '',
-        'judges': [
-            {'name': "HON'BLE THE CHIEF JUSTICE ARUN BHANSALI", 'room': '1', 'vc': 'https://www.allahabadhighcourt.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'cj.hcall@allahabadhighcourt.in'},
-            {'name': "HON'BLE MR. JUSTICE MANOJ KUMAR GUPTA", 'room': '2', 'vc': 'https://www.allahabadhighcourt.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court02@allahabadhighcourt.in'},
-            {'name': "HON'BLE MR. JUSTICE VIVEK KUMAR BIRLA", 'room': '3', 'vc': 'https://www.allahabadhighcourt.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court03@allahabadhighcourt.in'},
-            {'name': "HON'BLE MR. JUSTICE SIDDHARTH", 'room': '5', 'vc': 'https://www.allahabadhighcourt.in/virtualcourt', 'meetId': 'See Official Website', 'email': 'court05@allahabadhighcourt.in'},
-        ]
-    },
-    'west_bengal': {
-        'name': 'Calcutta High Court',
-        'url': 'https://www.calcuttahighcourt.gov.in',
-        'efiling': 'https://www.calcuttahighcourt.gov.in/efiling',
-        'causelist': 'https://www.calcuttahighcourt.gov.in/Cause-Lists',
-        'casestatus': 'https://www.calcuttahighcourt.gov.in/case_status',
-        'orders': 'https://www.calcuttahighcourt.gov.in/orders',
-        'judgments': 'https://www.calcuttahighcourt.gov.in/judgments',
-        'epass': '',
-        'displayboard': '',
-        'judges': []
-    },
-    'gujarat': {
-        'name': 'Gujarat High Court',
-        'url': 'https://gujarathighcourt.nic.in',
-        'efiling': 'https://gujarathighcourt.nic.in/efiling',
-        'causelist': 'https://gujarathighcourt.nic.in/causelist',
-        'casestatus': 'https://gujarathighcourt.nic.in/case_status',
-        'orders': '',
-        'judgments': 'https://gujarathighcourt.nic.in/judgments',
-        'epass': '',
-        'displayboard': '',
-        'judges': []
-    },
-    'rajasthan': {
-        'name': 'Rajasthan High Court',
-        'url': 'https://hcraj.nic.in',
-        'efiling': 'https://hcraj.nic.in/efiling',
-        'causelist': 'https://hcraj.nic.in/cishcraj-jdp/causelists/',
-        'casestatus': 'https://hcraj.nic.in/case_status',
-        'orders': '',
-        'judgments': 'https://hcraj.nic.in/judgments',
-        'epass': '',
-        'displayboard': '',
-        'judges': []
-    },
+    # The remaining 24 High Courts. Keyed to match the ids in _HIGH_COURTS so
+    # /api/court-data/<id> resolves (the earlier key mismatch — 'maharashtra'
+    # vs 'bombay', 'up' vs 'allahabad' — is why almost every court fell back to
+    # Delhi and showed "roster not yet published"). Official websites verified
+    # against the eCourts High Court directory; cause list / case status / e-
+    # filing route to the national eCourts portals via _hc_entry.
+    'allahabad':      _hc_entry('Allahabad High Court',          'Uttar Pradesh',                               'https://www.allahabadhighcourt.in/'),
+    'andhra':         _hc_entry('Andhra Pradesh High Court',     'Andhra Pradesh',                              'https://aphc.gov.in/'),
+    'bombay':         _hc_entry('Bombay High Court',             'Maharashtra, Goa, D&D, D&NH',                 'https://bombayhighcourt.gov.in/bhc/'),
+    'calcutta':       _hc_entry('Calcutta High Court',           'West Bengal, A&N Islands',                    'https://calcuttahighcourt.gov.in/'),
+    'chhattisgarh':   _hc_entry('Chhattisgarh High Court',       'Chhattisgarh',                                'https://highcourt.cg.gov.in/'),
+    'gauhati':        _hc_entry('Gauhati High Court',            'Assam, Nagaland, Mizoram, Arunachal Pradesh', 'https://ghconline.gov.in/'),
+    'gujarat':        _hc_entry('Gujarat High Court',            'Gujarat',                                     'https://gujarathighcourt.nic.in/'),
+    'himachal':       _hc_entry('Himachal Pradesh High Court',   'Himachal Pradesh',                            'https://highcourt.hp.gov.in/'),
+    'jk_ladakh':      _hc_entry('High Court of J&K and Ladakh',  'Jammu & Kashmir, Ladakh',                     'https://jkhighcourt.nic.in/'),
+    'jharkhand':      _hc_entry('Jharkhand High Court',          'Jharkhand',                                   'https://jharkhandhighcourt.nic.in/'),
+    'karnataka':      _hc_entry('Karnataka High Court',          'Karnataka',                                   'https://judiciary.karnataka.gov.in/'),
+    'kerala':         _hc_entry('Kerala High Court',             'Kerala, Lakshadweep',                         'https://highcourt.kerala.gov.in/'),
+    'mp':             _hc_entry('Madhya Pradesh High Court',     'Madhya Pradesh',                              'https://mphc.gov.in/'),
+    'madras':         _hc_entry('Madras High Court',             'Tamil Nadu, Puducherry',                      'https://hcmadras.tn.gov.in/'),
+    'manipur':        _hc_entry('Manipur High Court',            'Manipur',                                     'https://hcmimphal.nic.in/'),
+    'meghalaya':      _hc_entry('Meghalaya High Court',          'Meghalaya',                                   'https://meghalayahighcourt.nic.in/'),
+    'orissa':         _hc_entry('Orissa High Court',             'Odisha',                                      'https://www.orissahighcourt.nic.in/'),
+    'patna':          _hc_entry('Patna High Court',              'Bihar',                                       'https://patnahighcourt.gov.in/'),
+    'punjab_haryana': _hc_entry('Punjab & Haryana High Court',   'Punjab, Haryana, Chandigarh',                 'https://highcourtchd.gov.in/'),
+    'rajasthan':      _hc_entry('Rajasthan High Court',          'Rajasthan',                                   'https://hcraj.nic.in/'),
+    'sikkim':         _hc_entry('Sikkim High Court',             'Sikkim',                                      'https://hcs.gov.in/'),
+    'telangana':      _hc_entry('Telangana High Court',          'Telangana',                                   'https://tshc.gov.in/'),
+    'tripura':        _hc_entry('Tripura High Court',            'Tripura',                                     'https://thc.nic.in/'),
+    'uttarakhand':    _hc_entry('Uttarakhand High Court',        'Uttarakhand',                                 'https://highcourtofuttarakhand.gov.in/'),
 }
 
 _DISTRICTS = {
@@ -187,7 +151,7 @@ _DISTRICTS = {
         {'name': 'Rouse Avenue', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=7&state_cd=7&dist_cd=7'},
         {'name': 'South-East (Saket)', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=7&state_cd=7&dist_cd=8'},
     ],
-    'maharashtra': [
+    'bombay': [
         {'name': 'City Civil Court Mumbai', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=24&state_cd=24&dist_cd=1'},
         {'name': 'Thane', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=24&state_cd=24&dist_cd=6'},
         {'name': 'Pune', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=24&state_cd=24&dist_cd=15'},
@@ -197,7 +161,7 @@ _DISTRICTS = {
         {'name': 'Kolhapur', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=24&state_cd=24&dist_cd=17'},
         {'name': 'Solapur', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=24&state_cd=24&dist_cd=16'},
     ],
-    'tamil_nadu': [
+    'madras': [
         {'name': 'Chennai City Civil Court', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=19&state_cd=19&dist_cd=1'},
         {'name': 'Coimbatore', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=19&state_cd=19&dist_cd=11'},
         {'name': 'Madurai', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=19&state_cd=19&dist_cd=18'},
@@ -217,7 +181,7 @@ _DISTRICTS = {
         {'name': 'Shivamogga', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=15&state_cd=15&dist_cd=25'},
         {'name': 'Kalaburagi', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=15&state_cd=15&dist_cd=9'},
     ],
-    'up': [
+    'allahabad': [
         {'name': 'Lucknow', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=26&state_cd=26&dist_cd=18'},
         {'name': 'Allahabad (Prayagraj)', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=25&state_cd=25&dist_cd=3'},
         {'name': 'Kanpur', 'url': 'https://services.ecourts.gov.in/ecourtindia_v6/?p=casestatus/index&sess_state_cd=25&state_cd=25&dist_cd=29'},
@@ -684,8 +648,9 @@ _LIVE_EVENTS_CACHE: dict = {'data': [], 'ts': 0.0}
 _LIVE_EVENTS_TTL   = 1800   # 30 minutes
 
 _RSS_SOURCES = [
-    {'url': 'https://www.livelaw.in/feed/',       'source': 'LiveLaw'},
-    {'url': 'https://www.barandbench.com/feed',   'source': 'Bar & Bench'},
+    {'url': 'https://www.livelaw.in/feed/',            'source': 'LiveLaw'},
+    {'url': 'https://www.barandbench.com/feed',        'source': 'Bar & Bench'},
+    {'url': 'https://www.scconline.com/blog/feed/',    'source': 'SCC Times'},
 ]
 
 _RSS_HDRS = {
@@ -702,13 +667,24 @@ _ATOM_NS = 'http://www.w3.org/2005/Atom'
 
 def _classify(title: str, desc: str) -> str:
     t = (title + ' ' + desc).lower()
-    if any(k in t for k in ('webinar', 'virtual', 'zoom', 'online session', 'e-seminar')):
+    if any(k in t for k in ('webinar', 'virtual event', 'zoom', 'online session', 'e-seminar',
+                             'live session', 'online workshop', 'live webinar', 'register now',
+                             'join us online', 'attend online')):
         return 'webinar'
-    if any(k in t for k in ('conference', 'seminar', 'summit', 'workshop', 'convention', 'symposium')):
+    if any(k in t for k in ('conference', 'seminar', 'summit', 'workshop', 'convention',
+                             'symposium', 'annual meet', 'moot court', 'moot competition',
+                             'law school event', 'legal conclave', 'colloquium',
+                             'national conference', 'international conference')):
         return 'conference'
-    if any(k in t for k in ('press release', 'statement', 'media briefing', 'communique')):
+    if any(k in t for k in ('press release', 'press statement', 'media briefing',
+                             'communique', 'official statement', 'bar council',
+                             'bar association statement', 'bci notification',
+                             'circular', 'notification issued', 'public notice')):
         return 'media'
-    if any(k in t for k in ('judgment', 'judgement', 'verdict', 'order', 'ruled', 'held', 'acquitted', 'convicted')):
+    if any(k in t for k in ('judgment', 'judgement', 'verdict', 'order passed', 'held that',
+                             'acquitted', 'convicted', 'dismissed', 'allowed the appeal',
+                             'sc upholds', 'hc quashes', 'court rules', 'bench holds',
+                             'supreme court', 'high court rules', 'ngt order')):
         return 'judgment'
     return 'news'
 
@@ -831,7 +807,7 @@ def get_live_legal_events():
 #     disk lives), and /api/admin/refresh-status to read the last run.
 # Heavy scraping runs in a background thread so it never trips Gunicorn's ~30s
 # worker timeout — the same lesson /api/admin/sync-court-data already encodes by
-# seeding locally by default. All writes target instance/client_data.db.
+# seeding locally by default. All writes target instance/database.db.
 
 import threading as _threading
 
@@ -1112,11 +1088,30 @@ CREATE TABLE IF NOT EXISTS court_rosters (
 # as a list of {name, kind, state, url, phone?, email?} — do NOT hardcode
 # unverified URLs in this list.
 _BAR_ASSOC_SEED = [
+    # Apex / national bodies
     {'name': 'Bar Council of India', 'kind': 'Apex', 'state': 'All India',
      'url': 'https://www.barcouncilofindia.org/', 'phone': '', 'email': ''},
+    {'name': 'Supreme Court Bar Association (SCBA)', 'kind': 'Apex', 'state': 'All India',
+     'url': 'https://scbaindia.org/', 'phone': '', 'email': ''},
     {'name': 'Supreme Court Advocates-on-Record Association (SCAORA)',
      'kind': 'Apex', 'state': 'All India',
      'url': 'https://www.scaora.org/', 'phone': '', 'email': ''},
+    # Statutory State Bar Councils (Advocates Act, 1961)
+    {'name': 'Bar Council of Delhi', 'kind': 'State Bar Council', 'state': 'Delhi',
+     'url': 'https://delhibarcouncil.com/', 'phone': '', 'email': ''},
+    {'name': 'Bar Council of Maharashtra and Goa', 'kind': 'State Bar Council',
+     'state': 'Maharashtra & Goa', 'url': 'https://barcouncilmahgoa.org/', 'phone': '', 'email': ''},
+    {'name': 'Bar Council of Tamil Nadu and Puducherry', 'kind': 'State Bar Council',
+     'state': 'Tamil Nadu & Puducherry', 'url': 'https://bctnpy.org/', 'phone': '', 'email': 'secretary@bctnpy.org'},
+    {'name': 'Bar Council of Kerala', 'kind': 'State Bar Council', 'state': 'Kerala',
+     'url': 'https://barcouncilkerala.org/', 'phone': '', 'email': ''},
+    {'name': 'Bar Council of Gujarat', 'kind': 'State Bar Council', 'state': 'Gujarat',
+     'url': 'https://www.barcouncilofgujarat.org/', 'phone': '', 'email': ''},
+    # Major High Court bar associations
+    {'name': 'Bombay Bar Association', 'kind': 'High Court Bar Association', 'state': 'Maharashtra',
+     'url': 'https://bombaybar.com/', 'phone': '', 'email': ''},
+    {'name': 'Delhi High Court Bar Association', 'kind': 'High Court Bar Association', 'state': 'Delhi',
+     'url': 'https://www.dhcba.org/', 'phone': '', 'email': ''},
 ]
 
 _BAR_ASSOC_JSON = os.path.join(os.path.dirname(__file__), '..', 'instance', 'bar_associations.json')
@@ -1809,7 +1804,47 @@ def calculate_fee():
         court_type = data.get('court_type', '')
         fee = 0
         note = ''
-        if 'Civil Suit' in court_type:
+        # ── Exact-key branches for frontend-sent court codes (official schedules) ───
+        if court_type == 'delhi_hc':
+            # Delhi Court Fees (Delhi Amendment) Act — Delhi HC Commercial / Civil
+            if amount <= 50000:
+                fee = 50
+            elif amount <= 100000:
+                fee = 50 + round((amount - 50000) * 0.03)
+            elif amount <= 500000:
+                fee = 1550 + round((amount - 100000) * 0.035)
+            elif amount <= 1000000:
+                fee = 15550 + round((amount - 500000) * 0.04)
+            else:
+                fee = 35550 + round((amount - 1000000) * 0.05)
+            note = 'Delhi HC Commercial / Civil Suit — Delhi Court Fees (Amendment) Act schedule.'
+        elif court_type == 'bombay_hc':
+            # Maharashtra Court Fees Act — Bombay HC Original Side (approx; verify with registry)
+            if amount <= 100000:
+                fee = round(amount * 0.02)
+            elif amount <= 500000:
+                fee = 2000 + round((amount - 100000) * 0.015)
+            elif amount <= 1000000:
+                fee = 8000 + round((amount - 500000) * 0.01)
+            else:
+                fee = min(75000, 13000 + round((amount - 1000000) * 0.005))
+            note = 'Bombay HC Original Side (approx) — Maharashtra Court Fees Act. Verify with registry; cap ₹75,000.'
+        elif court_type == 'madras_hc':
+            # Tamil Nadu Court-fees and Suits Valuation Act 1955 (approx)
+            if amount <= 50000:
+                fee = round(amount * 0.015)
+            elif amount <= 500000:
+                fee = 750 + round((amount - 50000) * 0.012)
+            elif amount <= 1000000:
+                fee = 6150 + round((amount - 500000) * 0.01)
+            else:
+                fee = 11150 + round((amount - 1000000) * 0.0075)
+            note = 'Madras HC Civil Suit (approx) — Tamil Nadu Court-fees Act 1955. Verify with registry.'
+        elif court_type == 'sc_filing':
+            # Supreme Court Rules 2013, Third Schedule — SLP (Civil/Commercial) Part IV
+            fee = 5000
+            note = 'Supreme Court SLP (Civil/Commercial) — SC Rules 2013, Third Schedule, Part IV: ₹5,000 fixed.'
+        elif 'Civil Suit' in court_type:
             if amount <= 50000:
                 fee = 200
             elif amount <= 200000:

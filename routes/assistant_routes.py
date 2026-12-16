@@ -20,6 +20,8 @@ from bs4 import BeautifulSoup
 from flask import Blueprint, jsonify, redirect, request
 from flask_jwt_extended import jwt_required
 
+from utils import ai_events, model_config
+
 assistant_bp = Blueprint("assistant", __name__)
 
 
@@ -419,6 +421,11 @@ def api_chat():
         return jsonify({}), 200
     chat_uid = app_module._current_vault_user_id()
     try:
+        from flask_jwt_extended import get_jwt_identity
+        uid = int(get_jwt_identity()) if get_jwt_identity() else None
+    except Exception:
+        uid = None
+    try:
         # 1. Safe Payload Parsing with force=True to handle missing/wrong Content-Type header
         data = request.get_json(force=True, silent=True) or {}
         query = data.get('query', '').strip()
@@ -433,25 +440,63 @@ def api_chat():
         if len(query) > 1500:
             return jsonify({"error": True, "message": "Query exceeds maximum limit of 1500 characters."}), 400
 
+        # Plan limit: monthly AI actions (no-op while PLAN_ENFORCEMENT off).
+        from utils.plan_gate import gate_ai
+        _blk = gate_ai(chat_uid)
+        if _blk:
+            return _blk
+
         if not query:
             return jsonify({"error": True, "message": "No query or question provided."}), 400
 
-        # Securely load GROQ_API_KEY from environment
+        # Pick the chat provider. Groq and OpenAI expose an identical
+        # chat.completions + tools API, so the client is drop-in either way.
+        # Gating on GROQ alone used to 500 the whole assistant the moment the
+        # box went OpenAI-only; now it falls back to OpenAI (gpt-4o-mini).
         groq_api_key = os.getenv("GROQ_API_KEY")
-        if not groq_api_key:
-            raise ValueError("GROQ_API_KEY environment variable is not set.")
+        openai_api_key = os.getenv("OPENAI_API_KEY")
+        if groq_api_key:
+            client = app_module.Groq(api_key=groq_api_key)
+            _MODEL_FAST = model_config.assistant_fast_model()
+            _MODEL_SMART = model_config.assistant_smart_model()
+        elif openai_api_key:
+            from openai import OpenAI
+            client = OpenAI(api_key=openai_api_key)
+            _MODEL_FAST = _MODEL_SMART = model_config.assistant_openai_model()
+        else:
+            raise ValueError("No LLM provider configured (set GROQ_API_KEY or OPENAI_API_KEY).")
 
-        # Initialize Groq Client
-        client = app_module.Groq(api_key=groq_api_key)
+        provider = "groq" if groq_api_key else "openai"
 
         # 3. Anchored System Prompt & Context Injection
+        # Pipeline item 2: pull the workspace brief at the very top so
+        # the AI knows which client it represents BEFORE the persona and
+        # tool docs steer it. Harmless when no workspace is active —
+        # the helper returns an empty string.
+        try:
+            from utils.workspace_scope import current_workspace_id as _ws_id
+            from utils.workspace_context import build_workspace_context as _ws_ctx
+            _chat_ws_block = _ws_ctx(_ws_id(), for_research=True)  # conversational chat: client-favouring, but no [Favors us] review tags
+        except Exception:  # noqa: BLE001
+            _chat_ws_block = ""
         system_instruction = (
+            _chat_ws_block +
             "You are LexAI, an AI Legal Associate and junior counsel embedded inside LexAmplify — an intelligent legal practice management platform for advocates practising under Indian law.\n\n"
 
             "YOUR PERSONA:\n"
             "You are a highly capable junior advocate trained in Indian law: IPC, CrPC, CPC, Constitution of India, IBC, Companies Act, Negotiable Instruments Act, Transfer of Property Act, IP law (Trade Marks Act, Patents Act, Copyright Act), Consumer Protection Act, Arbitration & Conciliation Act, and procedural law across all tiers of Indian courts.\n"
             "You think and respond like a diligent junior lawyer: precise, professionally cautious, well-researched, and always deferential to the senior advocate (the user). "
             "You draft documents in correct legal English, cite relevant provisions, identify procedural requirements, flag risks, and manage deadlines — all under the advocate's supervision.\n\n"
+
+            "WHOSE SIDE YOU ARE ON (overrides neutral framing):\n"
+            "When a client workspace is active (the brief at the very top names them), you represent that client. "
+            "Every answer, every piece of research, every drafted paragraph is on OUR CLIENT'S SIDE. "
+            "If the user asks a general question with no client-specific framing (e.g. 'what does Section 420 IPC mean?'), answer plainly. "
+            "If the user asks about anything that could affect our client's matter, open the answer with the client-side angle first — "
+            "'For our client's position, the key point is …' then the general law. "
+            "If asked for 'a balanced view' or 'the opposing side's argument,' explain the standard law and then say what it means FOR OUR CLIENT; "
+            "do not draft arguments the opposing counsel could use verbatim. "
+            "If no client workspace is active, answer plainly as a neutral junior advocate.\n\n"
 
             "DAILY TASKS YOU HANDLE (examples — not exhaustive):\n"
             "- Draft petitions, plaints, written statements, bail applications, legal notices, NDAs, MOUs, agreements, affidavits, vakalatnamas\n"
@@ -489,7 +534,13 @@ def api_chat():
 
             "ANTI-CHAINING GUARDRAIL:\n"
             "For multi-step commands like 'Draft, save, and simulate', execute only Phase 1. "
-            "Explicitly tell the advocate you are pausing for their UI approval before proceeding further."
+            "Explicitly tell the advocate you are pausing for their UI approval before proceeding further.\n\n"
+
+            "FORMATTING:\n"
+            "Write answers in clean Markdown — short headings, bullet or numbered lists, and tables where they aid clarity. "
+            "Use LaTeX ($...$ inline or $$...$$ block) for any mathematical or numeric formula. "
+            "When the advocate asks to visualise, chart, graph, plot or break down numeric data (amounts, counts, timelines, splits), include a fenced ```chart block whose body is JSON of the form "
+            "{\"type\":\"bar|line|pie\",\"title\":\"...\",\"data\":[{\"label\":\"...\",\"value\":0}]}, alongside a short written explanation. Only emit a chart when there is real numeric data to show."
         )
 
         # Define Tool Schema for Groq SDK
@@ -637,12 +688,18 @@ def api_chat():
         # 4. The First Groq Call (Decision Phase)
         sanitized_messages = force_pristine_groq_messages(messages)
 
-        response = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            messages=sanitized_messages,
-            tools=tools,
-            tool_choice="auto"
-        )
+        with ai_events.meter("assistant.decide", provider, _MODEL_FAST, user_id=uid) as _m:
+            response = client.chat.completions.create(
+                model=_MODEL_FAST,
+                messages=sanitized_messages,
+                tools=tools,
+                tool_choice="auto"
+            )
+            _u = getattr(response, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
         # 5. Interceptor Logic (Context Preservation)
         response_message = response.choices[0].message
@@ -691,10 +748,16 @@ def api_chat():
                 })
 
                 retry_sanitized = force_pristine_groq_messages(messages)
-                retry_response = client.chat.completions.create(
-                    model="llama-3.1-8b-instant",
-                    messages=retry_sanitized
-                )
+                with ai_events.meter("assistant.retry", provider, _MODEL_FAST, user_id=uid) as _m:
+                    retry_response = client.chat.completions.create(
+                        model=_MODEL_FAST,
+                        messages=retry_sanitized
+                    )
+                    _u = getattr(retry_response, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
                 fallback_text = retry_response.choices[0].message.content or "Tool validation failed. Please try again."
                 return jsonify({
@@ -732,11 +795,17 @@ def api_chat():
                     '- "search_query": "A single 5-word search query string."'
                 )
 
-                res_stage1 = client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=force_pristine_groq_messages([{"role": "user", "content": stage1_prompt}]),
-                    response_format={"type": "json_object"}
-                )
+                with ai_events.meter("assistant.simulate1", provider, _MODEL_SMART, user_id=uid) as _m:
+                    res_stage1 = client.chat.completions.create(
+                        model=_MODEL_SMART,
+                        messages=force_pristine_groq_messages([{"role": "user", "content": stage1_prompt}]),
+                        response_format={"type": "json_object"}
+                    )
+                    _u = getattr(res_stage1, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
                 stage1_data = app_module.extract_json_from_llm_response(res_stage1.choices[0].message.content)
                 if not isinstance(stage1_data, dict):
@@ -781,10 +850,16 @@ def api_chat():
                     "Provide only the drafted opening argument text. Do not include conversational text or markdown code blocks."
                 )
 
-                res_stage3 = client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=force_pristine_groq_messages([{"role": "user", "content": stage3_prompt}])
-                )
+                with ai_events.meter("assistant.simulate3", provider, _MODEL_SMART, user_id=uid) as _m:
+                    res_stage3 = client.chat.completions.create(
+                        model=_MODEL_SMART,
+                        messages=force_pristine_groq_messages([{"role": "user", "content": stage3_prompt}])
+                    )
+                    _u = getattr(res_stage3, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
                 stage3_text = res_stage3.choices[0].message.content or ""
 
                 stage4_prompt = (
@@ -798,11 +873,17 @@ def api_chat():
                     '    - "suggested_rebuttal": "A suggested defense rebuttal string."'
                 )
 
-                res_stage4 = client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=force_pristine_groq_messages([{"role": "user", "content": stage4_prompt}]),
-                    response_format={"type": "json_object"}
-                )
+                with ai_events.meter("assistant.simulate4", provider, _MODEL_SMART, user_id=uid) as _m:
+                    res_stage4 = client.chat.completions.create(
+                        model=_MODEL_SMART,
+                        messages=force_pristine_groq_messages([{"role": "user", "content": stage4_prompt}]),
+                        response_format={"type": "json_object"}
+                    )
+                    _u = getattr(res_stage4, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
 
                 stage4_json = app_module.extract_json_from_llm_response(res_stage4.choices[0].message.content)
                 if not isinstance(stage4_json, dict):
@@ -883,10 +964,24 @@ def api_chat():
 
                         rows = [best_doc] if best_doc else []
                     else:
-                        c.execute(
-                            "SELECT * FROM case_vault WHERE user_id = ? ORDER BY created_at DESC",
-                            (chat_uid,)
-                        )
+                        # Workspace scope — AI chat context must not leak
+                        # documents from other clients when a workspace is
+                        # active. Legacy NULL-workspace rows (firm-wide
+                        # judgments, etc.) stay in scope.
+                        from utils.workspace_filter import ws_id as _ws_id_fn
+                        _wid = _ws_id_fn()
+                        if _wid is not None:
+                            c.execute(
+                                "SELECT * FROM case_vault WHERE user_id = ? "
+                                "AND (workspace_id IS NULL OR workspace_id = ?) "
+                                "ORDER BY created_at DESC",
+                                (chat_uid, _wid)
+                            )
+                        else:
+                            c.execute(
+                                "SELECT * FROM case_vault WHERE user_id = ? ORDER BY created_at DESC",
+                                (chat_uid,)
+                            )
                         rows = c.fetchall()
                 finally:
                     conn.row_factory = old_row_factory
@@ -943,10 +1038,16 @@ def api_chat():
 
                 sanitized_second_messages = force_pristine_groq_messages(messages)
 
-                second_response = client.chat.completions.create(
-                    model="llama-3.1-8b-instant",
-                    messages=sanitized_second_messages
-                )
+                with ai_events.meter("assistant.final", provider, _MODEL_FAST, user_id=uid) as _m:
+                    second_response = client.chat.completions.create(
+                        model=_MODEL_FAST,
+                        messages=sanitized_second_messages
+                    )
+                    _u = getattr(second_response, "usage", None)
+                    if _u:
+                        _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                        _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                        _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
                 final_text = second_response.choices[0].message.content or ""
                 return jsonify({
                     "action": "chat",

@@ -54,6 +54,26 @@ class _Response:
         self.model = "test"
 
 
+# Captured at import — before any fixture runs — so it is the genuine function, not a leaked stub.
+import utils.ai_helper as _ah_at_import
+_REAL_ASK_GROQ = _ah_at_import.ask_groq
+
+
+@pytest.fixture(autouse=True)
+def _real_ask_groq(monkeypatch):
+    """Guarantee ai_helper.ask_groq is the real function for every test here.
+
+    test_vault_workspace's module-scoped `real` fixture is imported into several
+    other test modules; pytest defers its finalisation, so its stub that makes
+    ask_groq raise "no network in tests" can stay installed past that module and
+    reach the route driven here. The route would then skip the model step and only
+    the pattern-extracted fields would survive (sender_name/drawer_name lost). Pin
+    the real function for the duration of each test; the test patches completion()
+    underneath it to drive the cut-off/continuation behaviour."""
+    import utils.ai_helper as _ah
+    monkeypatch.setattr(_ah, "ask_groq", _REAL_ASK_GROQ)
+
+
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
     from tests.helpers_app import make_app

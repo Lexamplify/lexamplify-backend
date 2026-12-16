@@ -103,10 +103,11 @@ def save_case():
     cnr_val = data.get('cnr_number') or data.get('cnr') or ''
     next_hearing_val = data.get('next_hearing') or data.get('next_hearing_date')
 
+    from utils.workspace_filter import ws_id
     c.execute('''INSERT INTO tracked_cases
         (case_name, case_number, cnr_number, court, client_name, case_type,
-         next_hearing, last_hearing, status, notes, cnr, title, next_hearing_date, owner_user_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+         next_hearing, last_hearing, status, notes, cnr, title, next_hearing_date, owner_user_id, workspace_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
         case_name,
         data.get('case_number', ''),
         cnr_val,
@@ -121,6 +122,7 @@ def save_case():
         case_name,
         next_hearing_val,
         owner(),
+        ws_id(),
     ))
     conn.commit()
     new_id = c.lastrowid
@@ -130,11 +132,14 @@ def save_case():
 
 @causelist_bp.route('/api/causelist/list', methods=['GET'])
 def list_cases():
+    from utils.workspace_filter import in_scope
     conn = get_db()
     conn.row_factory = sqlite3.Row
     rows = conn.execute('SELECT * FROM tracked_cases WHERE owner_user_id=? ORDER BY created_at DESC', (owner(),)).fetchall()
     conn.close()
-    return jsonify([dict(r) for r in rows])
+    # Workspace scope — hide tracked cases that belong to a different
+    # client workspace (legacy rows with workspace_id NULL stay visible).
+    return jsonify([dict(r) for r in rows if in_scope(r)])
 
 
 @causelist_bp.route('/api/causelist/update/<int:case_id>', methods=['PUT'])
@@ -316,3 +321,69 @@ def delete_ip(ip_id):
     if not changed:
         return jsonify({'error': 'not found'}), 404
     return jsonify({'status': 'deleted'})
+
+
+@causelist_bp.route('/api/ip/expiring', methods=['GET'])
+def list_expiring_ip():
+    """Return IP assets expiring within 30 days, with days_left calculated server-side."""
+    from datetime import date, datetime
+    conn = get_db()
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        'SELECT * FROM ip_assets WHERE owner_user_id=? AND renewal_due IS NOT NULL ORDER BY renewal_due ASC',
+        (owner(),)
+    ).fetchall()
+    conn.close()
+
+    today = date.today()
+    results = []
+    for r in rows:
+        raw = r['renewal_due']
+        if not raw:
+            continue
+        try:
+            due = datetime.strptime(str(raw).strip()[:10], '%Y-%m-%d').date()
+        except ValueError:
+            continue
+        days_left = (due - today).days
+        if days_left <= 30:
+            d = dict(r)
+            d['days_left'] = days_left
+            results.append(d)
+
+    return jsonify(results)
+
+
+# ── NOTIFICATION SETTINGS ─────────────────────────────────────────────────────
+
+@causelist_bp.route('/api/settings/notifications', methods=['GET'])
+def get_notification_settings():
+    conn = get_db()
+    conn.row_factory = sqlite3.Row
+    row = conn.execute(
+        'SELECT * FROM user_notification_settings WHERE owner_user_id=?', (owner(),)
+    ).fetchone()
+    conn.close()
+    if row:
+        return jsonify({'email_alerts_enabled': bool(row['email_alerts_enabled']), 'alert_email': row['alert_email'] or ''})
+    return jsonify({'email_alerts_enabled': False, 'alert_email': ''})
+
+
+@causelist_bp.route('/api/settings/notifications', methods=['POST'])
+def save_notification_settings():
+    data = request.get_json(silent=True) or {}
+    enabled = 1 if data.get('email_alerts_enabled') else 0
+    email = str(data.get('alert_email', '')).strip()
+    conn = get_db()
+    conn.execute(
+        '''INSERT INTO user_notification_settings (owner_user_id, email_alerts_enabled, alert_email, updated_at)
+           VALUES (?, ?, ?, datetime('now'))
+           ON CONFLICT(owner_user_id) DO UPDATE SET
+               email_alerts_enabled=excluded.email_alerts_enabled,
+               alert_email=excluded.alert_email,
+               updated_at=excluded.updated_at''',
+        (owner(), enabled, email)
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({'status': 'saved'})

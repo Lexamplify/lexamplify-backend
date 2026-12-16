@@ -485,3 +485,14 @@
   font-size: 0.85rem;
   text-align: center;
 }
+
+/* Mobile: card grids (340px/360px track mins) overflow a phone's usable
+   width, and the 2-up judge-link row is too cramped — collapse everything
+   to a single column. */
+@media (max-width: 640px) {
+  .grid,
+  .leaveList,
+  .linkJudgesContainer {
+    grid-template-columns: 1fr;
+  }
+}

@@ -310,6 +310,10 @@ def test_the_outbox_retries_then_gives_up_and_skips_when_unconfigured(firm):
         calls.append(to)
         return False
     c = L.connect(h.db_path)
+    # The firm fixture now seeds its own outbox rows (team reminders/notifications),
+    # so isolate this scenario to the two rows it controls — otherwise flush_outbox
+    # legitimately processes those extra pending rows too and the counts drift.
+    c.execute("DELETE FROM lpms_outbox")
     c.execute("INSERT INTO lpms_outbox (firm_id, to_email, subject, body, dedupe_key, created_at) VALUES (1,'x@y.in','s','b','k1','2026-01-01')")
     c.commit()
     c.close()

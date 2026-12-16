@@ -50,8 +50,11 @@ def _resolve_member_user_ids(conn):
 # Authenticated as of Case Vault v2 Phase 2 — the Share modal's people-
 # picker now reads this roster to decide who can be granted real document/
 # folder access, so an unauthenticated caller enumerating it is no longer
-# just a display-only leak. The other team routes (add/delete/tasks) are
-# unchanged/still open — flagged separately, not silently expanded here.
+# just a display-only leak. The member/task write routes below are now
+# authenticated too: without a JWT, owner() (tenancy.current_uid) is None
+# and unowned rows fall to the legacy/founder account — an unauthenticated
+# caller could plant a roster entry (load-bearing for sharing grants) or a
+# task into the founder's tenant. All writes require auth, like this GET.
 @team_bp.route('/api/team/members', methods=['GET'])
 @jwt_required()
 def list_members():
@@ -64,7 +67,10 @@ def list_members():
         except sqlite3.OperationalError:
             pass
         _resolve_member_user_ids(conn)
+        from utils.workspace_filter import in_scope as _in_scope
         members = conn.execute('SELECT * FROM team_members WHERE owner_user_id=? ORDER BY name ASC', (owner(),)).fetchall()
+        # Scope by active workspace — the firm may want different teams per client.
+        members = [m for m in members if _in_scope(m)]
         result = []
         for m in members:
             row = dict(m)
@@ -82,6 +88,7 @@ def list_members():
 
 
 @team_bp.route('/api/team/members/add', methods=['POST'])
+@jwt_required()
 def add_member():
     try:
         data = request.get_json(silent=True) or {}
@@ -89,8 +96,9 @@ def add_member():
             return jsonify({'error': 'name is required'}), 400
         conn = get_db()
         c = conn.cursor()
-        c.execute('INSERT INTO team_members (name, email, role, owner_user_id) VALUES (?,?,?,?)', (
-            data['name'], data.get('email', ''), data.get('role', 'Junior'), owner()
+        from utils.workspace_filter import ws_id as _ws_id
+        c.execute('INSERT INTO team_members (name, email, role, owner_user_id, workspace_id) VALUES (?,?,?,?,?)', (
+            data['name'], data.get('email', ''), data.get('role', 'Junior'), owner(), _ws_id()
         ))
         conn.commit()
         new_id = c.lastrowid
@@ -101,6 +109,7 @@ def add_member():
 
 
 @team_bp.route('/api/team/members/delete/<int:member_id>', methods=['DELETE'])
+@jwt_required()
 def delete_member(member_id):
     try:
         conn = get_db()
@@ -118,6 +127,7 @@ def delete_member(member_id):
 # ── TASKS ─────────────────────────────────────────────────────────────────────
 
 @team_bp.route('/api/team/tasks', methods=['GET'])
+@jwt_required()
 def list_tasks():
     try:
         conn = get_db()
@@ -137,6 +147,7 @@ def list_tasks():
 
 
 @team_bp.route('/api/team/tasks/add', methods=['POST'])
+@jwt_required()
 def add_task():
     try:
         data = request.get_json(silent=True) or {}
@@ -164,6 +175,7 @@ def add_task():
 
 
 @team_bp.route('/api/team/tasks/update/<int:task_id>', methods=['PUT'])
+@jwt_required()
 def update_task(task_id):
     try:
         data = request.get_json(silent=True) or {}
@@ -191,6 +203,7 @@ def update_task(task_id):
 
 
 @team_bp.route('/api/team/tasks/status/<int:task_id>', methods=['PUT'])
+@jwt_required()
 def update_task_status(task_id):
     try:
         data = request.get_json(silent=True) or {}
@@ -210,6 +223,7 @@ def update_task_status(task_id):
 
 
 @team_bp.route('/api/team/tasks/delete/<int:task_id>', methods=['DELETE'])
+@jwt_required()
 def delete_task(task_id):
     try:
         conn = get_db()

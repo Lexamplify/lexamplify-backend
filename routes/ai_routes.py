@@ -10,19 +10,26 @@ import json
 import os
 import re
 import sqlite3
-from flask import Blueprint, request, jsonify, redirect
+from flask import Blueprint, request, jsonify, redirect, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from utils.ai_helper import ask_gemini, extract_json_from_llm_response
 from utils.pdf_helper import extract_text_for_summary
 from utils.kanoon_helper import find_citations_for_document
+from utils import ai_events, model_config
+from utils.ai_budget import enforce_ai_budget
 
 def _log_chat(user_id, user_message, bot_response):
     """Fire-and-forget: persist a chat exchange to chat_history."""
     try:
-        conn = sqlite3.connect('lex_assistant.db', check_same_thread=False)
+        try:
+            from utils.workspace_scope import current_workspace_id as _wsid
+            _ws = _wsid()
+        except Exception:
+            _ws = None
+        conn = sqlite3.connect(os.path.join('instance', 'database.db'), check_same_thread=False)
         conn.execute(
-            'INSERT INTO chat_history (user_id, user_message, bot_response) VALUES (?, ?, ?)',
-            (user_id, user_message[:4000], bot_response[:4000])
+            'INSERT INTO chat_history (user_id, user_message, bot_response, workspace_id) VALUES (?, ?, ?, ?)',
+            (user_id, user_message[:4000], bot_response[:4000], _ws)
         )
         conn.commit()
         conn.close()
@@ -53,6 +60,7 @@ Rules:
 
 @ai_bp.route("/summarize", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def summarize_document():
     try:
         if "file" not in request.files:
@@ -94,10 +102,11 @@ def summarize_document():
 # ── Legal Chatbot Endpoint ──────────────────────────────────────
 @ai_bp.route("/chat", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def general_chat():
     try:
         data = request.get_json() or {}
-        message = data.get("message", "").strip()
+        message = str(data.get("message", "")).strip()
 
         if not message:
             return jsonify({"error": "Message is empty"}), 400
@@ -127,6 +136,13 @@ def general_chat():
                 "Indian Contract Act, Constitution of India, and landmarks. Always structure response clearly."
             )
 
+        # Phase 5: workspace brief auto-prepended
+        try:
+            from utils.workspace_scope import current_workspace_id as _wsid
+            from utils.workspace_context import build_workspace_context as _wsctx
+            system_prompt = _wsctx(_wsid()) + system_prompt
+        except Exception:
+            pass
         response = ask_gemini(system_prompt, message)
 
         # Persist exchange (non-blocking best-effort — never breaks the chat)
@@ -149,7 +165,7 @@ def get_chat_history():
     """Return the 60 most recent chat exchanges for the current user."""
     try:
         uid = int(get_jwt_identity())
-        conn = sqlite3.connect('lex_assistant.db', check_same_thread=False)
+        conn = sqlite3.connect(os.path.join('instance', 'database.db'), check_same_thread=False)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             '''SELECT id, user_message, bot_response, created_at
@@ -234,6 +250,7 @@ def draft_intake_brief():
 # ── Universal RAG Chatbot with SSE Streaming ────────────────────
 @ai_bp.route("/rag-chat", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def rag_chat():
     try:
         user_identity = get_jwt_identity()
@@ -248,12 +265,12 @@ def rag_chat():
         user_id = int(user_identity)
         
         data = request.get_json(silent=True) or {}
-        query = data.get("query", "").strip()
+        query = str(data.get("query", "")).strip()
         current_path = data.get("currentPath", "")
         params = data.get("params", {})
 
         # Draft iteration context — present when lawyer has an active draft open
-        current_draft_context  = data.get("current_draft_context", "").strip()
+        current_draft_context  = str(data.get("current_draft_context", "")).strip()
         current_draft_title    = data.get("current_draft_title", "")
         current_draft_type     = data.get("current_draft_type", "")
         current_draft_case_id  = data.get("current_draft_case_id", "")
@@ -318,11 +335,19 @@ def rag_chat():
         # Wrap the safe generator in a Flask Response
         # CORS headers are set by the global add_cors_headers handler in app.py.
         # Do NOT hardcode '*' here — it conflicts with Access-Control-Allow-Credentials: true.
+        # Keep this in step with PROD_ORIGINS in app.py — an SSE response sets its
+        # own CORS header (the global after_request can't reach a streaming body),
+        # so every prod origin that can reach the app must be listed here too, or
+        # the stream is blocked by the browser even though normal routes work.
         allowed_origins = [
             'http://localhost:5173',
             'http://127.0.0.1:5173',
             'https://lexamplify-4.web.app',
+            'https://lexamplify-4.firebaseapp.com',
             'https://test.lexamplify.com',
+            'https://lexamplify.com',
+            'https://www.lexamplify.com',
+            'https://app.lexamplify.com',
         ]
         request_origin = request.headers.get('Origin', '')
         cors_origin = request_origin if request_origin in allowed_origins else 'http://localhost:5173'
@@ -350,6 +375,7 @@ def rag_chat():
 # ── Courtroom Simulation Engine ─────────────────────────────────
 @ai_bp.route("/simulate", methods=["POST"])
 @jwt_required()
+@enforce_ai_budget
 def run_simulation():
     """
     Runs the 4-stage courtroom simulation pipeline.
@@ -357,21 +383,21 @@ def run_simulation():
     """
     try:
         data = request.get_json(silent=True) or {}
-        document_content = data.get("document_content", "").strip()
-        document_reference = data.get("document_reference", "").strip()
+        document_content = str(data.get("document_content", "")).strip()
+        document_reference = str(data.get("document_reference", "")).strip()
         client_side = data.get("client_side", "Appellant")
 
         # Vault lookup — runs whenever file_content is absent, regardless of whether
         # document_reference is populated.  Three passes in priority order:
         #
-        #   Pass 1 — case_vault (lex_assistant.db): AI drafts saved via "Save to Vault".
+        #   Pass 1 — case_vault (instance/database.db): AI drafts saved via "Save to Vault".
         #            Matches on BOTH title AND doc_type so "divorce" hits title="Divorce"
         #            OR doc_type="Divorce Agreement".
-        #   Pass 2 — uploaded PDFs/DOCXs: documents (instance/database.db) → chunks (lex_assistant.db).
+        #   Pass 2 — uploaded PDFs/DOCXs: documents (instance/database.db) → chunks (instance/database.db).
         #   Pass 3 — last resort: most recently saved case_vault document (no filter).
         #            Handles the case where the LLM returned an empty document_reference.
         if not document_content:
-            import sqlite3, os
+            import sqlite3
             user_id_int = int(get_jwt_identity())
             ref_pattern = f'%{document_reference}%' if document_reference else None
 
@@ -379,8 +405,15 @@ def run_simulation():
             # even when sqlite3.connect() itself is what raises.
             conn_lex = None
             conn_sa  = None
+            # Resolve the vault DB via the app's configured ABSOLUTE path (the same
+            # one access._conn / agent_routes / auth_routes already use) instead of
+            # a CWD-relative 'instance/database.db'. A raw relative connect is
+            # resolved against the process CWD at request time; when that differs
+            # from the CWD the app was set up under (observed only on the CI runner,
+            # not locally), it points at an empty DB and every vault lookup 400s.
+            _vault_db = current_app.extensions.get('lpms_db_path') or os.path.join('instance', 'database.db')
             try:
-                conn_lex = sqlite3.connect('lex_assistant.db')
+                conn_lex = sqlite3.connect(_vault_db)
                 c_lex = conn_lex.cursor()
 
                 # ── Pass 1: case_vault — title + doc_type fuzzy match ─────
@@ -401,28 +434,39 @@ def run_simulation():
                         document_content = row[0].strip()
 
                 # ── Pass 2: uploaded file chunks ──────────────────────────
+                # Pass 2 touches the `documents` / `document_chunks` tables, which
+                # can be absent in the DB that _vault_db resolves to on some runners
+                # even when case_vault (Pass 1) is present — a schema divergence.
+                # It MUST have its own try/except: without it, an error here jumps
+                # to the outer handler and SKIPS Pass 3 (the owner's most-recent
+                # fallback), wrongly 400-ing a user who does have an own document.
+                # A failed fallback pass must never abort the passes after it.
                 if not document_content and ref_pattern:
-                    sa_db = os.path.join('instance', 'database.db')
-                    if os.path.exists(sa_db):
-                        conn_sa = sqlite3.connect(sa_db)
-                        c_sa = conn_sa.cursor()
-                        c_sa.execute(
-                            "SELECT id FROM documents "
-                            "WHERE user_id = ? AND LOWER(filename) LIKE LOWER(?) "
-                            "ORDER BY created_at DESC LIMIT 1",
-                            (user_id_int, ref_pattern)
-                        )
-                        doc_row = c_sa.fetchone()
-                        if doc_row:
-                            c_lex.execute(
-                                "SELECT chunk_text FROM document_chunks "
-                                "WHERE user_id = ? AND document_id = ? "
-                                "ORDER BY chunk_index ASC",
-                                (user_id_int, doc_row[0])
+                    try:
+                        sa_db = _vault_db
+                        if os.path.exists(sa_db):
+                            conn_sa = sqlite3.connect(sa_db)
+                            c_sa = conn_sa.cursor()
+                            c_sa.execute(
+                                "SELECT id FROM documents "
+                                "WHERE user_id = ? AND LOWER(filename) LIKE LOWER(?) "
+                                "ORDER BY created_at DESC LIMIT 1",
+                                (user_id_int, ref_pattern)
                             )
-                            document_content = '\n'.join(
-                                r[0] for r in c_lex.fetchall()
-                            ).strip()
+                            doc_row = c_sa.fetchone()
+                            if doc_row:
+                                c_lex.execute(
+                                    "SELECT chunk_text FROM document_chunks "
+                                    "WHERE user_id = ? AND document_id = ? "
+                                    "ORDER BY chunk_index ASC",
+                                    (user_id_int, doc_row[0])
+                                )
+                                document_content = '\n'.join(
+                                    r[0] for r in c_lex.fetchall()
+                                ).strip()
+                    except Exception as _pass2_err:
+                        # Non-fatal: fall through to Pass 3.
+                        print(f"[Simulate Vault Lookup Pass 2]: {_pass2_err}")
 
                 # ── Pass 3: most-recent vault doc (empty-reference fallback) ─
                 # Scoped to this user's own documents only — this fallback must not
@@ -456,29 +500,42 @@ def run_simulation():
         if not client:
             return jsonify({"error": "Groq client unavailable"}), 500
 
+        provider = "groq" if os.getenv("GROQ_API_KEY") else "openai"
+        try:
+            uid = int(get_jwt_identity()) if get_jwt_identity() else None
+        except Exception:
+            uid = None
+        _sim_model = model_config.simulate_model()
+
         truncated = document_content[:8000]
 
         # Stage 1: Extract legal issues + search query + structured case metadata
-        s1 = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": (
-                f"Analyze this legal document:\n\n{truncated}\n\n"
-                "Extract structured legal case metadata, issues, and a search query. "
-                "Return JSON with exactly these keys:\n"
-                "- 'ref': Case/matter number (e.g. 'VIC-2026-CT-0001' or synthesize realistic ID like 'MAT-2026-0042')\n"
-                "- 'plaintiff': Plaintiff, Petitioner, Appellant, or Complainant name\n"
-                "- 'defendant': Defendant, Respondent, or Accused name\n"
-                "- 'title': Synthesized proper case caption (e.g. 'Vikram Singh v. Anita Sharma' or 'State v. Accused'). Do NOT echo raw filename.\n"
-                "- 'subtitle': Generated one-liner matter subject + forum (e.g. 'Breach of contract — home renovation services · Civil Judge (Senior Division), Chennai')\n"
-                "- 'matter_type': e.g. 'Contract', 'Criminal', 'Property', 'Family Law', 'Arbitration', 'Insolvency / IBC', 'Constitutional'\n"
-                "- 'summary_columns': List of 3 to 5 key-value objects for salient metrics of this matter type (each with 'label' and 'value', e.g. Plaintiff, Defendant, Contract value, Advance paid, Relief sought, or Charges, Forum, etc.). Do not return blank/NA values.\n"
-                "- 'facts': A 1-paragraph synthesis of material facts and core dispute.\n"
-                "- 'extracted_issues': String summarizing top 3 core legal issues.\n"
-                "- 'search_query': A 5-word search query for Indian Kanoon precedents."
-            )}],
-            temperature=0.1,
-            response_format={"type": "json_object"},
-        )
+        with ai_events.meter("simulate.stage1", provider, _sim_model, user_id=uid) as _m:
+            s1 = client.chat.completions.create(
+                model=_sim_model,
+                messages=[{"role": "user", "content": (
+                    f"Analyze this legal document:\n\n{truncated}\n\n"
+                    "Extract structured legal case metadata, issues, and a search query. "
+                    "Return JSON with exactly these keys:\n"
+                    "- 'ref': Case/matter number (e.g. 'VIC-2026-CT-0001' or synthesize realistic ID like 'MAT-2026-0042')\n"
+                    "- 'plaintiff': Plaintiff, Petitioner, Appellant, or Complainant name\n"
+                    "- 'defendant': Defendant, Respondent, or Accused name\n"
+                    "- 'title': Synthesized proper case caption (e.g. 'Vikram Singh v. Anita Sharma' or 'State v. Accused'). Do NOT echo raw filename.\n"
+                    "- 'subtitle': Generated one-liner matter subject + forum (e.g. 'Breach of contract — home renovation services · Civil Judge (Senior Division), Chennai')\n"
+                    "- 'matter_type': e.g. 'Contract', 'Criminal', 'Property', 'Family Law', 'Arbitration', 'Insolvency / IBC', 'Constitutional'\n"
+                    "- 'summary_columns': List of 3 to 5 key-value objects for salient metrics of this matter type (each with 'label' and 'value', e.g. Plaintiff, Defendant, Contract value, Advance paid, Relief sought, or Charges, Forum, etc.). Do not return blank/NA values.\n"
+                    "- 'facts': A 1-paragraph synthesis of material facts and core dispute.\n"
+                    "- 'extracted_issues': String summarizing top 3 core legal issues.\n"
+                    "- 'search_query': A 5-word search query for Indian Kanoon precedents."
+                )}],
+                temperature=0.1,
+                response_format={"type": "json_object"},
+            )
+            _u = getattr(s1, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         s1_data = json.loads(s1.choices[0].message.content)
         extracted_issues = s1_data.get("extracted_issues", "")
         search_query = s1_data.get("search_query", "")
@@ -493,8 +550,27 @@ def run_simulation():
             "facts": s1_data.get("facts", ""),
         }
 
-        # Stage 2: Tavily live citations
+        # Stage 2: Live citations
+        # (a) Tavily (preferred, if TAVILY_API_KEY is set)
+        # (b) DuckDuckGo fallback — free, no key
+        # (c) Harvest cases the user already named in document_content — those are
+        #     advocate-supplied authorities and are allowed to carry through verbatim.
         tavily_results = []
+
+        # (c) First, pull citations the lawyer themselves put into Position / facts.
+        try:
+            from utils.citation_verify import extract_citations as _xc
+            user_cites = _xc(document_content, limit=8)
+            for uc in user_cites:
+                tavily_results.append({
+                    "title": uc,
+                    "url": "",
+                    "content": f"Authority named by counsel in the brief: {uc}",
+                    "source": "User-supplied",
+                })
+        except Exception:
+            pass
+
         tavily_key = os.environ.get("TAVILY_API_KEY")
         if tavily_key:
             try:
@@ -516,40 +592,115 @@ def run_simulation():
             except Exception as te:
                 print(f"[Simulate Tavily Error]: {te}")
 
-        # Stage 3: Opening argument
-        s3 = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": (
-                f"Act as an Indian Advocate representing the {client_side}. "
-                "Draft a structured opening argument for your case.\n"
-                "Cite the provided web search cases where relevant.\n\n"
-                f"Facts and Issues:\n{extracted_issues}\n\n"
-                f"Live Cases Retrieved:\n{json.dumps(tavily_results, indent=2)}\n\n"
-                "Provide only the drafted argument text. No markdown code blocks."
-            )}],
-            temperature=0.3,
+        # (b) DuckDuckGo fallback — free, no key. Runs whenever Tavily added
+        # nothing (either because the key is absent or because the call failed).
+        if len(tavily_results) <= len(user_cites if 'user_cites' in dir() else []):
+            try:
+                from ddgs import DDGS
+                with DDGS() as ddg:
+                    for r in (ddg.text(f"Indian landmark Supreme Court judgments {search_query}", max_results=5, region="in-en") or []):
+                        tavily_results.append({
+                            "title": (r.get("title", "") or "")[:200],
+                            "snippet": (r.get("body", "") or "")[:300],
+                            "url": r.get("href", "") or r.get("url", ""),
+                            "source": "DuckDuckGo",
+                        })
+            except Exception as de:
+                print(f"[Simulate DDG Error]: {de}")
+
+        # Anti-hallucination guardrail shared by stages 3 and 4.
+        # The simulation output is used by lawyers in real briefs — a fabricated
+        # citation is a career-ending risk. These rules force the model to prefer
+        # named doctrines over made-up AIR/SCC numbers.
+        ANTI_HALLUCINATION = (
+            "STRICT CITATION RULES — follow without exception:\n"
+            "1. The 'Live Cases Retrieved' block below is your PRIMARY source — cite those "
+            "cases prominently. They are either web-verified or named by counsel in the brief, "
+            "so they are safe to use.\n"
+            "2. Preserve the EXACT citation string (parties, year, reporter number) from the "
+            "Live Cases block when you cite one of them. Do not paraphrase the case name.\n"
+            "3. If you need to invoke additional authority beyond the Live Cases block, you "
+            "MAY cite other well-known Indian Supreme Court landmark judgments by their correct "
+            "name, but ONLY if you are certain of the parties AND the year — if in doubt, use "
+            "the DOCTRINE or STATUTE by name instead.\n"
+            "4. NEVER invent, guess, approximate, or 'reconstruct' citations, AIR/SCC/SCR "
+            "numbers, years, or Bench composition. If uncertain of any element, OMIT the citation.\n"
+            "5. Statutes and sections (IPC, CrPC, Contract Act, Evidence Act, Constitution, etc.) "
+            "may be cited directly by section number — these are reliable.\n"
+            "6. Format every case citation as 'Party A v. Party B (year) reporter citation' "
+            "so it can be auto-verified downstream.\n"
+            "7. NEVER cite the INSTANT case (the matter now before this court — the parties in "
+            "the brief above) as a precedent or authority. It is the case being argued, not a "
+            "prior judgment; citing it as authority is a logical error. Only cite OTHER, earlier "
+            "decisions.\n"
         )
+
+        verified_cases_json = json.dumps(tavily_results, indent=2) if tavily_results else "(none — rely on doctrine and statute only)"
+
+        # Stage 3: Opening argument
+        with ai_events.meter("simulate.stage3", provider, _sim_model, user_id=uid) as _m:
+            s3 = client.chat.completions.create(
+                model=_sim_model,
+                messages=[{"role": "user", "content": (
+                    f"Act as an Indian Advocate representing the {client_side}. "
+                    "Draft a structured opening argument for your case.\n\n"
+                    f"{ANTI_HALLUCINATION}\n"
+                    f"Facts and Issues:\n{extracted_issues}\n\n"
+                    f"Live Cases Retrieved (TRUST THESE):\n{verified_cases_json}\n\n"
+                    "Provide only the drafted argument text. No markdown code blocks."
+                )}],
+                temperature=0.2,
+            )
+            _u = getattr(s3, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         opening_argument = s3.choices[0].message.content or ""
 
         # Stage 4: Red-team opposition
-        s4 = client.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": (
-                "Act as opposing counsel in this litigation.\n"
-                f"Here is the opening argument by the {client_side}:\n\n"
-                f"{opening_argument}\n\n"
-                "Identify legal weaknesses and generate aggressive counter-questions. "
-                "For each question provide a suggested rebuttal.\n\n"
-                "Return JSON with exactly one key: 'opposing_counter_questions' — "
-                "a list of objects each with 'question' and 'suggested_rebuttal'."
-            )}],
-            temperature=0.2,
-            response_format={"type": "json_object"},
-        )
+        with ai_events.meter("simulate.stage4", provider, _sim_model, user_id=uid) as _m:
+            s4 = client.chat.completions.create(
+                model=_sim_model,
+                messages=[{"role": "user", "content": (
+                    "Act as opposing counsel in this litigation.\n"
+                    f"Here is the opening argument by the {client_side}:\n\n"
+                    f"{opening_argument}\n\n"
+                    f"{ANTI_HALLUCINATION}\n"
+                    "Identify legal weaknesses and generate aggressive counter-questions. "
+                    "For each question provide a suggested rebuttal.\n\n"
+                    "Return JSON with exactly one key: 'opposing_counter_questions' — "
+                    "a list of objects each with 'question' and 'suggested_rebuttal'."
+                )}],
+                temperature=0.15,
+                response_format={"type": "json_object"},
+            )
+            _u = getattr(s4, "usage", None)
+            if _u:
+                _m["prompt_tokens"] = getattr(_u, "prompt_tokens", 0) or 0
+                _m["completion_tokens"] = getattr(_u, "completion_tokens", 0) or 0
+                _m["total_tokens"] = getattr(_u, "total_tokens", 0) or 0
         try:
             red_team = json.loads(s4.choices[0].message.content)
         except Exception:
             red_team = {"opposing_counter_questions": []}
+
+        # ── Auto-verify every citation that leaves the simulator ──────────
+        # Two-step verification (India Kanoon + DuckDuckGo) runs on the
+        # opening argument + rebuttals so the frontend can show a source
+        # link next to every "X v. Y" and the lawyer can click to the
+        # actual judgment. Unverified citations stay in the text but are
+        # labelled so they are not treated as reliable.
+        try:
+            from utils.citation_verify import verify_text as _vt
+            all_text_parts = [opening_argument]
+            for q in (red_team or {}).get("opposing_counter_questions", []) or []:
+                all_text_parts.append(q.get("question", ""))
+                all_text_parts.append(q.get("suggested_rebuttal", ""))
+            verified_citations = _vt("\n\n".join([p for p in all_text_parts if p]))
+        except Exception as _ve:
+            print(f"[Simulate Verify Error]: {_ve}")
+            verified_citations = []
 
         return jsonify({
             "simulationData": {
@@ -559,12 +710,40 @@ def run_simulation():
                 "live_citations": tavily_results,
                 "opening_argument": opening_argument,
                 "red_team": red_team,
+                "verified_citations": verified_citations,
             }
         }), 200
 
     except Exception as e:
         print(f"[Simulate Error]: {e}")
         return jsonify({"error": str(e)}), 500
+
+
+# ── Citation verifier: two-step (India Kanoon + DuckDuckGo web) ──────────────
+@ai_bp.route("/verify-citations", methods=["POST"])
+@jwt_required()
+def verify_citations_v2():
+    """
+    Two-step citation verification for anti-hallucination.
+      Step A: India Kanoon lookup (API if KANOON_API_TOKEN, else public search)
+      Step B: DuckDuckGo web search (free, no key required)
+
+    Both lookups must agree on the party names for a citation to count as
+    VERIFIED. Every verified citation returns a clickable `source_url`.
+
+    Request body: { "text": "<argument text>", "citations": ["optional list"] }
+    """
+    from utils.citation_verify import extract_citations, verify_citation
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text") or "").strip()
+    given = data.get("citations")
+    if not text and not given:
+        return jsonify({"error": "No text or citations provided."}), 400
+    cites = ([str(c).strip() for c in given if str(c).strip()]
+             if isinstance(given, list) and given else extract_citations(text))
+    if not cites:
+        return jsonify({"citations": [], "note": "No case citations detected."}), 200
+    return jsonify({"citations": [verify_citation(c) for c in cites]}), 200
 
 
 # ── Moved from app.py's create_app() (step 3, the AI file/judgment group) ────
@@ -580,13 +759,11 @@ def extract_file_text():
     f = request.files.get('file')
     if not f or not f.filename:
         return jsonify({'error': 'No file provided'}), 400
+    ext = f.filename.rsplit('.', 1)[-1].lower() if '.' in f.filename else 'txt'
     try:
         from utils.pdf_helper import extract_text_for_summary
-        from utils.upload_guard import read_checked_upload, problem_json
-        kind, raw_bytes, problem = read_checked_upload(f)
-        if problem:
-            return jsonify(problem_json(problem)), problem['status']
-        text = extract_text_for_summary(raw_bytes, kind)
+        raw_bytes = f.read()
+        text = extract_text_for_summary(raw_bytes, ext)
         if not text or not text.strip():
             text = raw_bytes.decode('utf-8', errors='ignore')
         return jsonify({'text': text[:12000], 'filename': f.filename})
@@ -617,22 +794,17 @@ def api_summarize_judgment():
         else:
             context_block = f"{text[:2000]}\n\n...[middle of judgment omitted]...\n\n{text[-6000:]}"
 
-        groq_client = app_module.Groq(api_key=os.getenv("GROQ_API_KEY"))
+        # Route through the provider-agnostic helper so this works whether the
+        # box is on Groq or OpenAI-only (gpt-4o-mini). The raw Groq SDK call used
+        # before raised the moment GROQ_API_KEY was absent.
+        from utils.ai_helper import ask_groq
         system_prompt = (
             "You are an expert senior legal counsel in India. Summarize the following judgment "
             "excerpt into exactly 3 concise bulleted legal takeaways. Focus on the court's ratio "
             "decidendi and ultimate holding — ignore procedural history and counsel appearances "
             "even if they dominate the excerpt."
         )
-        chat_completion = groq_client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": context_block},
-            ],
-            model="llama-3.1-8b-instant",
-            temperature=0.2,
-        )
-        summary = chat_completion.choices[0].message.content
+        summary = ask_groq(system_prompt, context_block, temperature=0.2, max_tokens=700)
         return jsonify({"status": "success", "summary": summary}), 200
     except Exception as e:
         import traceback

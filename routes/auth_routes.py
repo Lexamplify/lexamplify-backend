@@ -14,7 +14,7 @@ All five persist through the real SQLAlchemy `User` model (see models/user.py),
 which reaches whatever DATABASE_URL is configured — Neon Postgres in
 production. This used to NOT be true: register/login/me/forgot-password/
 reset-password each read and wrote a private raw-sqlite3 file
-(lex_assistant.db) directly, completely bypassing `db`/`User` — the actual
+(instance/database.db) directly, completely bypassing `db`/`User` — the actual
 root cause of registrations never appearing in the Neon `users` table (the
 code was never trying to reach it). services/legacy_user_migration.py
 carries over anyone who registered through that old path.
@@ -31,6 +31,7 @@ trigger the browser into sending automatically) is never sufficient.
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, request, jsonify
@@ -42,6 +43,7 @@ from flask_jwt_extended import (
     unset_jwt_cookies,
     jwt_required,
     get_jwt_identity,
+    get_jwt,
 )
 from sqlalchemy.exc import DBAPIError
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -50,6 +52,7 @@ from models.user import User
 from models.phone_otp import PhoneOtp
 from utils.limiter import limiter
 from utils.mailer import send_email
+from utils import email_templates as _mail_tpl
 from utils.sms import send_otp_sms, sms_configured, widget_mode, widget_public_config, verify_widget_token
 from utils.tokens import (
     generate_login_step_token, verify_login_step_token,
@@ -61,6 +64,22 @@ auth_bp = Blueprint("auth", __name__)
 
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
 MAX_PASSWORD_LEN = 128  # bcrypt-style hashes get slow on huge inputs - cap it (DoS guard)
+# A throwaway hash verified when the email is unknown, so /login spends the SAME
+# (deliberately slow) password-verification time whether or not the account
+# exists — closing the timing side-channel that otherwise enumerated emails
+# despite the identical 401 message. Computed once at import.
+_DUMMY_PW_HASH = generate_password_hash("timing-equalizer-not-a-real-password")
+# Registration rejects a duplicate without saying WHICH identifier (email or
+# phone) already exists, so the response body no longer confirms a specific
+# email->account or phone->account link (the phone wording in particular
+# directly confirmed a number was registered). It stays a 409 because the
+# sign-up form (Signup.jsx / LoginPage.jsx) reads this to tell the person to
+# sign in instead; fully hiding existence would require a deferred
+# email-verification signup that breaks the current create-then-auto-login flow.
+_DUPLICATE_ACCOUNT_ERROR = {
+    "error": "An account with these details already exists. Try signing in instead.",
+    "code": "ACCOUNT_EXISTS",
+}
 OTP_TTL = timedelta(minutes=5)
 OTP_RESEND_COOLDOWN = timedelta(seconds=30)
 OTP_MAX_ATTEMPTS = 5
@@ -118,7 +137,11 @@ def _frontend_origin(requested):
     victim with frontend_origin=https://evil.example and receive the live
     reset token in the victim's inbox link (account takeover)."""
     allowed = [o.strip().rstrip("/") for o in (os.getenv("FRONTEND_ORIGINS") or "").split(",") if o.strip()]
-    default = (os.getenv("FRONTEND_URL") or "https://app.lexamplify.in").rstrip("/")
+    # The live app is app.lexamplify.com. Read FRONTEND_URL / APP_PUBLIC_URL
+    # first (the box sets APP_PUBLIC_URL=https://app.lexamplify.com), and never
+    # default to the wrong TLD — a reset email pointing at app.lexamplify.in sent
+    # users to a dead domain.
+    default = (os.getenv("FRONTEND_URL") or os.getenv("APP_PUBLIC_URL") or "https://app.lexamplify.com").rstrip("/")
     candidate = (requested or "").strip().rstrip("/")
     if candidate and (candidate == default or candidate in allowed):
         return candidate
@@ -278,6 +301,13 @@ def otp_login():
                               else _consume_otp(phone, "login", (data.get("code") or "").strip())):
             # Same error for "no such account" and "wrong code".
             return jsonify({"error": "That code is incorrect or has expired.", "code": "OTP_INVALID"}), 401
+        # Admin-set account hold: a blocked/suspended account cannot sign in.
+        _status = (getattr(user, "status", None) or "active").lower()
+        if _status in ("blocked", "suspended"):
+            _msg = ("This account has been suspended. Please contact support."
+                    if _status == "suspended"
+                    else "This account has been blocked. Please contact support.")
+            return jsonify({"error": _msg, "code": "ACCOUNT_" + _status.upper()}), 403
         # A phone code is one factor. Accounts that switched on authenticator two-step
         # sign-in must still pass it, or SIM-swap would bypass it entirely.
         gate = current_app.extensions.get("lpms_login_gate")
@@ -289,6 +319,7 @@ def otp_login():
                     body["login_token"] = generate_login_step_token(user.id, phone)
                 return jsonify(body), blocked[1]
         _practice_event("lpms_login_event", user, True)
+        _stamp_last_login(user)
         return _issue_session_response({"user": {"id": user.id, "email": user.email, "name": user.name}}, user.id)
     except Exception as e:
         db.session.rollback()
@@ -313,15 +344,167 @@ def _run_login_gate(gate, user, code):
         return None
 
 
-def _issue_session_response(payload, user_id, status=200):
+def _issue_session_response(payload, user_id, status=200, remember=False, additional_claims=None):
     """Builds the JSON body first, then attaches HttpOnly access+refresh
-    JWT cookies to it — the token itself never appears in `payload`."""
+    JWT cookies to it — the token itself never appears in `payload`.
+
+    remember=True writes PERSISTENT cookies (an explicit Max-Age/Expires equal
+    to each token's lifetime) so the session survives a browser restart — that
+    is what the sign-in "Remember me" box means. Without it, JWT_SESSION_COOKIE
+    defaults to True and the cookies are session cookies the browser drops when
+    it closes, which silently logged "remembered" users out on every restart."""
     resp = jsonify(payload)
-    access_token = create_access_token(identity=str(user_id))
-    refresh_token = create_refresh_token(identity=str(user_id))
-    set_access_cookies(resp, access_token)
-    set_refresh_cookies(resp, refresh_token)
+    _claims = additional_claims or None   # e.g. {"imp_by": admin_id, "imp_email": ...} for admin impersonation
+    access_token = create_access_token(identity=str(user_id), additional_claims=_claims)
+    refresh_token = create_refresh_token(identity=str(user_id), additional_claims=_claims)
+    if remember:
+        def _secs(v):
+            if hasattr(v, "total_seconds"):
+                return int(v.total_seconds())
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return None
+        acc = _secs(current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES"))
+        ref = _secs(current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES"))
+        set_access_cookies(resp, access_token, max_age=acc)
+        set_refresh_cookies(resp, refresh_token, max_age=ref)
+    else:
+        set_access_cookies(resp, access_token)
+        set_refresh_cookies(resp, refresh_token)
     return resp, status
+
+
+def _stamp_last_login(user):
+    """Record last_login_at / last_login_ip for the admin console. Best-effort:
+    a genuine sign-in must never fail because this bookkeeping did."""
+    try:
+        from datetime import datetime as _dt
+        user.last_login_at = _dt.utcnow()
+        ip = (request.headers.get("X-Forwarded-For", "") or request.remote_addr or "").split(",")[0].strip()
+        user.last_login_ip = ip[:64] if ip else None
+        db.session.commit()
+    except Exception:  # noqa: BLE001
+        try:
+            db.session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _ensure_personal_firm(user):
+    """Give a self-serve user their own practice (firm + senior membership) if
+    they don't belong to one yet.
+
+    The signup page promises "Start your chambers on Lexamplify", but
+    registration historically created only the User row — no firm, no
+    membership. That dead-ended every new account: the dashboard loads, but
+    the moment they try to add a client / workspace the API returns
+    "You must belong to a firm before creating a workspace." (E_NO_FIRM).
+
+    This bootstraps a solo practice with the user as the senior advocate.
+    Idempotent (skips if an active membership already exists) and best-effort —
+    a failure here is logged but never blocks sign-in or registration. Called
+    from both register (new users) and login (heals accounts created before
+    this fix)."""
+    try:
+        from flask import current_app
+        from utils import lpms_store as L
+        db_path = current_app.extensions.get("lpms_db_path") or os.path.join("instance", "database.db")
+        conn = L.connect(db_path)
+        # Take explicit control of the transaction so the check-then-insert is
+        # atomic: register and the SPA's immediate login can both call this for a
+        # brand-new user at nearly the same time. BEGIN IMMEDIATE acquires the
+        # write lock before the SELECT, so the second caller blocks, then sees the
+        # membership the first committed and skips — no duplicate/orphan firm.
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id FROM lpms_members WHERE user_id = ? AND active = 1 LIMIT 1",
+                (user.id,),
+            ).fetchone()
+            if existing:
+                conn.execute("ROLLBACK")
+                return
+            name = (user.name or (user.email or "").split("@")[0] or "Advocate").strip()
+            parts = name.split()
+            firm_name = (f"{parts[0]} Chambers" if parts else "My Chambers")[:120]
+            now = L.now_iso()
+            fid = conn.execute(
+                "INSERT INTO lpms_firms (name, owner_user_id, settings, created_at) VALUES (?,?,?,?)",
+                (firm_name, user.id, "{}", now),
+            ).lastrowid
+            mid = conn.execute(
+                "INSERT INTO lpms_members (firm_id, user_id, role, name, email, phone, active, email_notify, managed, created_by, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (fid, user.id, "senior", name[:120], user.email, getattr(user, "phone", None), 1, 1, 0, user.id, now),
+            ).lastrowid
+            L.set_current_practice(conn, user.id, mid)
+            conn.execute("COMMIT")
+            current_app.logger.info(f"ensure_personal_firm: bootstrapped firm {fid} (member {mid}) for user {user.id}")
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        try:
+            from flask import current_app
+            current_app.logger.warning(
+                f"ensure_personal_firm skipped for user {getattr(user, 'id', None)}: {type(e).__name__}: {e}"
+            )
+        except Exception:
+            pass
+
+
+def _claim_pending_invites(user):
+    """Turn any pending firm_invites for this user's email into active
+    memberships, so an invited teammate JOINS the inviting firm on their first
+    sign-in (native or Clerk) instead of only getting a solo practice. Lands
+    them in the invited firm by default. Idempotent + best-effort — never blocks
+    sign-in. Call this BEFORE _ensure_personal_firm (which then skips because an
+    active membership now exists)."""
+    try:
+        from flask import current_app
+        from utils import lpms_store as L
+        email = (getattr(user, "email", "") or "").strip().lower()
+        if not email:
+            return
+        db_path = current_app.extensions.get("lpms_db_path") or os.path.join("instance", "database.db")
+        conn = L.connect(db_path)
+        conn.isolation_level = None
+        try:
+            invites = L.rows(conn, "SELECT * FROM firm_invites WHERE lower(email) = ? AND accepted_at IS NULL", (email,))
+            if not invites:
+                return
+            claimed_mid = None
+            for inv in invites:
+                now = L.now_iso()
+                existing = L.one(conn, "SELECT id FROM lpms_members WHERE firm_id = ? AND user_id = ? AND active = 1",
+                                 (inv["firm_id"], user.id))
+                if existing:
+                    claimed_mid = claimed_mid or existing["id"]
+                else:
+                    name = ((inv["name"] or getattr(user, "name", "") or email.split("@")[0]) or "Advocate").strip()[:120]
+                    mid = conn.execute(
+                        "INSERT INTO lpms_members (firm_id, user_id, role, name, email, active, email_notify, managed, created_by, created_at) "
+                        "VALUES (?,?,?,?,?,1,1,0,?,?)",
+                        (inv["firm_id"], user.id, inv["role"], name, user.email, inv["invited_by"], now),
+                    ).lastrowid
+                    claimed_mid = claimed_mid or mid
+                conn.execute("UPDATE firm_invites SET accepted_at = ? WHERE id = ?", (now, inv["id"]))
+            if claimed_mid:
+                conn.execute(
+                    "INSERT INTO lpms_current (user_id, member_id) VALUES (?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET member_id = excluded.member_id",
+                    (user.id, claimed_mid))
+            conn.commit()
+            current_app.logger.info(f"claimed {len(invites)} invite(s) for user {user.id} ({email})")
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        try:
+            from flask import current_app
+            current_app.logger.warning(f"_claim_pending_invites skipped for {getattr(user,'id',None)}: {type(e).__name__}: {e}")
+        except Exception:
+            pass
 
 
 @auth_bp.route('/register', methods=['POST'])
@@ -355,12 +538,15 @@ def register_user():
                 return jsonify({"error": "Please verify your mobile number with the code we send you.", "code": "PHONE_NOT_VERIFIED"}), 400
 
         if User.query.filter_by(email=email).first():
-            return jsonify({"error": "An account with this email already exists. Try signing in instead."}), 409
+            # Generic + field-agnostic: does not reveal it was the email that collided.
+            return jsonify(_DUPLICATE_ACCOUNT_ERROR), 409
         # Only a number somebody has already proved blocks a new claim. Anyone who
         # proves a number now takes it over from unverified entries (typos, squatting).
         phone_proved = bool(phone) and _phone_otp_required()
         if phone and _user_by_phone(phone):
-            return jsonify({"error": "An account with this mobile number already exists. Try signing in instead."}), 409
+            # Same generic response as the email collision above, so register
+            # does not separately confirm a phone->account link.
+            return jsonify(_DUPLICATE_ACCOUNT_ERROR), 409
 
         user = User(
             email=email,
@@ -379,6 +565,11 @@ def register_user():
             db.session.rollback()
             print(f"[register] commit failed: {e}")
             return jsonify({"error": "Registration failed. Please try again.", "code": "INTERNAL_ERROR"}), 500
+
+        # If they were invited to a firm, join it; otherwise a brand-new
+        # advocate gets their own solo practice (E_NO_FIRM otherwise).
+        _claim_pending_invites(user)
+        _ensure_personal_firm(user)
 
         return _issue_session_response(
             {"message": "Account created.", "user": {"id": user.id, "email": user.email, "name": user.name, "phone": user.phone}},
@@ -424,9 +615,24 @@ def login_user():
         # No auto-creation on login — an unrecognized email is a straight
         # 401, same message as a wrong password, so a brute-forcer can't
         # use this endpoint to enumerate which emails have accounts.
-        if not user or not check_password_hash(user.password, password):
+        if not user:
+            # Run a dummy verification so an unknown email takes the same time as
+            # a known one with a wrong password — no timing enumeration.
+            check_password_hash(_DUMMY_PW_HASH, password)
+            _practice_event("lpms_login_event", None, False, "No such user")
+            return jsonify({"error": "Invalid email or password."}), 401
+        if not check_password_hash(user.password, password):
             _practice_event("lpms_login_event", user, False, "Wrong password")
             return jsonify({"error": "Invalid email or password."}), 401
+
+        # Admin-set account hold: a blocked/suspended account cannot sign in.
+        _status = (getattr(user, "status", None) or "active").lower()
+        if _status in ("blocked", "suspended"):
+            _practice_event("lpms_login_event", user, False, f"Account {_status}")
+            _msg = ("This account has been suspended. Please contact support."
+                    if _status == "suspended"
+                    else "This account has been blocked. Please contact support.")
+            return jsonify({"error": _msg, "code": "ACCOUNT_" + _status.upper()}), 403
 
         # Practice module: two-step sign-in (TOTP) for accounts that turned it on. Only an explicit "code needed / wrong code"
         # stops the login; a problem inside the Practice module never locks anyone out of the app.
@@ -437,9 +643,16 @@ def login_user():
                 return jsonify(blocked[0]), blocked[1]
         _practice_event("lpms_login_event", user, True)
 
+        # Claim any firm invitations for this email, then heal accounts that
+        # never had a practice so a returning user can still create clients.
+        _claim_pending_invites(user)
+        _ensure_personal_firm(user)
+        _stamp_last_login(user)
+
         return _issue_session_response(
             {"user": {"id": user.id, "email": user.email, "name": user.name}},
             user.id,
+            remember=bool(data.get("remember", False)),
         )
     except DBAPIError as e:
         # The database is still waking up: say so (503), which the login page retries by itself.
@@ -453,6 +666,16 @@ def login_user():
 
 @auth_bp.route('/logout', methods=['POST'])
 def logout_user():
+    # CSRF double-submit so a cross-site auto-submitting POST can't force-logout
+    # the user (a nuisance denial). When a csrf cookie is present the
+    # X-CSRF-TOKEN header must match it — a foreign origin can't read the cookie
+    # value. With no csrf cookie there's nothing to protect, so just clear
+    # whatever cookies exist (lets an already-expired session still sign out).
+    cookie_csrf = request.cookies.get('csrf_access_token')
+    header_csrf = request.headers.get('X-CSRF-TOKEN') or ''
+    if cookie_csrf and not secrets.compare_digest(cookie_csrf, header_csrf):
+        return jsonify({"error": True, "code": "CSRF",
+                        "message": "Could not sign you out. Please refresh and try again."}), 403
     _revoke_cookie_tokens()
     resp = jsonify({"message": "Logged out."})
     unset_jwt_cookies(resp)
@@ -479,6 +702,17 @@ def _revoke_cookie_tokens():
             exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc).replace(tzinfo=None)
             if jti and not db.session.query(RevokedToken.id).filter_by(jti=jti).first():
                 db.session.add(RevokedToken(jti=jti, expires_at=exp))
+            # Mirror into the shared cache so every worker/box rejects this
+            # token immediately (and the hot-path check can skip the DB).
+            # No-op unless Redis is configured; never blocks sign-out.
+            if jti:
+                try:
+                    from utils.scale_cache import mark_revoked
+                    ttl = int((exp - datetime.utcnow()).total_seconds())
+                    if ttl > 0:
+                        mark_revoked(jti, ttl)
+                except Exception:
+                    pass
         RevokedToken.query.filter(RevokedToken.expires_at < datetime.utcnow()).delete(synchronize_session=False)
         db.session.commit()
     except Exception:  # noqa: BLE001 - signing out must never fail because bookkeeping did
@@ -497,6 +731,7 @@ def refresh_token():
 
 
 def _user_payload(user):
+    from utils.admin import is_admin_user
     return {
         "id": user.id,
         "email": user.email,
@@ -504,6 +739,13 @@ def _user_payload(user):
         "phone": user.phone,
         "role": user.role,
         "created_at": user.created_at.isoformat() if user.created_at else None,
+        # Admin portal: lets the frontend gate the /admin UI and show plan/status.
+        "is_admin": is_admin_user(user),
+        "status": getattr(user, "status", "active") or "active",
+        "plan": getattr(user, "plan", "free") or "free",
+        "plan_status": getattr(user, "plan_status", "none") or "none",
+        "trial_ends_at": (getattr(user, "trial_ends_at", None).isoformat() + "Z")
+                         if getattr(user, "trial_ends_at", None) else None,
     }
 
 
@@ -517,10 +759,32 @@ def current_user():
         user = User.query.get(int(user_id))
         if not user:
             return jsonify({"error": "Session user not found."}), 404
-        return jsonify({"user": _user_payload(user)}), 200
+        payload = _user_payload(user)
+        # If this session was minted by an admin "log in as user", surface who —
+        # the frontend shows a persistent "Viewing as …" banner with a Stop action.
+        try:
+            claims = get_jwt() or {}
+            if claims.get("imp_by"):
+                payload["impersonated_by"] = claims.get("imp_email") or f"admin #{claims.get('imp_by')}"
+        except Exception:  # noqa: BLE001
+            pass
+        return jsonify({"user": payload}), 200
     except Exception as e:
         print(f"[auth] unexpected error: {e}")
         return jsonify({"error": "Something went wrong. Please try again.", "code": "INTERNAL_ERROR"}), 500
+
+
+@auth_bp.route('/plan', methods=['GET'])
+@jwt_required()
+def my_plan():
+    """Plan tier, its limits, current usage, and whether enforcement is live —
+    feeds the Billing tab in Settings. Read-only."""
+    try:
+        from utils.plan_gate import usage_snapshot
+        return jsonify(usage_snapshot(int(get_jwt_identity()))), 200
+    except Exception as e:  # noqa: BLE001
+        print(f"[auth] plan snapshot error: {e}")
+        return jsonify({"plan": "free", "enforcement": False, "limits": {}, "labels": {}, "usage": {}}), 200
 
 
 @auth_bp.route('/me', methods=['PATCH'])
@@ -586,8 +850,12 @@ def change_password():
             return jsonify({"error": "Current password is incorrect."}), 401
 
         user.password = generate_password_hash(new_password)
+        user.password_changed_at = int(time.time())  # evict sessions issued before now
         db.session.commit()
-        return jsonify({"message": "Password updated."}), 200
+        # Reissue THIS session's cookies (fresh iat >= password_changed_at) so the
+        # person who just changed their password stays signed in here, while every
+        # OTHER outstanding token (older iat) is evicted by the blocklist loader.
+        return _issue_session_response({"message": "Password updated."}, user.id)
     except Exception as e:
         db.session.rollback()
         print(f"[auth] unexpected error: {e}")
@@ -609,30 +877,37 @@ def forgot_password():
 
         user = User.query.filter_by(email=email).first()
 
-        mail_sent = True
         if user:
             reset_token = generate_reset_token(email, user.password)
             frontend_origin = _frontend_origin(data.get('frontend_origin'))
             reset_link = f"{frontend_origin}/login?resetToken={reset_token}"
-            mail_sent = send_email(
-                email,
-                "Reset your LexAmplify password",
-                f"Click to reset your password (expires in 1 hour): {reset_link}",
-            )
+            _name = (getattr(user, 'full_name', None) or getattr(user, 'name', None) or '').strip() or None
+            _mail = _mail_tpl.password_reset(reset_link, name=_name)
+            _subject = _mail["subject"]
+            _body = _mail["text"]       # plain-text fallback
+            _html = _mail["html"]       # branded HTML
+            _inline = _mail_tpl.inline_images()   # inline logo (CID)
 
-        # Dev-only visibility into a real operational gap (SMTP unset) —
-        # gated on `user` truthy so it can NEVER be used to distinguish a
-        # real account from a nonexistent one, only "is mail configured".
-        # Production never takes this branch: same 200 either way.
-        if user and not mail_sent and is_dev:
-            print(f"[forgot_password] SMTP not configured — reset link for {email} was only logged, not emailed.")
-            return jsonify({
-                "error": "Email delivery is not configured (SMTP_HOST unset). Reset link was logged server-side instead.",
-                "code": "MAILER_NOT_CONFIGURED",
-            }), 503
+            # PRODUCTION: send ASYNCHRONOUSLY so the handler returns in constant
+            # time whether or not the account exists — a synchronous SMTP
+            # round-trip only on the exists-path was a timing side-channel that
+            # enumerated real accounts. (send_email logs its own failures.)
+            # DEV/TEST (AUTH_EMAIL_ASYNC=false): send synchronously so we can
+            # surface the SMTP-not-configured operational gap and so tests can
+            # read the captured mail deterministically.
+            if os.getenv("AUTH_EMAIL_ASYNC", "true").lower() != "false":
+                import threading
+                threading.Thread(target=send_email, args=(email, _subject, _body, _html, _inline), daemon=True).start()
+            else:
+                mail_sent = send_email(email, _subject, _body, _html, _inline)
+                if not mail_sent and is_dev:
+                    print(f"[forgot_password] SMTP not configured — reset link for {email} was only logged, not emailed.")
+                    return jsonify({
+                        "error": "Email delivery is not configured (SMTP_HOST unset). Reset link was logged server-side instead.",
+                        "code": "MAILER_NOT_CONFIGURED",
+                    }), 503
 
-        # Same response, same latency profile whether or not the user
-        # exists — no branch that lets a caller distinguish the two cases.
+        # Same response, same latency profile whether or not the user exists.
         return jsonify(GENERIC_MESSAGE), 200
     except Exception as e:
         print(f"[forgot_password] internal error: {e}")
@@ -671,6 +946,7 @@ def reset_password():
             return jsonify({"error": "This reset link is invalid or has expired."}), 400
 
         user.password = generate_password_hash(new_password)
+        user.password_changed_at = int(time.time())  # evict any live session (e.g. a compromised one)
         db.session.commit()
         return jsonify({"message": "Password updated. You can now sign in."}), 200
     except Exception as e:

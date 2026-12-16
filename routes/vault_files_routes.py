@@ -16,9 +16,10 @@ Blueprint: /api/vault
   GET, OPTIONS    /api/vault/meta
 """
 import json
+import os
 import sqlite3
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, current_app
 from flask_jwt_extended import jwt_required
 
 vault_files_bp = Blueprint("vault_files", __name__, url_prefix="/api/vault")
@@ -39,14 +40,23 @@ def get_vault_folders():
         tree_folder_ids, _ = app_module._visible_shared_vault_ids(uid, member_ids=member_ids)
         content_folder_ids, shared_doc_ids = app_module._visible_shared_vault_ids(uid, include_nav=False, member_ids=member_ids)
 
+        # Phase 4 scoping: when a workspace is active, restrict own folders
+        # to that workspace + legacy (workspace_id IS NULL). Shared folders
+        # (via tree_folder_ids) are intentionally unscoped — a document
+        # someone else shared with you crosses workspace boundaries.
+        from utils.workspace_scope import current_workspace_id
+        _ws = current_workspace_id()
+        _ws_sql = ' AND (workspace_id = ? OR workspace_id IS NULL)' if _ws is not None else ''
+        _ws_params = (_ws,) if _ws is not None else ()
+
         conn = app_module.db
         old_rf = conn.row_factory
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
                 'SELECT id, name, parent_id, protected, link_shared, created_at FROM vault_folders '
-                'WHERE user_id = ? OR id IN (SELECT value FROM json_each(?)) ORDER BY name ASC',
-                (uid, json.dumps(sorted(tree_folder_ids)))
+                f'WHERE (user_id = ?{_ws_sql}) OR id IN (SELECT value FROM json_each(?)) ORDER BY name ASC',
+                (uid, *_ws_params, json.dumps(sorted(tree_folder_ids)))
             ).fetchall()
 
             # Direct (own, non-inherited) share counts per folder — the
@@ -79,13 +89,17 @@ def get_vault_folders():
             # is each folder's OWN direct count — rolled up into a
             # recursive count below, since the vault's document-count
             # display must reflect nested contents too.
+            # Mirror the folder-tree workspace scope on own documents here
+            # so counts don't reflect docs from other workspaces. Shared
+            # docs ignore workspace just as shared folders do above.
+            _cnt_ws_sql = ' AND (cv.workspace_id = ? OR cv.workspace_id IS NULL)' if _ws is not None else ''
             count_rows = conn.execute(
                 'SELECT cv.folder_id, COUNT(*) AS cnt FROM case_vault cv '
-                'WHERE (cv.user_id = ? '
+                'WHERE ((cv.user_id = ?' + _cnt_ws_sql + ') '
                 '       OR cv.folder_id IN (SELECT value FROM json_each(?)) '
                 '       OR cv.id IN (SELECT value FROM json_each(?))) '
                 f'AND {app_module._dms_hidden_sql("cv")} GROUP BY cv.folder_id',
-                (uid, json.dumps(sorted(content_folder_ids)), json.dumps(sorted(shared_doc_ids)))
+                (uid, *_ws_params, json.dumps(sorted(content_folder_ids)), json.dumps(sorted(shared_doc_ids)))
             ).fetchall()
             own_counts = {
                 ('root' if r['folder_id'] is None else str(r['folder_id'])): r['cnt']
@@ -140,6 +154,12 @@ def delete_vault_folder(folder_id):
             return jsonify({'error': True, 'message': 'This is one of the standard blueprint folders and cannot be deleted.'}), 403
         top_folder_name = owner_row[2]
 
+        # DPDP erasure: every document destroyed anywhere in this subtree needs
+        # its derived data (RAG chunks/embeddings, extracted text, vectors,
+        # on-disk blob) purged too. Collected during the recursive delete and
+        # run AFTER the commit so the row deletes aren't held up by it.
+        purge_targets = []  # list of (owner_uid, doc_id, blob_ref)
+
         # Legal hold binds every route that can destroy a document. This check runs BEFORE anything is
         # deleted: one held document anywhere inside stops the whole folder, and nothing is touched.
         held = app_module._dms_legal_hold_titles(folder_id=folder_id)
@@ -170,14 +190,15 @@ def delete_vault_folder(folder_id):
             # editor's own subfolder survived its parent's deletion,
             # left dangling with a parent_id pointing at nothing).
             docs = app_module.db.execute(
-                'SELECT id, COALESCE(smart_title, title), user_id FROM case_vault WHERE folder_id = ?', (fid,)
+                'SELECT id, COALESCE(smart_title, title), user_id, file_blob FROM case_vault WHERE folder_id = ?', (fid,)
             ).fetchall()
             doc_ids = [d[0] for d in docs]
             if doc_ids:
                 doc_ph = ','.join('?' for _ in doc_ids)
                 app_module.db.execute(f"DELETE FROM document_vault_shares WHERE node_type = 'document' AND node_id IN ({doc_ph})", doc_ids)
             app_module.db.execute('DELETE FROM case_vault WHERE folder_id = ?', (fid,))
-            for doc_id, doc_name, doc_owner in docs:
+            for doc_id, doc_name, doc_owner, doc_blob in docs:
+                purge_targets.append((doc_owner if doc_owner is not None else uid, doc_id, doc_blob))
                 app_module._write_provenance(
                     'document', doc_id, doc_name or f'Document {doc_id}', 'deleted', uid,
                     doc_owner if doc_owner is not None else uid,
@@ -197,6 +218,15 @@ def delete_vault_folder(folder_id):
 
         recursive_delete(folder_id, top_folder_name, owner_row[0] if owner_row[0] is not None else uid, top=True)
         app_module.db.commit()
+        # DPDP erasure for every document the subtree delete removed. Best-effort
+        # and fault-isolated per store/doc; never fails the folder delete.
+        if purge_targets:
+            try:
+                from utils.doc_purge import purge_document_derived_data
+                for _owner_uid, _doc_id, _blob in purge_targets:
+                    purge_document_derived_data(_owner_uid, _doc_id, blob_ref=_blob)
+            except Exception as _pe:
+                print(f'[vault_folder_delete] derived-data purge skipped: {_pe}')
         return jsonify({'success': True, 'deleted_id': folder_id}), 200
     except Exception as e:
         return jsonify({'error': True, 'message': str(e)}), 500
@@ -210,11 +240,15 @@ def delete_vault_folder(folder_id):
 @vault_files_bp.route('/documents/upload', methods=['POST', 'OPTIONS'])
 @jwt_required()
 def upload_vault_document():
-    import app as app_module
-    if request.method == 'OPTIONS':
-        return jsonify({}), 200
-    uid = app_module._current_vault_user_id()
+    # Wrap EVERYTHING in try/except so any exception — including from
+    # app module imports, auth, or the workspace scope helper — surfaces
+    # as a useful JSON body instead of being swallowed by the global
+    # errorhandler(Exception) upstream.
     try:
+        import app as app_module
+        if request.method == 'OPTIONS':
+            return jsonify({}), 200
+        uid = app_module._current_vault_user_id()
         if 'file' not in request.files:
             return jsonify({'error': True, 'message': 'No file provided.'}), 400
         f = request.files['file']
@@ -234,21 +268,73 @@ def upload_vault_document():
         from utils import doc_storage  # module-global is shadowed as a create_app local here
         file_bytes = doc_storage.store(file_bytes, ext)  # durable when DOC_STORAGE=disk; unchanged on sqlite
 
-        c = app_module.db.cursor()
-        c.execute(
-            'INSERT INTO case_vault (case_id, title, doc_type, content, folder_id, smart_title, tags, file_blob, file_format, user_id) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (case_id, f.filename, 'uploaded', '', folder_id, title, 'UNCLASSIFIED', file_bytes, ext, uid)
-        )
-        app_module.db.commit()
-        doc_id = c.lastrowid
-        app_module._write_provenance(
-            'document', doc_id, title, 'uploaded', uid, uid,
-            {'filename': f.filename, 'folder_id': folder_id, 'size_bytes': len(file_bytes)}
-        )
-        # Also hand the file to the Document Hub (text extraction, OCR, search, classification). The
-        # row above stays exactly as it was, so this screen is unaffected either way.
-        app_module._dms_adopt_best_effort(uid, doc_id)
+        # Phase 4 scoping: stamp uploads with the active workspace. Older
+        # rows (workspace_id = NULL) stay visible in every workspace until
+        # Phase 7 migrates them.
+        from utils.workspace_scope import current_workspace_id
+        _ws_id = current_workspace_id()
+
+        # Use a DEDICATED sqlite connection with a generous busy_timeout +
+        # retry loop. The shared app_module.db thread-local sometimes
+        # throws SQLITE_BUSY mid-upload when another thread's writer
+        # (e.g. the DMS Hub background sweeper) is in the middle of its
+        # own BEGIN IMMEDIATE on the same file. A fresh connection with
+        # a per-call retry removes that dependency: the upload is a
+        # short, single-row INSERT and doesn't need to share state with
+        # whatever else the thread-local is doing.
+        import sqlite3 as _sqlite3, time as _time
+        db_path = getattr(current_app.extensions.get('lpms_db_path'), '__str__', lambda: None)()
+        if not db_path:
+            # Fall back to the thread-local's path (the shim redirects it
+            # to instance/database.db).
+            db_path = getattr(app_module.db, '_path', None) or os.path.join('instance', 'database.db')
+        doc_id = None
+        last_exc = None
+        for attempt in range(5):
+            try:
+                upc = _sqlite3.connect(db_path, timeout=30)
+                try:
+                    upc.execute('PRAGMA busy_timeout = 30000')
+                    # is_public NOT NULL — any user upload defaults to
+                    # private (0); public bulk judgments go through a
+                    # separate ingest path that passes 1 explicitly.
+                    cur = upc.execute(
+                        'INSERT INTO case_vault (case_id, title, doc_type, content, folder_id, smart_title, tags, file_blob, file_format, user_id, workspace_id, is_public) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+                        (case_id, f.filename, 'uploaded', '', folder_id, title, 'UNCLASSIFIED', file_bytes, ext, uid, _ws_id)
+                    )
+                    upc.commit()
+                    doc_id = cur.lastrowid
+                finally:
+                    upc.close()
+                break
+            except _sqlite3.OperationalError as _oe:
+                last_exc = _oe
+                if 'locked' in str(_oe).lower() and attempt < 4:
+                    _time.sleep(0.4 * (attempt + 1))
+                    continue
+                raise
+        if doc_id is None:
+            # Shouldn't happen — the raise above re-throws — but belt &
+            # braces so a quiet failure can't return a 201 with id=None.
+            raise last_exc or RuntimeError('Upload did not produce a document id.')
+
+        # Provenance + Document-Hub adoption are best-effort — they must
+        # never fail the upload itself. Each already swallows its own
+        # errors internally, but we belt-and-suspender them here too so
+        # a surprise exception can't flip a successful commit into 500.
+        try:
+            app_module._write_provenance(
+                'document', doc_id, title, 'uploaded', uid, uid,
+                {'filename': f.filename, 'folder_id': folder_id, 'size_bytes': len(file_bytes)}
+            )
+        except Exception as _pe:
+            print(f'[vault_upload] provenance write failed for doc {doc_id}: {_pe}')
+        try:
+            app_module._dms_adopt_best_effort(uid, doc_id)
+        except Exception as _de:
+            print(f'[vault_upload] DMS adopt failed for doc {doc_id}: {_de}')
+
         return jsonify({
             'success': True,
             'id': doc_id,
@@ -259,7 +345,9 @@ def upload_vault_document():
             'tag': 'UNCLASSIFIED',
         }), 201
     except Exception as e:
-        return jsonify({'error': True, 'message': str(e)}), 500
+        import traceback as _tb
+        _tb.print_exc()
+        return jsonify({'error': True, 'message': str(e), 'type': type(e).__name__}), 500
 
 @vault_files_bp.route('/documents/<int:doc_id>', methods=['DELETE', 'OPTIONS'])
 @jwt_required()
@@ -270,7 +358,7 @@ def delete_vault_document(doc_id):
     uid = app_module._current_vault_user_id()
     try:
         owner_row = app_module.db.execute(
-            'SELECT user_id, COALESCE(smart_title, title) FROM case_vault cv WHERE id = ? AND ' + app_module._dms_hidden_sql('cv'), (doc_id,)
+            'SELECT user_id, COALESCE(smart_title, title), file_blob FROM case_vault cv WHERE id = ? AND ' + app_module._dms_hidden_sql('cv'), (doc_id,)
         ).fetchone()
         if not owner_row or not app_module._vault_access_ok('document', doc_id, owner_row[0], uid, require_edit=True):
             return jsonify({'error': True, 'message': 'Document not found.'}), 404
@@ -279,10 +367,22 @@ def delete_vault_document(doc_id):
                 'This document is under legal hold and cannot be deleted. Release the hold in the Document Hub first.')}), 409
         doc_owner_uid = owner_row[0] if owner_row[0] is not None else uid
         doc_name = owner_row[1]
+        # Captured BEFORE the row delete so the on-disk blob (DOC_STORAGE=disk)
+        # can still be located for DPDP erasure of the derived file.
+        doc_blob_ref = owner_row[2]
         app_module.db.execute("DELETE FROM document_vault_shares WHERE node_type = 'document' AND node_id = ?", (doc_id,))
         app_module.db.execute('DELETE FROM case_vault WHERE id = ?', (doc_id,))
         app_module.db.commit()
         app_module._write_provenance('document', doc_id, doc_name or f'Document {doc_id}', 'deleted', uid, doc_owner_uid, {})
+        # DPDP erasure: the primary row is gone — now remove its orphaned derived
+        # data (RAG chunks + embeddings, Document Hub extracted text, local
+        # firm-library vector, on-disk blob). Best-effort and fault-isolated per
+        # store; never fails the delete the user just asked for.
+        try:
+            from utils.doc_purge import purge_document_derived_data
+            purge_document_derived_data(doc_owner_uid, doc_id, blob_ref=doc_blob_ref)
+        except Exception as _pe:
+            print(f'[vault_delete] derived-data purge skipped for doc {doc_id}: {_pe}')
         return jsonify({'success': True, 'deleted_id': doc_id}), 200
     except Exception as e:
         return jsonify({'error': True, 'message': str(e)}), 500
@@ -301,7 +401,44 @@ def download_vault_document(doc_id):
             (doc_id,)
         ).fetchone()
         if not row or not app_module._vault_access_ok('document', doc_id, row[4], uid, require_edit=False):
-            return jsonify({'error': True, 'message': 'Document not found.'}), 404
+            # Fallback: a vault doc attached inside a case room via
+            # /api/collab/share should be downloadable by every user who
+            # can see that message under the collab visibility rule
+            # (public broadcast → any case member; private DM → author +
+            # mentioned recipients + firm seniors). This is cheaper than
+            # replicating team_members fan-out from the chat composer
+            # and keeps the one-share-service invariant.
+            allowed = False
+            try:
+                from utils.case_access import require_case_access
+                rows = app_module.db.execute(
+                    "SELECT m.id AS msg_id, m.case_id, m.author_user_id, m.visibility "
+                    "FROM case_message_resources r "
+                    "JOIN case_messages m ON m.id = r.message_id "
+                    "WHERE r.resource_type = 'vault_doc' AND r.resource_id = ?",
+                    (str(doc_id),),
+                ).fetchall()
+                for mr in rows:
+                    case_id_ = mr[1] if not hasattr(mr, 'keys') else mr['case_id']
+                    author_id_ = mr[2] if not hasattr(mr, 'keys') else mr['author_user_id']
+                    visibility_ = (mr[3] if not hasattr(mr, 'keys') else mr['visibility']) or 'public'
+                    msg_id_ = mr[0] if not hasattr(mr, 'keys') else mr['msg_id']
+                    if not require_case_access(uid, int(case_id_)):
+                        continue
+                    if visibility_ == 'public' or int(author_id_) == int(uid):
+                        allowed = True
+                        break
+                    ment = app_module.db.execute(
+                        "SELECT 1 FROM case_message_mentions WHERE message_id = ? AND mentioned_user_id = ?",
+                        (msg_id_, uid),
+                    ).fetchone()
+                    if ment:
+                        allowed = True
+                        break
+            except Exception:
+                allowed = False
+            if not allowed:
+                return jsonify({'error': True, 'message': 'Document not found.'}), 404
         if not row[0] and app_module._dms_present():
             # A file that went in through the Document Hub is kept on disk (checksummed, optionally
             # encrypted), not as a blob in this row - serve it from there, always as a download.
@@ -324,24 +461,49 @@ def download_vault_document(doc_id):
             return jsonify({'error': True, 'message': 'No binary file stored for this document.'}), 404
         fmt = (row[1] or 'native').lower()
         name = row[2] or row[3] or f'document_{doc_id}'
-        # Server-generated exports are always 'pdf' or 'docx' (see
-        # /api/vault/save); real uploads (/api/vault/documents/upload)
-        # store the caller's own file extension in file_format, which can
-        # be anything — mislabeling a .jpg as .docx would corrupt it, so
-        # only the two known-generated formats get special-cased mimes.
+        # Full MIME map so inline previews (?inline=1) hand the browser
+        # the right type — a PDF needs application/pdf for the built-in
+        # viewer, a PNG needs image/png for the <img> tag, etc. Falls
+        # back to octet-stream for unknown extensions (which forces a
+        # download, the safe default).
         _KNOWN_MIMES = {
             'pdf': 'application/pdf',
             'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'doc': 'application/msword',
+            'xls': 'application/vnd.ms-excel',
+            'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'ppt': 'application/vnd.ms-powerpoint',
+            'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'png': 'image/png',
+            'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
+            'gif': 'image/gif', 'webp': 'image/webp', 'svg': 'image/svg+xml',
+            'bmp': 'image/bmp', 'avif': 'image/avif',
+            'mp4': 'video/mp4', 'webm': 'video/webm', 'mov': 'video/quicktime',
+            'm4v': 'video/mp4', 'ogv': 'video/ogg',
+            'mp3': 'audio/mpeg', 'wav': 'audio/wav', 'ogg': 'audio/ogg',
+            'm4a': 'audio/mp4', 'aac': 'audio/aac', 'flac': 'audio/flac',
+            'txt': 'text/plain', 'md': 'text/markdown',
+            'html': 'text/html', 'htm': 'text/html',
+            'csv': 'text/csv', 'json': 'application/json',
         }
         mime = _KNOWN_MIMES.get(fmt, 'application/octet-stream')
         ext = f'.{fmt}' if fmt and fmt != 'native' else ''
         safe_name = ''.join(c for c in name if c.isalnum() or c in ' _-.')
+        # ?inline=1 asks for Content-Disposition: inline so the browser
+        # renders it natively (PDF viewer, image, video) instead of
+        # downloading. Case room's "Open in new tab" uses this; the
+        # Download button omits the param and still gets a true download.
+        is_inline = (request.args.get('inline') == '1')
+        disp = 'inline' if is_inline else 'attachment'
         from utils import doc_storage
         _served = doc_storage.resolve(row[0])
         return FlaskResponse(
             _served,
             mimetype=mime,
-            headers={'Content-Disposition': f'attachment; filename="{safe_name}{ext}"'},
+            headers={
+                'Content-Disposition': f'{disp}; filename="{safe_name}{ext}"',
+                'X-Content-Type-Options': 'nosniff',
+            },
         )
     except Exception as e:
         return jsonify({'error': True, 'message': str(e)}), 500
@@ -363,9 +525,18 @@ def get_vault_documents():
         except (TypeError, ValueError):
             offset = 0
 
+        # Phase 4 scoping: restrict own docs to the active workspace when
+        # the client sent X-Workspace-Id. Legacy rows (workspace_id IS NULL)
+        # stay visible everywhere until Phase 7 migrates them.
+        from utils.workspace_scope import current_workspace_id
+        _ws = current_workspace_id()
+        _owner_cond = (
+            '(cv.user_id = ? AND (cv.workspace_id = ? OR cv.workspace_id IS NULL))'
+            if _ws is not None else '(cv.user_id = ?)'
+        )
         # Never list what is in the Document Hub's trash.
-        where_clauses = ['(cv.user_id = ?)', app_module._dms_hidden_sql('cv')]
-        params = [uid]
+        where_clauses = [_owner_cond, app_module._dms_hidden_sql('cv')]
+        params = [uid] + ([_ws] if _ws is not None else [])
         if q:
             like = f'%{q}%'
             where_clauses.append('(cv.title LIKE ? OR cv.content LIKE ? OR cv.case_id LIKE ?)')

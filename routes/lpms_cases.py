@@ -3,13 +3,50 @@ routes/lpms_cases.py - Practice: cases, parties, hearings & the cause list, dail
 internal notes, client communication (WhatsApp link / e-mail) and follow-ups.
 """
 import uuid
-from datetime import timedelta
+from datetime import timedelta, date
 
 from flask import jsonify, request
 
 from routes.lpms_common import ApiError, as_int, choice, date_of, email_of, like, phone_of, text, time_of, truthy
 from utils import lpms_reports as R
 from utils import lpms_store as L
+
+def _insights_ai_summary(firm_id, stats, insights):
+    """One-to-two sentence AI overview of the practice's current state, cached
+    per firm by the stat signature (so it only regenerates when the caseload
+    actually changes). Falls back to a plain sentence if the model is down."""
+    fallback = (f"You have {stats['open']} active matter(s), {stats['hearings_7d']} hearing(s) "
+                f"in the next week and {stats['deadlines_14d']} deadline(s) within a fortnight.")
+    try:
+        from utils.scale_cache import cache_get, cache_set
+        key = f"insights_sum:{firm_id}:{stats['open']}:{stats['hearings_7d']}:{stats['deadlines_14d']}"
+        hit = cache_get(key)
+        if hit:
+            return hit
+    except Exception:
+        cache_get = cache_set = None
+        key = None
+    summary = fallback
+    try:
+        from utils.ai_helper import ask_groq
+        brief = (f"Active matters: {stats['open']}. Hearings in next 7 days: {stats['hearings_7d']}. "
+                 f"Deadlines in next 14 days: {stats['deadlines_14d']}.\nMost pressing items:\n"
+                 + "\n".join(f"- {i['title']}: {i['detail']}" for i in insights[:4]))
+        sys = ("You are a senior Indian advocate's practice assistant. In ONE or TWO sentences, give a crisp, "
+               "plain-English overview of where this practice stands right now and what to prioritise first. "
+               "No preamble, no lists, no markdown, under 45 words.")
+        out = (ask_groq(sys, brief) or "").strip()
+        if out:
+            summary = out
+    except Exception:
+        summary = fallback
+    try:
+        if key:
+            cache_set(key, summary, ttl=600)
+    except Exception:
+        pass
+    return summary
+
 
 CASE_FIELDS_LABEL = {"case_no": "case number", "court": "court", "title": "title", "category": "category", "case_type": "type", "filing_date": "filing date",
                      "reg_no": "registration number", "hall_no": "court hall", "judge": "judge", "opposite_party": "opposite party", "client_id": "client",
@@ -29,6 +66,10 @@ def case_dict(r, detail=False):
     d = {k: r[k] for k in ("id", "case_no", "court", "title", "category", "case_type", "filing_date", "reg_no", "hall_no", "judge", "opposite_party", "client_id",
                            "advocate_id", "priority", "status", "next_action", "next_action_due", "remarks", "outcome", "closed_at", "archived_at", "created_at", "updated_at",
                            "client_name", "advocate_name", "next_hearing", "last_hearing")}
+    try:
+        d["team_id"] = r["team_id"]
+    except (IndexError, KeyError):
+        d["team_id"] = None
     d["restricted"] = bool(r["restricted"])
     d["overdue_update"] = bool(r["overdue_update"])
     d["closed"] = bool(r["closed_at"])
@@ -78,8 +119,26 @@ def register(env):
             out["client_id"] = env.client_in_firm(b["client_id"])
         if "advocate_id" in b:
             out["advocate_id"] = env.member_in_firm(b["advocate_id"], "Advocate", advocates_only=True)
-        if "restricted" in b:
-            out["restricted"] = 1 if truthy(b["restricted"]) else 0
+        if "restricted" in b or not existing:
+            out["restricted"] = 1 if truthy(b.get("restricted")) else 0
+        if "team_id" in b:
+            # None/0/"" clears the team; a positive id must belong to a team this user is in.
+            raw = b["team_id"]
+            if raw in (None, "", 0, "0"):
+                out["team_id"] = None
+            else:
+                tid = as_int(raw)
+                conn = env.conn()
+                uid = env.m.get("user_id") or 0
+                row = conn.execute(
+                    "SELECT 1 FROM team_memberships WHERE team_id = ? AND user_id = ?",
+                    (tid, uid),
+                ).fetchone()
+                if not row:
+                    row = conn.execute("SELECT 1 FROM teams WHERE id = ? AND owner_user_id = ?", (tid, uid)).fetchone()
+                if not row:
+                    raise ApiError("That team does not exist, or you are not a member of it.", 400, code="BAD_TEAM")
+                out["team_id"] = tid
         return out
 
     def dup_case(firm_id, case_no, court, except_id=None):
@@ -89,6 +148,11 @@ def register(env):
 
     def new_client_inline(c, spec):
         name = text(spec.get("name"), 160, "Client name", required=True)
+        # Match an existing active client by case-insensitive name first — typing a
+        # name that already exists in the rolls should LINK, not create a duplicate.
+        existing = L.one(c, "SELECT id FROM lpms_clients WHERE firm_id = ? AND archived = 0 AND LOWER(name) = LOWER(?)", (env.m["firm_id"], name))
+        if existing:
+            return existing["id"]
         cid = c.execute("INSERT INTO lpms_clients (firm_id, name, phone, email, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
                         (env.m["firm_id"], name, phone_of(spec.get("phone")), email_of(spec.get("email")), env.m["id"], L.now_iso(), L.now_iso())).lastrowid
         env.audit("client_create", "client", cid, f"Client “{name}” added")
@@ -97,7 +161,7 @@ def register(env):
     # ── cases: list / create ────────────────────────────────────────────────────────
     SORTS = {
         "updated": "c.updated_at DESC, c.id DESC",
-        "next_hearing": "(next_hearing IS NULL), next_hearing ASC, c.id DESC",
+        "next_hearing": "next_hearing ASC NULLS LAST, c.id DESC",
         "case_no": "c.case_no COLLATE NOCASE ASC",
         "title": "c.title COLLATE NOCASE ASC",
         "priority": "CASE c.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, c.updated_at DESC",
@@ -117,6 +181,20 @@ def register(env):
         extra = R.case_filters_sql(a, params)
         per = min(max(as_int(a.get("per_page"), 25), 1), 100)
         page = min(max(as_int(a.get("page"), 1), 1), 100000)
+
+        # Pipeline item 1: workspace is now per-CLIENT. The Matters tab
+        # should show EVERY case of that client, not one. We filter by
+        # lpms_cases.workspace_id directly (populated by the redesign
+        # migration + any case created inside a workspace going forward).
+        try:
+            from utils.workspace_scope import current_workspace_id as _wsid
+            _ws = _wsid()
+            if _ws is not None:
+                extra = extra + " AND c.workspace_id = :__ws_id"
+                params["__ws_id"] = _ws
+        except Exception:
+            pass
+
         total = c.execute(f"SELECT COUNT(*) FROM lpms_cases c LEFT JOIN lpms_clients cl ON cl.id = c.client_id LEFT JOIN lpms_members ad ON ad.id = c.advocate_id WHERE {vis} {extra}", params).fetchone()[0]
         order = SORTS.get(a.get("sort"), SORTS["updated"])
         rows_ = L.rows(c, f"{CASE_SELECT} WHERE {vis} {extra} ORDER BY {order} LIMIT :lim OFFSET :off", {**params, "lim": per, "off": (page - 1) * per})
@@ -126,10 +204,68 @@ def register(env):
         }
         return jsonify({"cases": [case_dict(r) for r in rows_], "total": total, "page": page, "per_page": per, "facets": facets})
 
+    @env.api("/insights")
+    def practice_insights():
+        """Dashboard AI insights: deterministic, linked action items (imminent
+        hearings + approaching/overdue deadlines) plus an AI-written overview.
+        Firm-wide and visibility-scoped — the same cases the Matters list shows."""
+        c, m = env.conn(), env.m
+        vis, vp = L.case_visible_sql(m, "c")
+        today = L.today_ist()
+        rows = L.rows(
+            c,
+            "SELECT c.id, c.title, c.case_no, c.court, c.status, c.next_action, c.next_action_due, "
+            "(SELECT MIN(h.hearing_date) FROM lpms_hearings h WHERE h.case_id = c.id "
+            " AND h.status = 'scheduled' AND h.hearing_date >= :today) AS next_hearing "
+            f"FROM lpms_cases c WHERE {vis} AND c.archived_at IS NULL "
+            "AND (c.status IS NULL OR c.status NOT IN ('Disposed', 'Withdrawn', 'Settled')) "
+            "ORDER BY c.updated_at DESC LIMIT 80",
+            {**vp, "today": today.isoformat()},
+        )
+
+        def _days(iso):
+            if not iso:
+                return None
+            try:
+                return (date.fromisoformat(str(iso)[:10]) - today).days
+            except (ValueError, TypeError):
+                return None
+
+        items = []  # (sort_key, insight)
+        for r in rows:
+            nh = _days(r["next_hearing"])
+            if nh is not None and 0 <= nh <= 14:
+                when = "today" if nh == 0 else ("tomorrow" if nh == 1 else f"in {nh} days")
+                items.append((nh - 100, {
+                    "title": f"Hearing {when}", "severity": "high" if nh <= 2 else "medium",
+                    "detail": f"{r['title']} ({r['case_no']}) is listed on {r['next_hearing']}" + (f" at {r['court']}." if r['court'] else "."),
+                    "to": f"/matters/{r['id']}"}))
+            nd = _days(r["next_action_due"])
+            if nd is not None and nd <= 14 and (r["next_action"] or "").strip():
+                when = (f"{abs(nd)} day(s) overdue" if nd < 0 else "due today" if nd == 0 else f"due in {nd} days")
+                items.append((nd, {
+                    "title": f"Action {when}", "severity": "high" if nd <= 2 else "medium",
+                    "detail": f"{r['title']}: {str(r['next_action'])[:140]}", "to": f"/matters/{r['id']}"}))
+        items.sort(key=lambda x: x[0])
+        insights = [it for _k, it in items[:4]]
+
+        stats = {
+            "open": len(rows),
+            "hearings_7d": sum(1 for r in rows if (_days(r["next_hearing"]) is not None and 0 <= _days(r["next_hearing"]) <= 7)),
+            "deadlines_14d": sum(1 for r in rows if (r["next_action"] or "").strip() and _days(r["next_action_due"]) is not None and _days(r["next_action_due"]) <= 14),
+        }
+        summary = _insights_ai_summary(m["firm_id"], stats, insights)
+        return jsonify({"summary": summary, "insights": insights, "stats": stats, "as_of": today.isoformat()})
+
     @env.api("/cases", methods=("POST",), perm="create_case")
     def create_case():
         b = request.get_json(silent=True) or {}
         m = env.m
+        # Plan limit: active matters on this firm (no-op while PLAN_ENFORCEMENT off).
+        from utils.plan_gate import firm_count_result
+        _pl = firm_count_result(m["firm_id"], "matters_total", "lpms_cases")
+        if not _pl["allowed"]:
+            raise ApiError(_pl["message"], 402, code="PLAN_LIMIT")
         fields = parse_case(b)
         if dup_case(m["firm_id"], fields["case_no"], fields["court"]) and not truthy(b.get("force")):
             raise ApiError("A case with this number already exists in this court. Open it instead, or save anyway if it is a different matter.", 409, code="DUPLICATE_CASE")
@@ -144,7 +280,19 @@ def register(env):
             if isinstance(b.get("client"), dict) and not fields.get("client_id"):
                 fields["client_id"] = new_client_inline(c, b["client"])
             now = L.now_iso()
+            # Pipeline item 1: stamp the active workspace on the new case
+            # so case_visible_sql's strict workspace_id filter can find
+            # it on the very next GET. Without this, the matter would be
+            # created with workspace_id=NULL and immediately 404 under
+            # the client's own view.
             cols = {**fields, "firm_id": m["firm_id"], "case_key": L.case_key(fields["case_no"]), "created_by": m["id"], "created_at": now, "updated_at": now}
+            try:
+                from utils.workspace_scope import current_workspace_id as _wsid
+                _ws = _wsid()
+                if _ws is not None:
+                    cols["workspace_id"] = int(_ws)
+            except Exception:
+                pass
             cid = c.execute(f"INSERT INTO lpms_cases ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})", list(cols.values())).lastrowid
             L.timeline(c, m["firm_id"], cid, "created", f"Case created — {fields['case_no']}", f"{fields['court']} · {fields['case_type']}", m["id"])
             env.audit("case_create", "case", cid, f"Case {fields['case_no']} created: {fields['title']}", {"court": fields["court"], "advocate_id": fields.get("advocate_id")})
@@ -161,6 +309,129 @@ def register(env):
                              f"/practice/cases/{cid}", cid, f"assign:{cid}:{fields['advocate_id']}", email=True)
         env.kick_email()
         return jsonify({"ok": True, "case": case_dict(fetch_case(cid), True), "warnings": warnings}), 201
+
+    # ── team assignment ────────────────────────────────────────────────────────────
+    # Model B: a case can be tagged with a team, and every team member can see
+    # the case (see case_visible_sql in utils/lpms_store.py). Pass team_id = null
+    # (or 0 / "") to clear the team.
+    @env.api("/cases/<int:case_id>/team", methods=("PATCH",), perm="assign_case")
+    def set_case_team(case_id):
+        case = env.get_case(case_id, write=True)
+        b = request.get_json(silent=True) or {}
+        raw = b.get("team_id")
+        tid = None
+        if raw not in (None, "", 0, "0"):
+            tid = as_int(raw)
+            uid = env.m.get("user_id") or 0
+            allowed = env.conn().execute(
+                "SELECT 1 FROM team_memberships WHERE team_id = ? AND user_id = ?",
+                (tid, uid),
+            ).fetchone()
+            if not allowed:
+                allowed = env.conn().execute(
+                    "SELECT 1 FROM teams WHERE id = ? AND owner_user_id = ?",
+                    (tid, uid),
+                ).fetchone()
+            if not allowed:
+                raise ApiError("That team does not exist, or you are not a member of it.", 400, code="BAD_TEAM")
+        with env.tx() as c:
+            c.execute("UPDATE lpms_cases SET team_id = ?, updated_at = ? WHERE id = ?", (tid, L.now_iso(), case_id))
+            team_name = None
+            if tid:
+                row = c.execute("SELECT name FROM teams WHERE id = ?", (tid,)).fetchone()
+                team_name = row[0] if row else None
+            msg = f"Added to team: {team_name}" if team_name else "Removed from team"
+            L.timeline(c, env.m["firm_id"], case_id, "team_assign", msg, None, env.m["id"])
+            env.audit("case_team_assign", "case", case_id, msg, {"team_id": tid})
+        return jsonify({"ok": True, "case": case_dict(fetch_case(case_id), True)})
+
+    # ── case documents (shared, not per-uploader) ──────────────────────────────────
+    # Documents a user uploads to this case are visible to EVERY firm member who
+    # can see the case. The user-scoped /api/vault/documents endpoint only lists
+    # the viewer's own uploads, so we need these three endpoints for proper
+    # team sharing.
+    @env.api("/cases/<int:case_id>/documents")
+    def list_case_documents(case_id):
+        """List every document attached to this case (anyone who can see the case sees them)."""
+        env.get_case(case_id)  # access check — raises if the viewer can't see this case
+        case_tag = f"lpms:{case_id}"
+        rows = L.rows(
+            env.conn(),
+            "SELECT cv.id, cv.title, cv.smart_title, cv.file_format, cv.created_at, cv.user_id, "
+            "       LENGTH(cv.file_blob) AS size_bytes "
+            "FROM case_vault cv "
+            "WHERE cv.case_id = ? "
+            "ORDER BY cv.created_at DESC, cv.id DESC",
+            (case_tag,),
+        )
+        # Resolve uploader names via a single query per unique uid (small N — team members)
+        uids = sorted({r["user_id"] for r in rows if r["user_id"]})
+        names = {}
+        if uids:
+            try:
+                from models.user import User
+                for u in User.query.filter(User.id.in_(uids)).all():
+                    names[u.id] = u.name or u.email or f"User {u.id}"
+            except Exception:
+                pass
+        out = []
+        for r in rows:
+            out.append({
+                "id": r["id"],
+                "title": r["smart_title"] or r["title"] or "Untitled",
+                "filename": r["title"],
+                "format": r["file_format"],
+                "size_bytes": r["size_bytes"] or 0,
+                "created_at": r["created_at"],
+                "uploader_id": r["user_id"],
+                "uploader_name": names.get(r["user_id"], "A team member"),
+            })
+        return jsonify({"documents": out})
+
+    @env.api("/cases/<int:case_id>/documents", methods=("POST",), perm="upload_documents")
+    def upload_case_document(case_id):
+        """Multipart upload to this case. File is attached with case_id=lpms:<id>."""
+        case = env.get_case(case_id, write=True)
+        f = request.files.get("file")
+        if not f or not f.filename:
+            raise ApiError("No file was uploaded.", 400)
+        file_bytes = f.read()
+        if not file_bytes:
+            raise ApiError("The uploaded file is empty.", 400)
+        if len(file_bytes) > 60 * 1024 * 1024:
+            raise ApiError("File is too large (60 MB maximum).", 413)
+        ext = (f.filename.rsplit(".", 1)[-1] if "." in f.filename else "").lower()
+        title = f.filename.rsplit(".", 1)[0] if "." in f.filename else f.filename
+        case_tag = f"lpms:{case['id']}"
+        with env.tx() as c:
+            cur = c.execute(
+                "INSERT INTO case_vault (case_id, title, doc_type, content, folder_id, "
+                "smart_title, tags, file_blob, file_format, user_id) "
+                "VALUES (?, ?, 'uploaded', '', NULL, ?, 'UNCLASSIFIED', ?, ?, ?)",
+                (case_tag, f.filename, title, file_bytes, ext, env.m.get("user_id") or 0),
+            )
+            doc_id = cur.lastrowid
+            L.timeline(c, case["firm_id"], case["id"], "document", f"Document uploaded: {title}", None, env.m["id"])
+            env.audit("case_doc_upload", "document", doc_id, f"Uploaded {f.filename} to {case['case_no']}", {"case_id": case["id"], "bytes": len(file_bytes)})
+        return jsonify({"ok": True, "id": doc_id, "filename": f.filename, "title": title, "size_bytes": len(file_bytes)}), 201
+
+    @env.api("/cases/<int:case_id>/documents/<int:doc_id>/download")
+    def download_case_document(case_id, doc_id):
+        """Serve a document attached to this case to anyone who can see the case."""
+        env.get_case(case_id)  # access check
+        case_tag = f"lpms:{case_id}"
+        row = L.one(
+            env.conn(),
+            "SELECT title, file_blob, file_format FROM case_vault WHERE id = ? AND case_id = ?",
+            (doc_id, case_tag),
+        )
+        if not row:
+            raise ApiError("Document not found.", 404)
+        from flask import send_file
+        import io, mimetypes
+        buf = io.BytesIO(row["file_blob"] or b"")
+        mime = mimetypes.guess_type(row["title"] or "")[0] or "application/octet-stream"
+        return send_file(buf, mimetype=mime, as_attachment=True, download_name=row["title"] or f"document.{row['file_format'] or 'bin'}")
 
     # ── case detail / update / archive ──────────────────────────────────────────────
     def doc_count(case_id):
@@ -216,6 +487,12 @@ def register(env):
         if ("case_no" in fields or "court" in fields) and dup_case(m["firm_id"], fields.get("case_no", case["case_no"]), fields.get("court", case["court"]), case_id) \
                 and not truthy(b.get("force")):
             raise ApiError("Another case already has this number in this court.", 409, code="DUPLICATE_CASE")
+        # Link a client by free-typed name (matches existing by name or creates a new one).
+        # The CREATE endpoint already handles `b["client"] = {name}`; mirror that on PATCH so
+        # editing a case can set the client the same way, otherwise the typed name silently drops.
+        if isinstance(b.get("client"), dict) and not fields.get("client_id"):
+            with env.tx() as _c:
+                fields["client_id"] = new_client_inline(_c, b["client"])
         changes = {k: [case.get(k), v] for k, v in fields.items() if (case.get(k) or None) != (v or None) and not (k == "restricted" and bool(case.get(k)) == bool(v))}
         if not changes:
             return jsonify({"ok": True, "case": case_dict(fetch_case(case_id), True), "changed": []})
@@ -246,6 +523,11 @@ def register(env):
                              f"/practice/cases/{case_id}", case_id, f"assign:{case_id}:{fields['advocate_id']}", email=True)
             readable = {k: [v[0], v[1]] for k, v in changes.items() if k != "remarks"}
             env.audit("case_update", "case", case_id, f"Case {case['case_no']} updated: " + ", ".join(CASE_FIELDS_LABEL.get(k, k) for k in changes), {"changes": readable})
+            # Reversible change record for the collaborative activity feed. Uses
+            # the full `changes` diff so a revert restores every edited field.
+            L.activity_add(c, m["firm_id"], m["user_id"], m["name"], "update", "case", case_id,
+                           label=(case.get("title") or case.get("case_no") or f"Case #{case_id}"),
+                           changes={k: [v[0], v[1]] for k, v in changes.items()})
             updated = L.one(c, "SELECT * FROM lpms_cases WHERE id = ?", (case_id,))
             if updated["restricted"] and ("restricted" in changes or "advocate_id" in changes):
                 _lock_vault_to_lead(c, updated, m)
@@ -266,6 +548,11 @@ def register(env):
             c.execute("UPDATE lpms_cases SET archived_at = ?, updated_at = ? WHERE id = ?", (L.now_iso() if archive else None, L.now_iso(), case_id))
             L.timeline(c, env.m["firm_id"], case_id, "archived" if archive else "restored", "Case archived" if archive else "Case restored from the archive", None, env.m["id"])
             env.audit("case_archive" if archive else "case_restore", "case", case_id, f"Case {case['case_no']} {'archived' if archive else 'restored'}")
+            # Only the archive direction is a reversible feed entry (the restore
+            # direction IS the revert). Lets a teammate's archive be undone.
+            if archive:
+                L.activity_add(c, env.m["firm_id"], env.m["user_id"], env.m["name"], "archive", "case", case_id,
+                               label=(case.get("title") or case.get("case_no") or f"Case #{case_id}"))
         return jsonify({"ok": True, "case": case_dict(fetch_case(case_id), True)})
 
     # ── parties ─────────────────────────────────────────────────────────────────────

@@ -1,5 +1,0 @@
-# /api/* is handled by the Netlify edge function (netlify/edge-functions/api-proxy.js),
-# which proxies to api.lexamplify.com AND strips the cookie Domain so auth works on
-# the netlify.app host. Only the SPA fallback lives here: serve index.html for
-# client-side routes so deep links (/vault, /court-resources, /editor) don't 404.
-/*   /index.html   200

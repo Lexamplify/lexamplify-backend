@@ -68,7 +68,7 @@ def search_kanoon_web(query: str, max_results: int = 2) -> list:
             KANOON_SEARCH_URL,
             params=params,
             headers=HEADERS,
-            timeout=12
+            timeout=20
         )
         response.raise_for_status()
         html = response.text

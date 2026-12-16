@@ -63,6 +63,51 @@ def _make_tool_call(name, arguments_dict):
     )
 
 
+import sqlite3
+
+import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _reset_global_sqlite_shim_before_real():
+    """Reset the process-global legacy_sqlite_shim before the module-scoped
+    `real` fixture builds its app.
+
+    legacy_sqlite_shim.install() monkeypatches `sqlite3.connect` process-wide
+    (so every raw `sqlite3.connect('instance/database.db')` is redirected to the
+    one consolidated DB file for the current app) and guards re-install behind a
+    module-level `_installed` flag. A prior test file — test_extract_continuation
+    via helpers_app.make_app — installs the shim pointed at ITS throwaway DB and
+    never resets it. The `real` fixture's create_app() then finds `_installed`
+    already True and SKIPS re-install, so in this module `instance/database.db`
+    stays redirected to the previous test's file (or, when its CWD no longer
+    matches a redirected path, bypasses the shim entirely). The simulate route's
+    `documents`-table lookup (SQLAlchemy, written to THIS app's consolidated DB)
+    then can't be found and the lookup aborts before its own-document fallback.
+
+    Dropping the shim's global state (and any cached app.db thread-local
+    connection) here — a module-scoped autouse fixture, which pytest sets up
+    before the module-scoped `real` fixture — lets create_app() install the shim
+    against this app's own DB, exactly as it does when this file runs in
+    isolation.
+    """
+    import app as app_module
+    import utils.legacy_sqlite_shim as shim
+
+    sqlite3.connect = shim._original_connect
+    shim._installed = False
+    shim._target_path = None
+
+    _local = getattr(app_module.db, "_local", None)
+    if _local is not None and getattr(_local, "c", None) is not None:
+        try:
+            _local.c.close()
+        except Exception:
+            pass
+        _local.c = None
+    yield
+
+
 def test_ai_simulate_and_chat_vault_reads_access_rules(real, monkeypatch):
     flask_app, app_module = real
     conn = app_module.db

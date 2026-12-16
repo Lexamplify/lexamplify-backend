@@ -27,11 +27,13 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'otp_test.db'}")
     monkeypatch.setenv("PHONE_OTP_REQUIRED", "true")
     monkeypatch.setenv("FRONTEND_URL", "https://app.lexamplify.in")
+    # Send the reset email synchronously in tests so the captured mail is readable
+    # right after the request (production sends it async to equalize timing).
+    monkeypatch.setenv("AUTH_EMAIL_ASYNC", "false")
 
     import app as app_module
     importlib.reload(app_module)
-    from tests.helpers_app import create_app_here
-    flask_app = create_app_here(app_module, monkeypatch)
+    flask_app = app_module.create_app()
     flask_app.config.update(TESTING=True)
 
     from utils.limiter import limiter
@@ -152,7 +154,9 @@ def test_legacy_signup_retired(client):
 def test_reset_link_is_single_use(client, monkeypatch):
     import routes.auth_routes as ar
     mails = []
-    monkeypatch.setattr(ar, "send_email", lambda to, subj, body: mails.append(body) or True)
+    # send_email's signature is send_email(to, subject, text, html=None, inline=None);
+    # capture the plain-text body (the arg that carries the resetToken link).
+    monkeypatch.setattr(ar, "send_email", lambda to, subj, body, *a, **k: mails.append(body) or True)
     assert _signup_with_otp(client, email="reset@example.com").status_code == 201
     client.post("/api/auth/forgot-password", json={"email": "reset@example.com"})
     token = mails[-1].split("resetToken=")[1].split()[0]
@@ -165,7 +169,9 @@ def test_reset_link_is_single_use(client, monkeypatch):
 def test_reset_link_ignores_attacker_origin(client, monkeypatch):
     import routes.auth_routes as ar
     mails = []
-    monkeypatch.setattr(ar, "send_email", lambda to, subj, body: mails.append(body) or True)
+    # send_email's signature is send_email(to, subject, text, html=None, inline=None);
+    # capture the plain-text body (the arg that carries the resetToken link).
+    monkeypatch.setattr(ar, "send_email", lambda to, subj, body, *a, **k: mails.append(body) or True)
     assert _signup_with_otp(client, email="victim@example.com").status_code == 201
     client.post("/api/auth/forgot-password", json={"email": "victim@example.com", "frontend_origin": "https://evil.example"})
     assert "evil.example" not in mails[-1]
@@ -176,3 +182,21 @@ def test_register_rejects_bad_email_and_oversize_password(client, monkeypatch):
     monkeypatch.setenv("PHONE_OTP_REQUIRED", "false")
     assert client.post("/api/auth/register", json={"name": "A", "email": "nope", "password": PASSWORD}).status_code == 400
     assert client.post("/api/auth/register", json={"name": "A", "email": "c@example.com", "password": "x" * 500}).status_code == 400
+
+
+def test_password_change_evicts_older_sessions(client):
+    """A2: a token issued BEFORE the user's password_changed_at is revoked, so a
+    password reset actually evicts live sessions (e.g. a compromised one)."""
+    import time as _t
+    assert _signup_with_otp(client, email="evict@example.com").status_code == 201
+    # The signup cookie is a live session.
+    assert client.get("/api/auth/me").status_code == 200
+    # Simulate a password change AFTER this token was issued.
+    from models.user import User
+    from database import db
+    with client.application.app_context():
+        u = User.query.filter_by(email="evict@example.com").first()
+        u.password_changed_at = int(_t.time()) + 1000
+        db.session.commit()
+    # The pre-change token must now be rejected.
+    assert client.get("/api/auth/me").status_code == 401

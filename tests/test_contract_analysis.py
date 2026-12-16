@@ -209,5 +209,9 @@ def test_uploads_are_checked_and_never_written_to_the_public_static_folder(world
 
 def test_oversized_text_is_refused_politely(world):
     _f, a, _b, _mp = world
+    # The analyzer's text cap was raised to ~2M chars (~1000 pages) on purpose,
+    # so the old payload no longer trips it. Pin it low (read per-request) so the
+    # refusal path is still exercised without a multi-MB body.
+    _mp.setenv("ANALYSIS_MAX_INPUT_CHARS", "400000")
     r = a.post("/api/contract/analyze", json={"text": "word " * 130000})
     assert r.status_code == 413 and r.get_json()["code"] == "TOO_LARGE"

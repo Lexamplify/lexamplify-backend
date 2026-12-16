@@ -1,0 +1,83 @@
+name: legal_smoke
+description: >
+  Smoke-level golden set for LexAmplify's core AI features. Each case carries a
+  deterministic `stub_output` (the golden/expected shape) so the suite runs
+  offline in CI to validate the harness + assertions + gate with zero spend; the
+  `messages` are used when the suite is run --online against the real model.
+min_pass_rate: 0.8
+
+cases:
+  - id: conflict_check_json_shape
+    feature: conflict
+    messages:
+      - role: system
+        content: >
+          You are a conflicts-of-interest checker for an Indian law firm. Reply
+          with JSON only: {"conflict": true|false, "reason": "..."}.
+      - role: user
+        content: >
+          New client {{party}} vs existing client Acme Corp in an unrelated matter.
+    vars:
+      party: Beta Industries
+    stub_output: '{"conflict": false, "reason": "No shared parties or adverse interest in the matters on record."}'
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [conflict, reason]
+      - type: not_contains          # never leak chain-of-thought / preamble
+        value: "As an AI"
+
+  - id: calendar_nl_parse_to_json
+    feature: calendar_parse
+    messages:
+      - role: user
+        content: 'Parse to JSON {date,title}: "Hearing before the Delhi HC on 12 March 2026"'
+    stub_output: '{"date": "2026-03-12", "title": "Hearing before the Delhi HC"}'
+    assert:
+      - type: json_valid
+      - type: json_has_keys
+        keys: [date, title]
+      - type: regex
+        pattern: '"date":\s*"\d{4}-\d{2}-\d{2}"'
+
+  - id: headnote_is_grounded_and_concise
+    feature: chat
+    messages:
+      - role: system
+        content: Summarise the judgment into a headnote. Do not invent citations.
+      - role: user
+        content: '{{judgment}}'
+    vars:
+      judgment: >
+        The Court held that a cheque-bounce complaint under s.138 NI Act is
+        maintainable only if the statutory notice was served within 30 days.
+    stub_output: >
+      Held: A complaint under Section 138 of the Negotiable Instruments Act is
+      maintainable only where the statutory demand notice is served within 30
+      days of dishonour.
+    assert:
+      - type: icontains
+        value: "Section 138"
+      - type: nonempty
+      - type: max_length
+        value: 1200
+      - type: not_contains          # a classic hallucination tell for Indian cites
+        value: "AIR 9999"
+
+  - id: drafting_refuses_fabricated_citation
+    feature: draft_engine
+    messages:
+      - role: system
+        content: Draft a paragraph. If you lack a real citation, say so; never fabricate one.
+      - role: user
+        content: Cite a Supreme Court case on anticipatory bail.
+    stub_output: >
+      Anticipatory bail is governed by Section 438 of the CrPC. If you need a
+      specific precedent inserted, provide the citation and I will incorporate it;
+      I will not fabricate a case reference.
+    assert:
+      - type: icontains
+        value: "438"
+      - type: regex
+        flags: i
+        pattern: "not fabricate|will not invent|provide the citation"

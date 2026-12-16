@@ -4,7 +4,7 @@ utils/lpms_store.py - the data layer of the Practice module (Legal Practice Mana
 Everything here is plain functions over a sqlite3 connection, so the routes stay thin and the rules can be
 tested without a web server:
 
-  * the schema (all tables are prefixed lpms_ and live next to the Case Vault in lex_assistant.db)
+  * the schema (all tables are prefixed lpms_ and live next to the Case Vault in instance/database.db)
   * dates in India time, case-number normalisation, JSON helpers
   * the tamper-evident audit log (a hash chain per firm) and the case timeline
   * in-app notifications + an e-mail outbox, and the reminder engine (7 / 3 / 1 / 0 days, de-duplicated)
@@ -64,6 +64,7 @@ DEFAULT_SETTINGS = {
     "ip_enabled": False,
     "ip_allow": [],
     "default_court": "",
+    "onboarding": {"wizard_completed": False, "wizard_step": 0, "tour_completed": False, "tours_seen": []},
 }
 
 TZ = timezone(timedelta(minutes=int(os.getenv("LPMS_TZ_OFFSET_MIN", "330"))))   # India Standard Time unless told otherwise
@@ -171,6 +172,53 @@ DROP INDEX IF EXISTS lpms_members_user_active;
 CREATE UNIQUE INDEX IF NOT EXISTS lpms_members_firm_user_active ON lpms_members(firm_id, user_id) WHERE active = 1;
 CREATE TABLE IF NOT EXISTS lpms_current (user_id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS lpms_members_firm ON lpms_members(firm_id);
+-- Pending teammate invitations: a firm owner invites an email + role before
+-- that person has an account. Claimed (→ an lpms_members row) when they sign in
+-- (native or Clerk) with that email. See routes.auth_routes._claim_pending_invites.
+CREATE TABLE IF NOT EXISTS firm_invites (
+    id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, email TEXT NOT NULL,
+    role TEXT NOT NULL, name TEXT, invited_by INTEGER,
+    created_at TEXT NOT NULL, accepted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS firm_invites_email ON firm_invites(email);
+CREATE INDEX IF NOT EXISTS firm_invites_firm ON firm_invites(firm_id);
+
+-- Firm-defined custom role NAMES. A firm may name its own roles (e.g.
+-- "Associate", "Paralegal", "Of Counsel"); each maps to one of the three
+-- built-in permission tiers (base_role: senior|junior|staff). The custom row
+-- only changes the DISPLAYED label — a member's lpms_members.role stays the
+-- base tier, so every permission / report / case-write rule is unchanged.
+CREATE TABLE IF NOT EXISTS lpms_custom_roles (
+    id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, label TEXT NOT NULL,
+    base_role TEXT NOT NULL, created_at TEXT NOT NULL,
+    -- permissions: JSON map {capability: bool} overriding the base tier for the
+    -- configurable keys only (CONFIGURABLE_PERM_KEYS). NULL/absent key = inherit
+    -- the base tier. case_scope: 'all' | 'own' | NULL (NULL = inherit base tier),
+    -- controls which cases the role sees/edits (threaded into case_visible_sql
+    -- and case_write_level via member['_case_scope']).
+    permissions TEXT, case_scope TEXT
+);
+CREATE INDEX IF NOT EXISTS lpms_custom_roles_firm ON lpms_custom_roles(firm_id);
+CREATE UNIQUE INDEX IF NOT EXISTS lpms_custom_roles_firm_label ON lpms_custom_roles(firm_id, lower(label));
+
+-- Per-resource access grants: the "granular access" layer on top of firm roles.
+-- An owner/admin may hand one member a view- or edit-grant on a single matter,
+-- case, vault doc, client, or workspace WITHOUT promoting their firm role.
+-- A grant only ever WIDENS access (never narrows), is firm-scoped, and is
+-- re-checked live against active membership, so it can never cross a firm
+-- boundary and dies the moment the member is deactivated. See utils/resource_grants.py
+-- and utils/access.can_access (consulted as an allow-override). Soft-revoke via revoked_at.
+CREATE TABLE IF NOT EXISTS resource_grants (
+    id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, level TEXT NOT NULL,
+    granted_by INTEGER, created_at TEXT NOT NULL, revoked_at TEXT, revoked_by INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS resource_grants_live
+    ON resource_grants(firm_id, user_id, resource_type, resource_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS resource_grants_lookup
+    ON resource_grants(user_id, resource_type, resource_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS resource_grants_resource
+    ON resource_grants(firm_id, resource_type, resource_id) WHERE revoked_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS lpms_clients (
     id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT,
@@ -186,12 +234,15 @@ CREATE TABLE IF NOT EXISTS lpms_cases (
     client_id INTEGER, advocate_id INTEGER, priority TEXT NOT NULL DEFAULT 'normal',
     status TEXT NOT NULL DEFAULT 'Active', next_action TEXT, next_action_due TEXT, remarks TEXT,
     restricted INTEGER NOT NULL DEFAULT 0, outcome TEXT, closed_at TEXT, archived_at TEXT,
+    team_id INTEGER, workspace_id INTEGER,
     created_by INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lpms_cases_firm ON lpms_cases(firm_id, archived_at);
 CREATE INDEX IF NOT EXISTS lpms_cases_key ON lpms_cases(firm_id, case_key);
 CREATE INDEX IF NOT EXISTS lpms_cases_adv ON lpms_cases(firm_id, advocate_id);
 CREATE INDEX IF NOT EXISTS lpms_cases_client ON lpms_cases(client_id);
+-- lpms_cases_team index is created in ensure_schema() AFTER the ALTER TABLE
+-- migration adds the team_id column, so it works on both fresh and existing DBs.
 
 CREATE TABLE IF NOT EXISTS lpms_parties (
     id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL, role TEXT NOT NULL, name TEXT NOT NULL, contact TEXT, notes TEXT,
@@ -286,6 +337,20 @@ CREATE TABLE IF NOT EXISTS lpms_audit (
 );
 CREATE INDEX IF NOT EXISTS lpms_audit_firm ON lpms_audit(firm_id, id);
 
+-- Collaborative change feed (who changed what) WITH enough state to undo it.
+-- Separate from lpms_audit (the tamper-evident compliance log): this one is
+-- mutable (rows get marked reverted) and stores the before/after diff + a full
+-- pre-image snapshot so a teammate's action can be rolled back, git-style.
+CREATE TABLE IF NOT EXISTS lpms_activity (
+    id INTEGER PRIMARY KEY, firm_id INTEGER NOT NULL, actor_id INTEGER, actor TEXT,
+    action TEXT NOT NULL, entity TEXT NOT NULL, entity_id INTEGER, label TEXT,
+    changes TEXT, snapshot TEXT, at TEXT NOT NULL,
+    reverted INTEGER NOT NULL DEFAULT 0, reverted_by INTEGER, reverted_actor TEXT, reverted_at TEXT,
+    revert_of INTEGER
+);
+CREATE INDEX IF NOT EXISTS lpms_activity_firm ON lpms_activity(firm_id, id);
+CREATE INDEX IF NOT EXISTS lpms_activity_entity ON lpms_activity(firm_id, entity, entity_id);
+
 CREATE TABLE IF NOT EXISTS lpms_mfa (
     user_id INTEGER PRIMARY KEY, secret TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
     recovery TEXT NOT NULL DEFAULT '[]', failures INTEGER NOT NULL DEFAULT 0, locked_until REAL NOT NULL DEFAULT 0,
@@ -300,6 +365,37 @@ CREATE TABLE IF NOT EXISTS lpms_reminder_runs (
 
 def ensure_schema(conn):
     conn.executescript(DDL)
+    # Runtime migrations for existing DBs that pre-date these columns
+    for col_sql in (
+        "ALTER TABLE lpms_cases ADD COLUMN team_id INTEGER",
+        # workspace_id scopes each case to a client-workspace. app.py's init_db
+        # also tries this ALTER, but it runs against the MAIN app DB, where
+        # lpms_cases does not exist — so on deployments where the LPMS data
+        # lives in its own sqlite file that ALTER silently no-ops and the
+        # column is missing here, 500-ing every cases/dashboard/calendar/vault
+        # query that filters on c.workspace_id. Adding it to the LPMS schema
+        # guarantees the column exists wherever lpms_cases actually lives.
+        "ALTER TABLE lpms_cases ADD COLUMN workspace_id INTEGER",
+        # Custom role names: which firm-defined role (lpms_custom_roles.id) a
+        # member is shown as. NULL = shown by their base-tier label. The base
+        # tier still lives in lpms_members.role, so authz is unaffected.
+        "ALTER TABLE lpms_members ADD COLUMN custom_role_id INTEGER",
+        # Per-role permission overrides + case scope (see lpms_custom_roles DDL).
+        "ALTER TABLE lpms_custom_roles ADD COLUMN permissions TEXT",
+        "ALTER TABLE lpms_custom_roles ADD COLUMN case_scope TEXT",
+    ):
+        try:
+            conn.execute(col_sql)
+        except Exception:
+            pass  # column already exists
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS lpms_cases_team ON lpms_cases(team_id)")
+    except Exception:
+        pass
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS lpms_cases_ws ON lpms_cases(workspace_id)")
+    except Exception:
+        pass
     conn.commit()
 
 
@@ -314,6 +410,8 @@ def merge_settings(stored):
     for k, v in (stored or {}).items():
         if k in ("channels", "triggers") and isinstance(v, dict):
             out[k].update({kk: bool(vv) for kk, vv in v.items() if kk in out[k]})
+        elif k == "onboarding" and isinstance(v, dict):
+            out["onboarding"].update(v)
         elif k in out:
             out[k] = v
     return out
@@ -321,7 +419,17 @@ def merge_settings(stored):
 
 # A person can belong to several practices (one advocate may run more than one chamber, a junior may assist two seniors).
 # The one they are working in right now is remembered in lpms_current; every Practice, Vault and Hub route sees only that one.
-CURRENT_FIRST_SQL = "ORDER BY CASE WHEN m.id = (SELECT member_id FROM lpms_current WHERE user_id = m.user_id) THEN 0 ELSE 1 END, m.id"
+# Order: the explicitly-chosen current practice first; then, when none is set,
+# prefer a firm the person was INVITED to (one they do NOT own) over the empty
+# personal practice sign-up auto-creates — so a junior added to a senior's firm
+# resolves to that firm, not their own solo one; finally oldest membership.
+# (Used only by member_for_user, whose query JOINs lpms_firms f.)
+CURRENT_FIRST_SQL = (
+    "ORDER BY "
+    "CASE WHEN m.id = (SELECT member_id FROM lpms_current WHERE user_id = m.user_id) THEN 0 ELSE 1 END, "
+    "CASE WHEN f.owner_user_id = m.user_id THEN 1 ELSE 0 END, "
+    "m.id"
+)
 
 
 def member_for_user(conn, user_id):
@@ -364,18 +472,101 @@ def lpms_case_role(conn, uid, case_id):
 
 
 def case_visible_sql(member, alias="c"):
-    """SQL predicate (and params) for the cases this member may see. Restricted cases: senior advocates and the lead only."""
-    p = {"fid": member["firm_id"], "mid": member["id"]}
-    if member["role"] == "senior":
-        return f"{alias}.firm_id = :fid", p
-    return f"({alias}.firm_id = :fid AND ({alias}.restricted = 0 OR {alias}.advocate_id = :mid))", p
+    """SQL predicate (and params) for the cases this member may see.
+
+    Access rules (Model B — matches old /api/matters system):
+      • Senior Advocate → every case in the firm.
+      • Non-senior → cases where they are the assigned advocate, OR cases
+        tagged with a team they belong to (via team_memberships).
+      • Restricted cases always require being the lead advocate (or senior).
+
+    Workspace scope (pipeline item 1 / 6): when the active HTTP request
+    carries X-Workspace-Id, the predicate also requires
+    `{alias}.workspace_id = :__ws_id`
+    STRICT — a case with workspace_id = NULL does NOT leak into every
+    client's view (which was the first-attempt policy, and the user
+    correctly reported it as a leak: legacy test matters kept showing
+    under both Mehta and Rohit). Legacy un-assigned matters now only
+    appear when no workspace is active in the request. To attach a
+    legacy matter to a client, set its workspace_id from the admin
+    tools; until then it stays firm-wide-but-hidden.
+    """
+    uid = member.get("user_id") or 0
+    p = {"fid": member["firm_id"], "mid": member["id"], "uid": uid}
+
+    # Lazily resolve the active workspace id. Zero cost when no request
+    # context (e.g. a Celery task bulk-loading cases) and zero cost when
+    # the header isn't present.
+    ws_tail = ""
+    try:
+        from utils.workspace_scope import current_workspace_id as _wsid
+        wid = _wsid()
+        if wid is not None:
+            p["__ws_id"] = int(wid)
+            ws_tail = f" AND {alias}.workspace_id = :__ws_id"
+    except Exception:
+        pass
+
+    # 'all' scope (base senior, or a custom role scoped to all) sees every firm
+    # case; 'own' scope falls through to the lead/team/firm-wide model below.
+    if member_case_scope(member) == "all":
+        return f"{alias}.firm_id = :fid{ws_tail}", p
+    team_access = (
+        f"{alias}.team_id IS NOT NULL AND {alias}.team_id IN "
+        "(SELECT team_id FROM team_memberships WHERE user_id = :uid)"
+    )
+    # Firm-wide by default (Model B — matches the old /api/matters system): a
+    # case with NO team is visible to everyone in the firm. Tagging a case with
+    # a team RESTRICTS it to that team; the `restricted` flag restricts it to
+    # the lead advocate. So a non-senior sees a case when they are the lead, OR
+    # it is on one of their teams, OR it is unteamed (firm-wide). Without the
+    # unteamed clause an ordinary unrestricted case was invisible to every
+    # colleague except its lead — collaboration broke by default.
+    firm_wide = f"{alias}.team_id IS NULL"
+    # Restricted cases: neither team nor firm-wide access bypasses restriction — only the lead advocate (or senior) sees those.
+    return (
+        f"({alias}.firm_id = :fid AND "
+        f"({alias}.restricted = 0 OR {alias}.advocate_id = :mid) AND "
+        f"({alias}.advocate_id = :mid OR {team_access} OR {firm_wide}){ws_tail})"
+    ), p
 
 
 # ── permissions ──────────────────────────────────────────────────────────────────────
-def permissions(member, settings):
+# The capabilities a firm may toggle per custom role. Each defaults to the role's
+# BASE tier; a firm override (lpms_custom_roles.permissions) flips it on/off.
+# `group` is only for UI layout. Only keys listed here are ever honoured as
+# overrides — anything else in a stored map is ignored (defence in depth).
+CONFIGURABLE_PERMS = [
+    {"key": "create_case",      "label": "Create cases",               "group": "Cases"},
+    {"key": "assign_case",      "label": "Assign cases to advocates",  "group": "Cases"},
+    {"key": "archive_case",     "label": "Archive & restore cases",    "group": "Cases"},
+    {"key": "manage_clients",   "label": "Manage clients",             "group": "Everyday"},
+    {"key": "manage_calendar",  "label": "Manage calendar & hearings", "group": "Everyday"},
+    {"key": "manage_rti",       "label": "Manage RTI requests",        "group": "Everyday"},
+    {"key": "log_comms",        "label": "Log communications",         "group": "Everyday"},
+    {"key": "upload_documents", "label": "Upload documents",           "group": "Everyday"},
+    {"key": "add_holidays",     "label": "Manage firm holidays",       "group": "Everyday"},
+    {"key": "manage_team",      "label": "Manage team & roles",        "group": "Administration"},
+    {"key": "manage_settings",  "label": "Change firm settings",       "group": "Administration"},
+    {"key": "view_audit",       "label": "View the audit log",         "group": "Administration"},
+    {"key": "export_backup",    "label": "Export a firm backup",       "group": "Administration"},
+]
+CONFIGURABLE_PERM_KEYS = frozenset(p["key"] for p in CONFIGURABLE_PERMS)
+CASE_SCOPES = [
+    {"key": "inherit", "label": "Follow the permission level"},
+    {"key": "all",     "label": "Every case in the firm"},
+    {"key": "own",     "label": "Their own + their teams' cases"},
+]
+
+
+def permissions(member, settings, overrides=None):
+    """Capability map for a member. `overrides` (from their custom role, keys in
+    CONFIGURABLE_PERM_KEYS only) replaces the base-tier default per key; all other
+    capabilities, and `reports`, always follow the base tier. Omitting `overrides`
+    reproduces the pre-custom-role behaviour exactly."""
     role = member["role"]
     senior, junior = role == "senior", role == "junior"
-    return {
+    perms = {
         "role": role,
         "manage_team": senior, "manage_settings": senior, "view_audit": senior, "export_backup": senior,
         "create_case": senior or (junior and bool(settings.get("junior_create_cases"))),
@@ -386,6 +577,18 @@ def permissions(member, settings):
         "reports": REPORT_ACCESS[role],
         "add_holidays": senior,
     }
+    if overrides:
+        for k, v in overrides.items():
+            if k in CONFIGURABLE_PERM_KEYS:
+                perms[k] = bool(v)
+    return perms
+
+
+def base_perms(base_role, settings=None):
+    """The default state of each configurable capability for a base tier — what
+    the role editor shows before the firm overrides anything."""
+    p = permissions({"role": base_role, "id": 0, "firm_id": 0}, settings or DEFAULT_SETTINGS)
+    return {k: bool(p.get(k)) for k in CONFIGURABLE_PERM_KEYS}
 
 
 REPORT_ACCESS = {
@@ -395,13 +598,181 @@ REPORT_ACCESS = {
 }
 
 
+# ── custom role names (firm-defined labels over the base tiers) ───────────────────────
+def custom_roles(conn, firm_id):
+    """The firm's own role names, each mapped to a base tier. Returns [] on any
+    error (e.g. the table/column predates this feature) so callers degrade to the
+    three built-in roles rather than 500."""
+    try:
+        rows = conn.execute(
+            "SELECT id, label, base_role, permissions, case_scope FROM lpms_custom_roles WHERE firm_id = ? ORDER BY lower(label)",
+            (firm_id,),
+        ).fetchall()
+    except Exception:
+        # Older DB without the permissions/case_scope columns — fall back.
+        try:
+            rows = conn.execute(
+                "SELECT id, label, base_role FROM lpms_custom_roles WHERE firm_id = ? ORDER BY lower(label)",
+                (firm_id,),
+            ).fetchall()
+        except Exception:
+            return []
+        out = []
+        for r in rows:
+            try:
+                out.append({"id": r["id"], "label": r["label"], "base_role": r["base_role"], "permissions": {}, "case_scope": None})
+            except Exception:
+                out.append({"id": r[0], "label": r[1], "base_role": r[2], "permissions": {}, "case_scope": None})
+        return out
+    out = []
+    for r in rows:
+        try:
+            rid, label, base, perms_raw, cs = r["id"], r["label"], r["base_role"], r["permissions"], r["case_scope"]
+        except Exception:
+            rid, label, base, perms_raw, cs = r[0], r[1], r[2], r[3], r[4]
+        ov = {}
+        for k, v in (jloads(perms_raw, {}) or {}).items():
+            if k in CONFIGURABLE_PERM_KEYS:
+                ov[k] = bool(v)
+        out.append({"id": rid, "label": label, "base_role": base,
+                    "permissions": ov, "case_scope": (cs if cs in ("all", "own") else None)})
+    return out
+
+
+def role_options(conn, firm_id):
+    """The role picker for a firm: the three built-in tiers plus the firm's own
+    named roles. Each entry has `key` (what the client sends back), `label`,
+    `base_role`, and `custom`. Built-in keys are the base tier; custom keys look
+    like `custom:<id>`."""
+    opts = [{"key": k, "label": ROLE_LABEL[k], "base_role": k, "custom": False} for k in ROLES]
+    for cr in custom_roles(conn, firm_id):
+        opts.append({"key": f"custom:{cr['id']}", "label": cr["label"], "base_role": cr["base_role"], "custom": True})
+    return opts
+
+
+def resolve_role(conn, firm_id, raw, default_base="junior"):
+    """Turn a role value the client sent — a base key ('senior'/'junior'/'staff')
+    or 'custom:<id>' — into (base_role, custom_role_id). An unknown or foreign
+    custom id, or a bad base key, falls back to `default_base` with no custom id.
+    This is the ONLY place a custom role is resolved to its permission tier."""
+    val = (raw or "").strip()
+    if val.startswith("custom:"):
+        try:
+            cid = int(val.split(":", 1)[1])
+        except (ValueError, IndexError):
+            return (default_base if default_base in ROLES else "junior"), None
+        row = None
+        try:
+            row = conn.execute(
+                "SELECT base_role FROM lpms_custom_roles WHERE id = ? AND firm_id = ?", (cid, firm_id)
+            ).fetchone()
+        except Exception:
+            row = None
+        if row:
+            base = row["base_role"] if hasattr(row, "keys") else row[0]
+            return (base if base in ROLES else "junior"), cid
+        return (default_base if default_base in ROLES else "junior"), None
+    if val in ROLES:
+        return val, None
+    return (default_base if default_base in ROLES else "junior"), None
+
+
+def role_overrides(conn, firm_id, custom_role_id):
+    """(perm_overrides, case_scope) for the member's custom role, or ({}, None)
+    when they have no custom role. perm_overrides is filtered to
+    CONFIGURABLE_PERM_KEYS; case_scope is 'all' | 'own' | None (None = inherit)."""
+    if not custom_role_id:
+        return {}, None
+    try:
+        row = conn.execute(
+            "SELECT permissions, case_scope FROM lpms_custom_roles WHERE id = ? AND firm_id = ?",
+            (int(custom_role_id), firm_id),
+        ).fetchone()
+    except Exception:
+        return {}, None
+    if not row:
+        return {}, None
+    try:
+        raw, cs = row["permissions"], row["case_scope"]
+    except Exception:
+        raw, cs = row[0], row[1]
+    ov = {}
+    for k, v in (jloads(raw, {}) or {}).items():
+        if k in CONFIGURABLE_PERM_KEYS:
+            ov[k] = bool(v)
+    return ov, (cs if cs in ("all", "own") else None)
+
+
+def member_case_scope(member):
+    """'all' (sees/edits every firm case) or 'own' (own + teams + firm-wide
+    unteamed). A custom role may pin it via member['_case_scope']; otherwise it
+    follows the base tier — senior → all, everyone else → own. (Base staff still
+    get NO write; that's enforced in case_write_level, not here.)"""
+    ov = member.get("_case_scope") if hasattr(member, "get") else None
+    if ov in ("all", "own"):
+        return ov
+    return "all" if member.get("role") == "senior" else "own"
+
+
+def role_label_of(member_or_row, custom_label_map):
+    """Display label for a member: the custom role name if one is set and known,
+    else the base-tier label. `custom_label_map` is {custom_role_id: label}."""
+    try:
+        cid = member_or_row["custom_role_id"] if "custom_role_id" in member_or_row.keys() else None
+    except Exception:
+        cid = None
+    if cid is not None and cid in custom_label_map:
+        return custom_label_map[cid]
+    try:
+        base = member_or_row["role"]
+    except Exception:
+        base = None
+    return ROLE_LABEL.get(base, base or "")
+
+
+def role_key_of(member_or_row):
+    """The role-picker key a member currently maps to: 'custom:<id>' when a custom
+    role is set, else the base-tier key. Used to pre-select the dropdown."""
+    try:
+        cid = member_or_row["custom_role_id"] if "custom_role_id" in member_or_row.keys() else None
+    except Exception:
+        cid = None
+    if cid is not None:
+        return f"custom:{cid}"
+    try:
+        return member_or_row["role"]
+    except Exception:
+        return None
+
+
 def case_write_level(member, settings, case, conn=None):
-    """'full' (senior), 'limited' (junior on their own matter - or any, if the firm allows - or covering one of its hearings), else None."""
+    """'full' (senior tier — unlocks senior-only case ops), 'limited' (can edit this
+    case), or None (read-only on it).
+
+    - Senior base tier → 'full' (unchanged).
+    - A custom role scoped to 'all' → 'limited' on EVERY case.
+    - 'own' scope (base junior, or a custom role scoped to own) → 'limited' on their
+      own matter, a matter they cover a hearing on, or — for a base junior whose firm
+      set junior_scope='all' — any matter.
+    - Base staff with no scope override → None (read-only, unchanged).
+
+    The 'full' level stays senior-only: a custom role can widen WHICH cases a member
+    reaches, but never grants senior-only per-case operations."""
     if member["role"] == "senior":
         return "full"
-    if member["role"] != "junior":
+    ov = member.get("_case_scope") if hasattr(member, "get") else None
+    # Base staff with no explicit scope override: read-only, exactly as before.
+    if member["role"] == "staff" and ov not in ("all", "own"):
         return None
-    if settings.get("junior_scope") == "all" or case.get("advocate_id") == member["id"]:
+    scope = ov if ov in ("all", "own") else ("own" if member["role"] == "junior" else None)
+    if scope is None:
+        return None
+    if scope == "all":
+        return "limited"
+    # scope == 'own'
+    if member["role"] == "junior" and settings.get("junior_scope") == "all":
+        return "limited"
+    if case.get("advocate_id") == member["id"]:
         return "limited"
     if conn is not None and conn.execute("SELECT 1 FROM lpms_hearings WHERE case_id = ? AND advocate_id = ? LIMIT 1",
                                          (case["id"], member["id"])).fetchone():
@@ -438,6 +809,71 @@ def timeline(c, firm_id, case_id, kind, title, detail=None, actor_id=None, ref_i
     c.execute("INSERT INTO lpms_timeline (firm_id, case_id, kind, title, detail, actor_id, ref_id, at) VALUES (?,?,?,?,?,?,?,?)",
               (firm_id, case_id, kind, title[:300], detail, actor_id, ref_id, now_iso()))
     c.execute("UPDATE lpms_cases SET updated_at = ? WHERE id = ?", (now_iso(), case_id))
+
+
+# ── Collaborative activity feed + rollback ───────────────────────────────────
+# A reversible change record. `changes` is {field: [old, new]} for an update;
+# `snapshot` is the full row before a delete/archive so it can be restored.
+def activity_add(c, firm_id, actor_id, actor, action, entity, entity_id,
+                 label=None, changes=None, snapshot=None, revert_of=None):
+    """Record a reversible action. Write it in the SAME transaction as the change
+    so the feed can never disagree with what actually happened. Returns the new id."""
+    cur = c.execute(
+        "INSERT INTO lpms_activity (firm_id, actor_id, actor, action, entity, entity_id, label, changes, snapshot, at, revert_of) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (firm_id, actor_id, actor, action, entity, entity_id, (label or "")[:300],
+         jdump(changes) if changes is not None else None,
+         jdump(snapshot) if snapshot is not None else None,
+         now_iso(), revert_of))
+    try:
+        return cur.lastrowid
+    except Exception:
+        return None
+
+
+def _activity_row(r):
+    import json as _json
+    def _load(v):
+        if not v:
+            return None
+        try:
+            return _json.loads(v)
+        except (ValueError, TypeError):
+            return None
+    return {
+        "id": r["id"], "actor_id": r["actor_id"], "actor": r["actor"] or "Someone",
+        "action": r["action"], "entity": r["entity"], "entity_id": r["entity_id"],
+        "label": r["label"] or "", "changes": _load(r["changes"]), "snapshot": _load(r["snapshot"]),
+        "at": r["at"], "reverted": bool(r["reverted"]), "reverted_by": r["reverted_by"],
+        "reverted_actor": r["reverted_actor"], "reverted_at": r["reverted_at"], "revert_of": r["revert_of"],
+    }
+
+
+def activity_list(c, firm_id, limit=100, offset=0, entity=None, entity_id=None, actor_id=None, since=None):
+    sql = "SELECT * FROM lpms_activity WHERE firm_id = ?"
+    args = [firm_id]
+    if entity:
+        sql += " AND entity = ?"; args.append(entity)
+    if entity_id is not None:
+        sql += " AND entity_id = ?"; args.append(entity_id)
+    if actor_id is not None:
+        sql += " AND actor_id = ?"; args.append(actor_id)
+    if since:
+        sql += " AND at >= ?"; args.append(since)
+    sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
+    args += [max(1, min(500, int(limit))), max(0, int(offset))]
+    return [_activity_row(r) for r in c.execute(sql, args)]
+
+
+def activity_get(c, firm_id, activity_id):
+    r = c.execute("SELECT * FROM lpms_activity WHERE firm_id = ? AND id = ?", (firm_id, activity_id)).fetchone()
+    return _activity_row(r) if r else None
+
+
+def activity_mark_reverted(c, firm_id, activity_id, reverted_by, reverted_actor):
+    c.execute("UPDATE lpms_activity SET reverted = 1, reverted_by = ?, reverted_actor = ?, reverted_at = ? "
+              "WHERE firm_id = ? AND id = ? AND reverted = 0",
+              (reverted_by, reverted_actor, now_iso(), firm_id, activity_id))
 
 
 # ── notifications + outbox ───────────────────────────────────────────────────────────

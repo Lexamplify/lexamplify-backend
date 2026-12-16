@@ -21,12 +21,28 @@ const API_ORIGIN = (() => {
 })();
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const AUTH_PATHS_EXCLUDED_FROM_REFRESH = ['/api/auth/login', '/api/auth/refresh', '/api/auth/register'];
+// /api/auth/me is excluded too: AuthContext.refreshSession does its own cookie
+// probe + cold-start retry on it, and letting the patch also refresh-and-replay
+// on its 401 collided with that (aborted request -> infinite "Opening…" splash).
+const AUTH_PATHS_EXCLUDED_FROM_REFRESH = ['/api/auth/login', '/api/auth/refresh', '/api/auth/register', '/api/auth/me'];
 
 function getCsrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)csrf_access_token=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : null;
 }
+
+// The /api/auth/refresh endpoint is protected by the REFRESH token's CSRF claim,
+// which mirrors the (readable) csrf_refresh_token cookie — NOT csrf_access_token.
+// Sending the access CSRF there always failed the double-submit check ("CSRF
+// double submit tokens do not match"), so the silent refresh never worked:
+// every session died at the 1h access-token expiry and "Remember me" (the 30-day
+// refresh cookie) was defeated. The refresh endpoint must get THIS token.
+function getRefreshCsrfToken() {
+  const match = document.cookie.match(/(?:^|;\s*)csrf_refresh_token=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+const REFRESH_PATH = '/api/auth/refresh';
 
 function isBackendRequest(url) {
   if (!API_ORIGIN) return false;
@@ -48,11 +64,21 @@ function pathOf(url) {
 const nativeFetch = window.fetch.bind(window);
 let refreshInFlight = null;
 
-function buildAuthedInit(init, method) {
+import { readCurrentWorkspaceId } from '../stores/useWorkspaceStore.js';
+
+function buildAuthedInit(init, method, path) {
   const headers = new Headers(init.headers || {});
   if (MUTATING_METHODS.has(method)) {
-    const csrf = getCsrfToken();
+    // The refresh endpoint validates against the refresh token's CSRF; every
+    // other mutating route validates against the access token's.
+    const csrf = path === REFRESH_PATH ? getRefreshCsrfToken() : getCsrfToken();
     if (csrf) headers.set('X-CSRF-TOKEN', csrf);
+  }
+  // Workspace scoping — every backend request carries the current
+  // workspace id. The backend ignores it on allowlisted routes.
+  if (!headers.has('X-Workspace-Id')) {
+    const wid = readCurrentWorkspaceId();
+    if (wid != null) headers.set('X-Workspace-Id', String(wid));
   }
   return { ...init, credentials: 'include', headers };
 }
@@ -64,7 +90,7 @@ async function silentRefresh() {
       credentials: 'include',
       headers: (() => {
         const h = new Headers();
-        const csrf = getCsrfToken();
+        const csrf = getRefreshCsrfToken();
         if (csrf) h.set('X-CSRF-TOKEN', csrf);
         return h;
       })(),
@@ -76,14 +102,28 @@ async function silentRefresh() {
 
 window.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input.url;
+  const path = pathOf(url);
 
-  if (!isBackendRequest(url)) return nativeFetch(input, init);
+  // Only OUR backend's /api/* calls get the auth cookie + X-Workspace-Id /
+  // X-CSRF-TOKEN. Never attach them to cross-origin or non-/api requests —
+  // e.g. Clerk at clerk.lexamplify.com/v1/*, whose CORS rejects those headers.
+  if (!isBackendRequest(url) || !path.startsWith('/api/')) return nativeFetch(input, init);
 
   const method = (init.method || 'GET').toUpperCase();
-  const path = pathOf(url);
-  const authedInit = buildAuthedInit(init, method);
+  const authedInit = buildAuthedInit(init, method, path);
 
   const response = await nativeFetch(input, authedInit);
+
+  // Plan enforcement: the backend returns 402 with {code:'plan_limit', plan_limit:{…}}
+  // when a tier cap is hit. Surface it app-wide so an upgrade prompt can show,
+  // then hand the untouched response back to the caller (we read a clone).
+  if (response.status === 402) {
+    response.clone().json().then((body) => {
+      if (body && body.code === 'plan_limit') {
+        try { window.dispatchEvent(new CustomEvent('lx:plan-limit', { detail: body.plan_limit || body })); } catch { /* ignore */ }
+      }
+    }).catch(() => { /* non-JSON 402 — ignore */ });
+  }
 
   const isAuthRoute = AUTH_PATHS_EXCLUDED_FROM_REFRESH.some((p) => path.startsWith(p));
   if (response.status !== 401 || isAuthRoute) return response;
@@ -98,7 +138,7 @@ window.fetch = async (input, init = {}) => {
     return response;
   }
 
-  return nativeFetch(input, buildAuthedInit(init, method));
+  return nativeFetch(input, buildAuthedInit(init, method, path));
 };
 
 export {};
