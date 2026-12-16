@@ -449,7 +449,7 @@ def _finalize_success(data) -> bool:
 
 
 # ── callbacks ────────────────────────────────────────────────────────────────
-@subscription_bp.route("/api/subscription/callback/success", methods=["POST", "GET"])
+@subscription_bp.route("/api/subscription/callback/success", methods=["POST"])
 def callback_success():
     payu = get_payu_service()
     data = request.form.to_dict() if request.form else request.args.to_dict()
