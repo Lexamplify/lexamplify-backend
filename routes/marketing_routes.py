@@ -17,8 +17,6 @@ Storage is utils.marketing_store (lex_assistant.db). Nothing here ever
 writes an email body; only metadata + engagement signals.
 """
 import os
-import csv
-import io
 import json
 import hmac
 import base64
@@ -473,21 +471,6 @@ def lead_detail(lead_id):
 
 
 # ── Admin: add / import leads ───────────────────────────────────────────────
-def _parse_csv(text):
-    """Parse pasted CSV with a header row. Recognized columns (case-
-    insensitive): email, name, firm, phone, segment, source. Unknown columns
-    are ignored; 'email' is required per row."""
-    out = []
-    reader = csv.DictReader(io.StringIO(text))
-    for raw in reader:
-        if not raw:
-            continue
-        rec = { (k or "").strip().lower(): (v or "").strip() for k, v in raw.items() if k }
-        if rec.get("email"):
-            out.append(rec)
-    return out
-
-
 @marketing_bp.route("/api/admin/marketing/leads", methods=["POST"])
 @admin_required
 def add_leads():
@@ -501,7 +484,7 @@ def add_leads():
     if isinstance(data, list):
         records = data
     elif data.get("csv"):
-        records = _parse_csv(data["csv"])
+        records = store.parse_csv(data["csv"])
     elif isinstance(data.get("leads"), list):
         records = data["leads"]
     elif data.get("email"):
@@ -510,86 +493,38 @@ def add_leads():
     if not records:
         return jsonify({"error": True, "message": "No leads provided. Send a JSON array, a {csv} string, or a single lead object."}), 400
 
-    added, skipped, errors = [], [], []
+    # One source of truth for the insert/dedup logic: utils.marketing_store.
+    # import_records (shared with the `flask marketing-import-csv` CLI).
     conn = store._conn()
     try:
-        for rec in records:
-            name = (rec.get("name") or "").strip() or None
-            firm = (rec.get("firm") or "").strip() or None
-            role = (rec.get("role") or "").strip() or None
-            tier = (rec.get("tier") or "").strip() or None
-            segment = _norm_segment(rec.get("segment"))
-
-            # Resolve organization: explicit org_id, else org/firm name (created
-            # if new). A lead is a person; the org groups people.
-            org_id = None
-            if str(rec.get("org_id") or "").isdigit():
-                org_id = int(rec["org_id"])
-            else:
-                org_name = (rec.get("org") or firm or "").strip()
-                if org_name:
-                    org_id = store.find_or_create_org(conn, org_name, segment, "firm")
-
-            email = _norm_email(rec.get("email"))
-            has_email = bool(email) and "@" in email and not store.is_surrogate_email(email)
-
-            if has_email:
-                existing = conn.execute("SELECT id FROM marketing_leads WHERE email = ?", (email,)).fetchone()
-                if existing:
-                    skipped.append(email)
-                    continue
-                store_email, has_real = email, 1
-            else:
-                # Email-less person (LinkedIn/phone-only). Dedup on name+org so a
-                # re-import doesn't duplicate the same person; otherwise mint a
-                # unique surrogate so the NOT NULL UNIQUE email column is satisfied.
-                if not name:
-                    errors.append({"email": rec.get("email"), "reason": "no email and no name"})
-                    continue
-                if org_id is None:
-                    dup = conn.execute(
-                        "SELECT id FROM marketing_leads WHERE has_real_email = 0 "
-                        "AND lower(trim(name)) = ? AND org_id IS NULL",
-                        (name.strip().lower(),),
-                    ).fetchone()
-                else:
-                    dup = conn.execute(
-                        "SELECT id FROM marketing_leads WHERE has_real_email = 0 "
-                        "AND lower(trim(name)) = ? AND org_id = ?",
-                        (name.strip().lower(), org_id),
-                    ).fetchone()
-                if dup:
-                    skipped.append(name)
-                    continue
-                store_email, has_real = store.surrogate_email(name or firm), 0
-
-            token = store.new_unsubscribe_token()
-            conn.execute(
-                "INSERT INTO marketing_leads "
-                "(email, name, firm, phone, mobile, direct_email, linkedin_url, title, "
-                " segment, source, role, tier, org_id, has_real_email, "
-                " stage, drip_status, notes, unsubscribe_token) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'active', ?, ?)",
-                (store_email, name, firm,
-                 (rec.get("phone") or "").strip() or None,
-                 (rec.get("mobile") or "").strip() or None,
-                 (rec.get("direct_email") or "").strip() or None,
-                 (rec.get("linkedin_url") or rec.get("linkedin") or "").strip() or None,
-                 (rec.get("title") or "").strip() or None,
-                 segment, (rec.get("source") or "").strip() or None,
-                 role, tier, org_id, has_real,
-                 (rec.get("notes") or "").strip() or None,
-                 token),
-            )
-            if role:
-                store.add_role(conn, role)   # keep the dynamic role list growing
-            added.append(email or name)
+        summary = store.import_records(conn, records)
         conn.commit()
     finally:
         conn.close()
-    return jsonify({"added": added, "added_count": len(added),
-                    "skipped": skipped, "skipped_count": len(skipped),
-                    "errors": errors}), 200
+    return jsonify(summary), 200
+
+
+# ── Admin: send a TEST drip to the on-file test inboxes only ────────────────
+@marketing_bp.route("/api/admin/marketing/test-drip", methods=["POST"])
+@admin_required
+def send_test_drip_route():
+    """Send ONE outreach email to the hard-coded TEST recipients only — never a
+    real lead — so the founder can review the branded email before go-live.
+
+    Body (optional): {"seq": 1..7} picks which of the 7 cadence emails to
+    preview (default 1). The recipient list is a server-side constant in
+    tasks.marketing_tasks.TEST_RECIPIENTS and CANNOT be set from the request,
+    so this endpoint can never email a real lead. It is independent of
+    MARKETING_DRIP_ENABLED / campaign_active and writes no CRM rows.
+
+    Returns the send summary {ok, seq, subject, recipients, sent, failed,
+    reason}. 200 when both test emails went out; 502 when SMTP isn't
+    configured / a send failed (so the UI can show the reason)."""
+    data = request.get_json(silent=True) or {}
+    seq = data.get("seq", 1)
+    from tasks.marketing_tasks import send_test_drip
+    summary = send_test_drip(seq=seq)
+    return jsonify(summary), (200 if summary.get("ok") else 502)
 
 
 # ── Admin: update lead (stage / notes / mark replied) ───────────────────────

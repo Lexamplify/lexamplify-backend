@@ -2213,6 +2213,32 @@ def create_app():
         summary = _marketing_store.migrate()
         click.echo(json.dumps(summary, indent=2, default=str))
 
+    @app.cli.command("marketing-import-csv")
+    @click.argument("path", type=click.Path(exists=True, dir_okay=False))
+    @click.option("--dry-run", is_flag=True, default=False,
+                  help="Parse + report counts without inserting any rows.")
+    def marketing_import_csv_command(path, dry_run):
+        """Import leads from a CSV file into marketing_leads, deduping on email
+        (idempotent — re-running skips rows already present). Columns are matched
+        case-insensitively; an Apollo export's Name,Title,Firm,Email,City,
+        LinkedIn,Source maps straight on (City is ignored — leads have no city
+        field). Usage: `flask marketing-import-csv path/to/file.csv`."""
+        from utils import marketing_store as _marketing_store
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            records = _marketing_store.parse_csv(fh.read())
+        if dry_run:
+            click.echo(json.dumps({"dry_run": True, "parsed_rows": len(records)},
+                                  indent=2, default=str))
+            return
+        conn = _marketing_store._conn()
+        try:
+            summary = _marketing_store.import_records(conn, records)
+            conn.commit()
+        finally:
+            conn.close()
+        summary["parsed_rows"] = len(records)
+        click.echo(json.dumps(summary, indent=2, default=str))
+
     @app.cli.command("seed-supreme-court")
     def seed_supreme_court_command():
         """Idempotently (re)seeds the Supreme Court virtual-court roster from

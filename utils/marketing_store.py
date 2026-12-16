@@ -24,6 +24,8 @@ block alongside every other table:
 No email content columns ever live on marketing_email_events.
 """
 import re
+import csv
+import io
 import secrets
 
 # Funnel stages, lowest -> highest "progress". Terminal stages sit outside
@@ -324,6 +326,123 @@ def surrogate_email(key=None):
 
 def is_surrogate_email(email):
     return bool(email) and email.strip().lower().endswith("@" + SURROGATE_EMAIL_DOMAIN)
+
+
+# ── Lead import (shared by the HTTP add-leads endpoint and the CLI importer) ──
+def parse_csv(text):
+    """Parse a CSV string with a header row into a list of lowercase-keyed dicts.
+    Column names are matched case-insensitively (so an Apollo export's
+    `Name,Title,Firm,Email,City,LinkedIn,Source` maps straight onto
+    name/title/firm/email/city/linkedin/source). Unknown columns are kept but
+    ignored by import_records; rows with no email string are still returned so
+    import_records can treat them as email-less people (keyed on name+org)."""
+    out = []
+    reader = csv.DictReader(io.StringIO(text))
+    for raw in reader:
+        if not raw:
+            continue
+        rec = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items() if k}
+        if any(rec.values()):
+            out.append(rec)
+    return out
+
+
+def _imp_norm_email(v):
+    return (v or "").strip().lower()
+
+
+def _imp_norm_segment(v):
+    v = (v or "").strip().lower()
+    return v if v in SEGMENTS else None
+
+
+def import_records(conn, records):
+    """Insert the given lead records (list of dicts), deduping idempotently.
+
+    Recognized per-record keys (all optional unless noted): email, name, firm,
+    phone, mobile, direct_email, linkedin_url (or linkedin), title, segment,
+    source, role, tier, org (or org_id), notes.
+
+    Dedup: a record WITH a real email is skipped if that email already exists.
+    A record with NO (real) email is treated as a person row — deduped on
+    name+org so a re-import doesn't duplicate the same person — and stored with
+    a unique surrogate email + has_real_email=0. Caller owns commit()/close().
+    Returns {added, added_count, skipped, skipped_count, errors}. The `city`
+    column (present in Apollo exports) is not a lead field and is ignored here;
+    only the org carries a city.
+    """
+    added, skipped, errors = [], [], []
+    for rec in records:
+        name = (rec.get("name") or "").strip() or None
+        firm = (rec.get("firm") or "").strip() or None
+        role = (rec.get("role") or "").strip() or None
+        tier = (rec.get("tier") or "").strip() or None
+        segment = _imp_norm_segment(rec.get("segment"))
+
+        # Resolve organization: explicit org_id, else org/firm name (created if new).
+        org_id = None
+        if str(rec.get("org_id") or "").isdigit():
+            org_id = int(rec["org_id"])
+        else:
+            org_name = (rec.get("org") or firm or "").strip()
+            if org_name:
+                org_id = find_or_create_org(conn, org_name, segment, "firm")
+
+        email = _imp_norm_email(rec.get("email"))
+        has_email = bool(email) and "@" in email and not is_surrogate_email(email)
+
+        if has_email:
+            existing = conn.execute(
+                "SELECT id FROM marketing_leads WHERE email = ?", (email,)).fetchone()
+            if existing:
+                skipped.append(email)
+                continue
+            store_email, has_real = email, 1
+        else:
+            if not name:
+                errors.append({"email": rec.get("email"), "reason": "no email and no name"})
+                continue
+            if org_id is None:
+                dup = conn.execute(
+                    "SELECT id FROM marketing_leads WHERE has_real_email = 0 "
+                    "AND lower(trim(name)) = ? AND org_id IS NULL",
+                    (name.strip().lower(),),
+                ).fetchone()
+            else:
+                dup = conn.execute(
+                    "SELECT id FROM marketing_leads WHERE has_real_email = 0 "
+                    "AND lower(trim(name)) = ? AND org_id = ?",
+                    (name.strip().lower(), org_id),
+                ).fetchone()
+            if dup:
+                skipped.append(name)
+                continue
+            store_email, has_real = surrogate_email(name or firm), 0
+
+        token = new_unsubscribe_token()
+        conn.execute(
+            "INSERT INTO marketing_leads "
+            "(email, name, firm, phone, mobile, direct_email, linkedin_url, title, "
+            " segment, source, role, tier, org_id, has_real_email, "
+            " stage, drip_status, notes, unsubscribe_token) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'active', ?, ?)",
+            (store_email, name, firm,
+             (rec.get("phone") or "").strip() or None,
+             (rec.get("mobile") or "").strip() or None,
+             (rec.get("direct_email") or "").strip() or None,
+             (rec.get("linkedin_url") or rec.get("linkedin") or "").strip() or None,
+             (rec.get("title") or "").strip() or None,
+             segment, (rec.get("source") or "").strip() or None,
+             role, tier, org_id, has_real,
+             (rec.get("notes") or "").strip() or None,
+             token),
+        )
+        if role:
+            add_role(conn, role)   # keep the dynamic role list growing
+        added.append(email or name)
+    return {"added": added, "added_count": len(added),
+            "skipped": skipped, "skipped_count": len(skipped),
+            "errors": errors}
 
 
 # ── One-call idempotent migrate (also exposed via CLI + admin endpoint) ──────

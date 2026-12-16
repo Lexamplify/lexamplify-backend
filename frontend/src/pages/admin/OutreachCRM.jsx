@@ -149,6 +149,7 @@ export default function OutreachCRM() {
 
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [busyCampaign, setBusyCampaign] = useState(false);
+  const [busyTest, setBusyTest] = useState(false);
 
   const [capDraft, setCapDraft] = useState('');
   const [winStart, setWinStart] = useState('');
@@ -250,6 +251,20 @@ export default function OutreachCRM() {
   const toggleCampaign = () => {
     const next = !cfg?.settings?.campaign_active;
     patchSettings({ campaign_active: next }, next ? 'Campaign started.' : 'Campaign paused.');
+  };
+  // Send ONE test email to the on-file test inboxes only (server-locked; never
+  // a real lead). Independent of the campaign/env gate — for pre-go-live review.
+  const sendTestDrip = async () => {
+    if (busyTest) return;
+    setBusyTest(true);
+    try {
+      const r = await apiSend('/api/admin/marketing/test-drip', 'POST', { seq: 1 });
+      const to = (r.recipients || []).join(', ');
+      if (r.ok) showFlash(true, `Test email sent to ${to}. Check those inboxes.`);
+      else if (r.reason === 'smtp') showFlash(false, `Test send failed — SMTP/Resend not configured on the server (nothing reached ${to}).`);
+      else showFlash(false, r.reason === 'template' ? 'Test send failed — email template could not render.' : 'Test send failed.');
+    } catch (e) { showFlash(false, e.message); }
+    finally { setBusyTest(false); }
   };
   const saveCap = () => {
     const n = parseInt(capDraft, 10);
@@ -448,6 +463,9 @@ export default function OutreachCRM() {
           <button className={`oc-toggle ${campaignActive ? 'is-active' : ''}`} onClick={toggleCampaign} disabled={busyCampaign || !cfg}>
             <span className="oc-toggle-knob" />
             <span className="oc-toggle-label">{campaignActive ? 'Campaign running' : 'Campaign paused'}</span>
+          </button>
+          <button className="oc-btn" onClick={sendTestDrip} disabled={busyTest} title="Sends one email to the on-file test inboxes only — never a real lead.">
+            {busyTest ? 'Sending test…' : 'Send test drip'}
           </button>
           <div className="oc-chips">
             <span className={`oc-chip ${serverEnabled ? 'ok' : 'warn'}`}><span className="oc-chip-dot" />{serverEnabled ? 'Engine enabled (server)' : 'Engine disabled at server level'}</span>
