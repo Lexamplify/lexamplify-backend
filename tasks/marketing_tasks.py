@@ -40,6 +40,12 @@ LOGO_PATH = os.path.join(TEMPLATE_DIR, "logo.png")
 
 UTM = "utm_source=lexamplify&utm_medium=email&utm_campaign=outreach_drip"
 
+# On-file TEST recipients for the "Send test drip" button. HARD-CODED here on
+# the server: send_test_drip() only ever emails these addresses and the caller
+# cannot override them, so a test send can never reach a real lead. These are
+# the founder's own inboxes used to preview the branded email before go-live.
+TEST_RECIPIENTS = ("sharan.sociovia@gmail.com", "sharan1114411@gmail.com")
+
 
 def drip_enabled():
     return (os.getenv("MARKETING_DRIP_ENABLED", "") or "").strip().lower() in ("1", "true", "yes", "on")
@@ -173,6 +179,66 @@ def _send_lead_email(conn, lead, seq, now, log=print):
     return {"lead_id": lead["id"], "email": lead["email"], "seq": seq, "status": status}
 
 
+def send_test_drip(seq=1, log=print):
+    """Send ONE outreach email (sequence step `seq`, default 1) to the on-file
+    TEST_RECIPIENTS ONLY — never a real lead.
+
+    Hard safety properties:
+      * The recipient list is the server-side TEST_RECIPIENTS constant. There
+        is no parameter to override it, so this can never email a real lead.
+      * It touches NO rows in marketing_leads/marketing_sends/..._events — it
+        is a pure render + send, not a drip step.
+      * It is intentionally INDEPENDENT of MARKETING_DRIP_ENABLED and
+        campaign_active: its whole purpose is to let the founder preview the
+        branded email while the real drip stays OFF for everyone else.
+
+    Uses a placeholder unsubscribe token ('test-preview') that matches no lead,
+    and prefixes the subject with "[TEST]" so it is never mistaken for a live
+    send. Returns a summary dict. Requires SMTP to be configured on the host
+    (else send_email returns False and each address is reported under
+    'failed' with reason 'smtp')."""
+    try:
+        seq = int(seq)
+    except (TypeError, ValueError):
+        seq = 1
+    if seq < 1 or seq > 7:
+        seq = 1
+
+    subject = store.SUBJECTS.get(seq, "LexAmplify")
+    fname = "there"
+    unsub = unsubscribe_url("test-preview")
+
+    try:
+        html = render_template(seq, fname, unsub)
+    except Exception as e:
+        log(f"[test-drip] template render failed for seq {seq}: {e}")
+        return {"ok": False, "seq": seq, "subject": subject,
+                "recipients": list(TEST_RECIPIENTS),
+                "sent": [], "failed": list(TEST_RECIPIENTS), "reason": "template"}
+
+    from utils.mailer import send_email
+    sent, failed = [], []
+    for addr in TEST_RECIPIENTS:
+        ref = f"test:seq:{seq}"
+        ok = send_email(
+            addr, f"[TEST] {subject}",
+            body=f"{fname}, this is a TEST of the LexAmplify outreach email "
+                 f"(step {seq}). Best viewed in an HTML-capable client. "
+                 f"Unsubscribe (inert for this test): {unsub}",
+            html=html,
+            inline_images={"att0": LOGO_PATH} if os.path.exists(LOGO_PATH) else None,
+            list_unsubscribe=unsub,
+            extra_headers={"X-Entity-Ref-ID": ref},
+        )
+        (sent if ok else failed).append(addr)
+        log(f"[test-drip] seq {seq} -> {addr}: {'sent' if ok else 'FAILED'}")
+
+    return {"ok": bool(sent) and not failed, "seq": seq, "subject": subject,
+            "recipients": list(TEST_RECIPIENTS),
+            "sent": sent, "failed": failed,
+            "reason": None if (sent and not failed) else "smtp"}
+
+
 def run_drip(now=None, dry_run=False, force=False, log=print):
     """One daily pass over the lead list. Returns a summary dict. Sends
     nothing unless the drip is enabled (or force=True, used only by tests /
@@ -227,11 +293,13 @@ def run_drip(now=None, dry_run=False, force=False, log=print):
         summary["cap_remaining_at_start"] = (None if dry_run else remaining)
 
         placeholders = ",".join("?" for _ in store.ACTIVE_STAGES)
-        # Only 'active' drip_status leads in an active funnel stage are eligible;
-        # 'paused'/'stopped' leads are held even while the campaign runs.
+        # Only 'active' drip_status leads in an active funnel stage, AND that
+        # actually have a real (deliverable) email, are eligible. Paused/stopped
+        # leads and email-less person rows (has_real_email=0) are never sent to.
         leads = conn.execute(
             f"SELECT * FROM marketing_leads "
-            f"WHERE stage IN ({placeholders}) AND drip_status = 'active'",
+            f"WHERE stage IN ({placeholders}) AND drip_status = 'active' "
+            f"AND has_real_email = 1",
             store.ACTIVE_STAGES,
         ).fetchall()
         for lead in leads:
@@ -298,6 +366,14 @@ def send_next_now(lead_id, log=print):
         if lead["drip_status"] == "stopped":
             return {"ok": False, "reason": "stopped",
                     "message": "This lead's drip is stopped. Resume it first to send."}
+        # Email-less person rows (LinkedIn/phone-only) can't be emailed.
+        try:
+            has_email = lead["has_real_email"]
+        except (KeyError, IndexError):
+            has_email = 1
+        if not has_email or store.is_surrogate_email(lead["email"]):
+            return {"ok": False, "reason": "no_email",
+                    "message": "This person has no email address on file — nothing to send."}
         row = conn.execute(
             "SELECT MAX(seq_no) AS mx FROM marketing_sends WHERE lead_id = ? AND status = 'sent'",
             (lead_id,),

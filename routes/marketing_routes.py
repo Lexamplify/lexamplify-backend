@@ -17,8 +17,6 @@ Storage is utils.marketing_store (lex_assistant.db). Nothing here ever
 writes an email body; only metadata + engagement signals.
 """
 import os
-import csv
-import io
 import json
 import hmac
 import base64
@@ -52,9 +50,42 @@ def _norm_segment(v):
     return v if v in store.SEGMENTS else None
 
 
+def _nonempty(v):
+    return bool(v) and str(v).strip() != ""
+
+
 def _lead_row_to_dict(row):
     d = dict(row)
+    # Don't leak the non-deliverable surrogate address for email-less people —
+    # present it as having no email. has_real_email / verified carry the signal.
+    if "has_real_email" in d:
+        d["verified"] = bool(d.get("has_real_email"))
+        if not d["verified"] or store.is_surrogate_email(d.get("email")):
+            d["email"] = None
+            d["verified"] = False
+    # "Reachable" = we have a DIRECT way to reach the person (direct email OR a
+    # phone/mobile) — distinct from a generic firm inbox. For the founder's
+    # manual outreach; the email drip is unaffected (it uses has_real_email).
+    d["reachable"] = _nonempty(d.get("direct_email")) or _nonempty(d.get("phone")) or _nonempty(d.get("mobile"))
     return d
+
+
+def _csv_params(name):
+    """Comma-separated multi-value query param -> list of trimmed non-empty
+    strings (for multi-select chip filters)."""
+    raw = request.args.get(name) or ""
+    return [v.strip() for v in raw.split(",") if v.strip()]
+
+
+# Whitelist of sortable columns -> SQL expression (SELECT aliases included).
+# ORDER BY on an alias works on both sqlite and the pg_compat/Postgres shim.
+_SORT_COLUMNS = {
+    "name": "l.name", "email": "l.email", "firm": "l.firm", "org": "org_name",
+    "segment": "l.segment", "tier": "l.tier", "stage": "l.stage", "role": "l.role",
+    "title": "l.title", "drip_status": "l.drip_status", "created_at": "l.created_at",
+    "opens": "opens", "clicks": "clicks", "sends": "sends",
+    "last_activity": "last_activity", "last_sent_seq": "last_sent_seq",
+}
 
 
 # ── Resend webhook (Svix-signed) ──────────────────────────────────────────
@@ -311,28 +342,93 @@ def unsubscribe():
 @marketing_bp.route("/api/admin/marketing/leads", methods=["GET"])
 @admin_required
 def list_leads():
-    stage = (request.args.get("stage") or "").strip().lower()
-    segment = (request.args.get("segment") or "").strip().lower()
+    """Leads with per-lead engagement already aggregated, plus comprehensive
+    filtering, sorting and search. Query params (all optional):
+
+      Multi-select (comma-separated): segment, stage, drip_status, role, tier
+      Single:   org_id, firm (substring), verified (true|false),
+                engaged (opened|clicked|none), q (search name/email/firm/role)
+      Sort:     sort=<col> dir=asc|desc   (col in _SORT_COLUMNS)
+    """
     where, params = [], []
-    if stage in store.ALL_STAGES:
-        where.append("l.stage = ?")
-        params.append(stage)
-    if segment in store.SEGMENTS:
-        where.append("l.segment = ?")
-        params.append(segment)
+
+    segs = [s for s in _csv_params("segment") if s in store.SEGMENTS]
+    if segs:
+        where.append(f"l.segment IN ({','.join('?' for _ in segs)})"); params += segs
+
+    stages = [s for s in _csv_params("stage") if s in store.ALL_STAGES]
+    if stages:
+        where.append(f"l.stage IN ({','.join('?' for _ in stages)})"); params += stages
+
+    drips = [s for s in _csv_params("drip_status") if s in store.LEAD_DRIP_STATUSES]
+    if drips:
+        where.append(f"l.drip_status IN ({','.join('?' for _ in drips)})"); params += drips
+
+    roles = _csv_params("role")  # free text — exact match against provided list
+    if roles:
+        where.append(f"l.role IN ({','.join('?' for _ in roles)})"); params += roles
+
+    tiers = _csv_params("tier")  # free text
+    if tiers:
+        where.append(f"l.tier IN ({','.join('?' for _ in tiers)})"); params += tiers
+
+    org_id = request.args.get("org_id")
+    if org_id and str(org_id).isdigit():
+        where.append("l.org_id = ?"); params.append(int(org_id))
+
+    firm = (request.args.get("firm") or "").strip().lower()
+    if firm:
+        where.append("lower(l.firm) LIKE ?"); params.append(f"%{firm}%")
+
+    verified = (request.args.get("verified") or "").strip().lower()
+    if verified in ("true", "1", "yes"):
+        where.append("l.has_real_email = 1")
+    elif verified in ("false", "0", "no"):
+        where.append("l.has_real_email = 0")
+
+    # Direct-reachability filter (person-level contact, not a firm inbox).
+    contact = (request.args.get("contact") or "").strip().lower()
+    if contact == "reachable":
+        where.append("(COALESCE(TRIM(l.direct_email),'') <> '' OR COALESCE(TRIM(l.phone),'') <> '' OR COALESCE(TRIM(l.mobile),'') <> '')")
+    elif contact == "direct_email":
+        where.append("COALESCE(TRIM(l.direct_email),'') <> ''")
+    elif contact == "phone":
+        where.append("(COALESCE(TRIM(l.phone),'') <> '' OR COALESCE(TRIM(l.mobile),'') <> '')")
+
+    engaged = (request.args.get("engaged") or "").strip().lower()
+    if engaged == "opened":
+        where.append("EXISTS (SELECT 1 FROM marketing_email_events e WHERE e.lead_id=l.id AND e.event_type='opened')")
+    elif engaged == "clicked":
+        where.append("EXISTS (SELECT 1 FROM marketing_email_events e WHERE e.lead_id=l.id AND e.event_type='clicked')")
+    elif engaged == "none":
+        where.append("NOT EXISTS (SELECT 1 FROM marketing_email_events e WHERE e.lead_id=l.id AND e.event_type IN ('opened','clicked'))")
+
+    q = (request.args.get("q") or "").strip().lower()
+    if q:
+        where.append("(lower(l.name) LIKE ? OR lower(l.email) LIKE ? OR lower(l.firm) LIKE ? "
+                     "OR lower(l.role) LIKE ? OR lower(l.title) LIKE ? OR lower(l.direct_email) LIKE ?)")
+        params += [f"%{q}%"] * 6
+
     clause = ("WHERE " + " AND ".join(where)) if where else ""
+
+    sort = (request.args.get("sort") or "created_at").strip().lower()
+    sort_col = _SORT_COLUMNS.get(sort, "l.created_at")
+    direction = "ASC" if (request.args.get("dir") or "").strip().lower() == "asc" else "DESC"
 
     conn = store._conn()
     try:
         rows = conn.execute(f"""
             SELECT l.*,
+              o.name AS org_name, o.type AS org_type,
               (SELECT COUNT(*) FROM marketing_email_events e WHERE e.lead_id=l.id AND e.event_type='opened')  AS opens,
               (SELECT COUNT(*) FROM marketing_email_events e WHERE e.lead_id=l.id AND e.event_type='clicked') AS clicks,
               (SELECT MAX(e.created_at) FROM marketing_email_events e WHERE e.lead_id=l.id)                    AS last_activity,
-              (SELECT MAX(s.seq_no) FROM marketing_sends s WHERE s.lead_id=l.id AND s.status='sent')          AS last_sent_seq
+              (SELECT MAX(s.seq_no) FROM marketing_sends s WHERE s.lead_id=l.id AND s.status='sent')          AS last_sent_seq,
+              (SELECT COUNT(*) FROM marketing_sends s WHERE s.lead_id=l.id AND s.status='sent')               AS sends
             FROM marketing_leads l
+            LEFT JOIN marketing_orgs o ON o.id = l.org_id
             {clause}
-            ORDER BY l.created_at DESC, l.id DESC
+            ORDER BY {sort_col} {direction}, l.id DESC
         """, params).fetchall()
         return jsonify({"leads": [_lead_row_to_dict(r) for r in rows], "count": len(rows)}), 200
     finally:
@@ -375,21 +471,6 @@ def lead_detail(lead_id):
 
 
 # ── Admin: add / import leads ───────────────────────────────────────────────
-def _parse_csv(text):
-    """Parse pasted CSV with a header row. Recognized columns (case-
-    insensitive): email, name, firm, phone, segment, source. Unknown columns
-    are ignored; 'email' is required per row."""
-    out = []
-    reader = csv.DictReader(io.StringIO(text))
-    for raw in reader:
-        if not raw:
-            continue
-        rec = { (k or "").strip().lower(): (v or "").strip() for k, v in raw.items() if k }
-        if rec.get("email"):
-            out.append(rec)
-    return out
-
-
 @marketing_bp.route("/api/admin/marketing/leads", methods=["POST"])
 @admin_required
 def add_leads():
@@ -403,7 +484,7 @@ def add_leads():
     if isinstance(data, list):
         records = data
     elif data.get("csv"):
-        records = _parse_csv(data["csv"])
+        records = store.parse_csv(data["csv"])
     elif isinstance(data.get("leads"), list):
         records = data["leads"]
     elif data.get("email"):
@@ -412,37 +493,38 @@ def add_leads():
     if not records:
         return jsonify({"error": True, "message": "No leads provided. Send a JSON array, a {csv} string, or a single lead object."}), 400
 
-    added, skipped, errors = [], [], []
+    # One source of truth for the insert/dedup logic: utils.marketing_store.
+    # import_records (shared with the `flask marketing-import-csv` CLI).
     conn = store._conn()
     try:
-        for rec in records:
-            email = _norm_email(rec.get("email"))
-            if not email or "@" not in email:
-                errors.append({"email": rec.get("email"), "reason": "invalid email"})
-                continue
-            existing = conn.execute("SELECT id FROM marketing_leads WHERE email = ?", (email,)).fetchone()
-            if existing:
-                skipped.append(email)
-                continue
-            token = store.new_unsubscribe_token()
-            conn.execute(
-                "INSERT INTO marketing_leads (email, name, firm, phone, segment, source, stage, notes, unsubscribe_token) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)",
-                (email, (rec.get("name") or "").strip() or None,
-                 (rec.get("firm") or "").strip() or None,
-                 (rec.get("phone") or "").strip() or None,
-                 _norm_segment(rec.get("segment")),
-                 (rec.get("source") or "").strip() or None,
-                 (rec.get("notes") or "").strip() or None,
-                 token),
-            )
-            added.append(email)
+        summary = store.import_records(conn, records)
         conn.commit()
     finally:
         conn.close()
-    return jsonify({"added": added, "added_count": len(added),
-                    "skipped": skipped, "skipped_count": len(skipped),
-                    "errors": errors}), 200
+    return jsonify(summary), 200
+
+
+# ── Admin: send a TEST drip to the on-file test inboxes only ────────────────
+@marketing_bp.route("/api/admin/marketing/test-drip", methods=["POST"])
+@admin_required
+def send_test_drip_route():
+    """Send ONE outreach email to the hard-coded TEST recipients only — never a
+    real lead — so the founder can review the branded email before go-live.
+
+    Body (optional): {"seq": 1..7} picks which of the 7 cadence emails to
+    preview (default 1). The recipient list is a server-side constant in
+    tasks.marketing_tasks.TEST_RECIPIENTS and CANNOT be set from the request,
+    so this endpoint can never email a real lead. It is independent of
+    MARKETING_DRIP_ENABLED / campaign_active and writes no CRM rows.
+
+    Returns the send summary {ok, seq, subject, recipients, sent, failed,
+    reason}. 200 when both test emails went out; 502 when SMTP isn't
+    configured / a send failed (so the UI can show the reason)."""
+    data = request.get_json(silent=True) or {}
+    seq = data.get("seq", 1)
+    from tasks.marketing_tasks import send_test_drip
+    summary = send_test_drip(seq=seq)
+    return jsonify(summary), (200 if summary.get("ok") else 502)
 
 
 # ── Admin: update lead (stage / notes / mark replied) ───────────────────────
@@ -491,19 +573,61 @@ def update_lead(lead_id):
         if "notes" in data:
             sets.append("notes = ?")
             params.append((data.get("notes") or "").strip() or None)
-        for col in ("name", "firm", "phone", "source"):
+        # Free-text fields incl. direct, person-level contact + enrichment source.
+        for col in ("name", "firm", "phone", "source", "role", "tier",
+                    "mobile", "direct_email", "linkedin_url", "title",
+                    "enrichment_source", "enriched_at"):
             if col in data:
                 sets.append(f"{col} = ?")
-                params.append((data.get(col) or "").strip() or None)
+                params.append((str(data.get(col)).strip() if data.get(col) is not None else "") or None)
+        # Verification flags (0/1) — typically written by the enrichment job.
+        for col in ("email_verified", "mobile_verified"):
+            if col in data:
+                sets.append(f"{col} = ?")
+                params.append(1 if _truthy(data.get(col)) else 0)
+        # Raw enrichment blob — store JSON text as-is (dict/list -> json string).
+        if "enrichment_raw" in data:
+            raw = data.get("enrichment_raw")
+            if isinstance(raw, (dict, list)):
+                raw = json.dumps(raw)
+            sets.append("enrichment_raw = ?")
+            params.append(raw if (raw is None or isinstance(raw, str)) else str(raw))
         if "segment" in data:
             sets.append("segment = ?")
             params.append(_norm_segment(data.get("segment")))
+
+        # Organization assignment: explicit org_id (or null to unlink), or an
+        # org/firm name resolved to an org (created if new).
+        if "org_id" in data:
+            v = data.get("org_id")
+            sets.append("org_id = ?")
+            params.append(int(v) if str(v).isdigit() else None)
+        elif data.get("org"):
+            oid = store.find_or_create_org(conn, data["org"], _norm_segment(data.get("segment")), "firm")
+            if oid:
+                sets.append("org_id = ?")
+                params.append(oid)
+
+        # Setting a real email on a previously email-less person promotes it.
+        if "email" in data:
+            new_email = _norm_email(data.get("email"))
+            if new_email and "@" in new_email and not store.is_surrogate_email(new_email):
+                dupe = conn.execute(
+                    "SELECT id FROM marketing_leads WHERE email = ? AND id <> ?",
+                    (new_email, lead_id)).fetchone()
+                if dupe:
+                    return jsonify({"error": True, "message": "Another lead already has that email."}), 400
+                sets.append("email = ?"); params.append(new_email)
+                sets.append("has_real_email = ?"); params.append(1)
 
         if not sets:
             return jsonify({"error": True, "message": "Nothing to update."}), 400
 
         params.append(lead_id)
         conn.execute(f"UPDATE marketing_leads SET {', '.join(sets)} WHERE id = ?", params)
+        # Keep the dynamic role list growing when a new label is used.
+        if data.get("role") and (data.get("role") or "").strip():
+            store.add_role(conn, data["role"].strip())
         conn.commit()
         updated = conn.execute("SELECT * FROM marketing_leads WHERE id = ?", (lead_id,)).fetchone()
         return jsonify({"lead": _lead_row_to_dict(updated)}), 200
@@ -697,6 +821,153 @@ def send_next(lead_id):
     result = send_next_now(lead_id)
     if result.get("reason") == "not_found":
         return jsonify(result), 404
-    # Everything else (sent, engine_disabled, stopped, terminal, failed) comes
-    # back 200 with ok=false + a human message the UI surfaces as a toast.
+    # Everything else (sent, engine_disabled, stopped, terminal, no_email,
+    # failed) comes back 200 with ok=false + a human message the UI toasts.
     return jsonify(result), 200
+
+
+# ── Admin: dynamic role labels ───────────────────────────────────────────────
+@marketing_bp.route("/api/admin/marketing/roles", methods=["GET"])
+@admin_required
+def list_roles():
+    conn = store._conn()
+    try:
+        return jsonify({"roles": store.list_roles(conn)}), 200
+    finally:
+        conn.close()
+
+
+@marketing_bp.route("/api/admin/marketing/roles", methods=["POST"])
+@admin_required
+def add_role():
+    data = request.get_json(silent=True) or {}
+    label = (data.get("label") or "").strip()
+    if not label:
+        return jsonify({"error": True, "message": "A role label is required."}), 400
+    conn = store._conn()
+    try:
+        row = store.add_role(conn, label)
+        conn.commit()
+        return jsonify({"role": row}), 200
+    finally:
+        conn.close()
+
+
+@marketing_bp.route("/api/admin/marketing/roles/<int:role_id>", methods=["DELETE"])
+@admin_required
+def delete_role(role_id):
+    """Remove a role LABEL from the picker. Leads already tagged with that
+    label keep their free-text role; only the curated list shrinks."""
+    conn = store._conn()
+    try:
+        conn.execute("DELETE FROM marketing_roles WHERE id = ?", (role_id,))
+        conn.commit()
+        return jsonify({"ok": True}), 200
+    finally:
+        conn.close()
+
+
+# ── Admin: organizations / teams ─────────────────────────────────────────────
+@marketing_bp.route("/api/admin/marketing/orgs", methods=["GET"])
+@admin_required
+def list_orgs():
+    """Orgs with per-org people counts + engagement, for the grouped view and
+    org management. Honors an optional ?q= name search."""
+    q = (request.args.get("q") or "").strip().lower()
+    where, params = [], []
+    if q:
+        where.append("lower(o.name) LIKE ?"); params.append(f"%{q}%")
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    conn = store._conn()
+    try:
+        rows = conn.execute(f"""
+            SELECT o.*,
+              (SELECT COUNT(*) FROM marketing_leads l WHERE l.org_id=o.id)                               AS people,
+              (SELECT COUNT(*) FROM marketing_leads l WHERE l.org_id=o.id AND l.has_real_email=1)         AS people_with_email,
+              (SELECT COUNT(DISTINCT e.lead_id) FROM marketing_email_events e
+                 JOIN marketing_leads l ON l.id=e.lead_id
+                 WHERE l.org_id=o.id AND e.event_type='opened')                                          AS opened
+            FROM marketing_orgs o
+            {clause}
+            ORDER BY o.name ASC
+        """, params).fetchall()
+        return jsonify({"orgs": [dict(r) for r in rows], "count": len(rows)}), 200
+    finally:
+        conn.close()
+
+
+@marketing_bp.route("/api/admin/marketing/orgs", methods=["POST"])
+@admin_required
+def create_org():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": True, "message": "An organization name is required."}), 400
+    otype = (data.get("type") or "firm").strip().lower()
+    if otype not in store.ORG_TYPES:
+        otype = "firm"
+    conn = store._conn()
+    try:
+        oid = store.find_or_create_org(conn, name, _norm_segment(data.get("segment")), otype)
+        # Apply any extra descriptive fields on first create / update-in-place.
+        fields, fp = [], []
+        for col in ("website", "city", "notes"):
+            if col in data:
+                fields.append(f"{col} = ?"); fp.append((data.get(col) or "").strip() or None)
+        if "type" in data:
+            fields.append("type = ?"); fp.append(otype)
+        if fields:
+            fp.append(oid)
+            conn.execute(f"UPDATE marketing_orgs SET {', '.join(fields)} WHERE id = ?", fp)
+        conn.commit()
+        row = conn.execute("SELECT * FROM marketing_orgs WHERE id = ?", (oid,)).fetchone()
+        return jsonify({"org": dict(row)}), 200
+    finally:
+        conn.close()
+
+
+@marketing_bp.route("/api/admin/marketing/orgs/<int:org_id>", methods=["PATCH"])
+@admin_required
+def update_org(org_id):
+    data = request.get_json(silent=True) or {}
+    sets, params = [], []
+    if "name" in data:
+        nm = (data.get("name") or "").strip()
+        if not nm:
+            return jsonify({"error": True, "message": "Name cannot be empty."}), 400
+        sets.append("name = ?"); params.append(nm)
+    if "type" in data:
+        ot = (data.get("type") or "").strip().lower()
+        if ot not in store.ORG_TYPES:
+            return jsonify({"error": True, "message": f"type must be one of: {', '.join(store.ORG_TYPES)}"}), 400
+        sets.append("type = ?"); params.append(ot)
+    if "segment" in data:
+        sets.append("segment = ?"); params.append(_norm_segment(data.get("segment")))
+    for col in ("website", "city", "notes"):
+        if col in data:
+            sets.append(f"{col} = ?"); params.append((data.get(col) or "").strip() or None)
+    if not sets:
+        return jsonify({"error": True, "message": "Nothing to update."}), 400
+    conn = store._conn()
+    try:
+        row = conn.execute("SELECT id FROM marketing_orgs WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            return jsonify({"error": True, "message": "Organization not found."}), 404
+        params.append(org_id)
+        conn.execute(f"UPDATE marketing_orgs SET {', '.join(sets)} WHERE id = ?", params)
+        conn.commit()
+        updated = conn.execute("SELECT * FROM marketing_orgs WHERE id = ?", (org_id,)).fetchone()
+        return jsonify({"org": dict(updated)}), 200
+    finally:
+        conn.close()
+
+
+# ── Admin: idempotent schema migrate (post-deploy trigger) ───────────────────
+@marketing_bp.route("/api/admin/marketing/migrate", methods=["POST"])
+@admin_required
+def migrate_schema():
+    """Idempotently create/upgrade the outreach CRM schema (orgs/roles tables,
+    lead columns) and backfill orgs from firm text. Safe to re-run; mirrors the
+    `flask marketing-migrate` CLI command. Here as an endpoint so the schema can
+    be applied post-deploy even if the app.py boot bootstrap didn't persist."""
+    return jsonify(store.migrate()), 200
