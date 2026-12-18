@@ -5,6 +5,7 @@ import BrandMark from '../components/BrandMark.jsx';
 import DemoModalHost, { openDemo } from '../components/DemoModal.jsx';
 import FeatureShowcase from './FeatureShowcase.jsx';
 import HeroFilm from './HeroFilm.jsx';
+import { OfferMarquee } from '../components/onboarding/BetaOfferBanners.jsx';
 
 /*
  * Public landing page shown to unauthenticated visitors at `/`.
@@ -528,6 +529,7 @@ export default function Landing() {
   }, []);
   return (
     <div className="lx-landing">
+      <OfferMarquee storageKey="lx:offer-marquee-landing-dismissed" />
       <Navbar />
       <main>
         <Hero />
