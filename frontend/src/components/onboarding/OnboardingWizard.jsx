@@ -332,18 +332,16 @@ export default function OnboardingWizard() {
             ))}
           </section>
 
-          {/* Plan */}
+          {/* Free trial — paid plans are hidden during the beta launch.
+              `plan` stays 'free' (see useState above) so plan_interest submits correctly. */}
           <section className="obw-section">
-            <div className="obw-section-h">Choose a plan</div>
-            <p className="obw-sub" style={{ marginTop: 0 }}>Start on Free and upgrade any time from Billing.</p>
-            <div className="obw-grid obw-grid--4">
-              {PLANS.map((p) => (
-                <button type="button" key={p.v} className={`obw-plan ${plan === p.v ? 'sel' : ''}`} onClick={() => setPlan(p.v)}>
-                  <div className="obw-plan-check">{plan === p.v ? '✓' : ''}</div>
-                  <div className="obw-tile-t">{p.t}</div><div className="obw-tile-s">{p.s}</div>
-                  <div className="obw-plan-note">{p.note}</div>
-                </button>
-              ))}
+            <div className="obw-free-cta">
+              <span className="obw-free-badge">14 days free</span>
+              <div className="obw-free-title">Start completely free</div>
+              <p className="obw-free-sub">
+                No credit card or debit card required. Your full chamber — every feature — free for
+                14 days. No payment, no commitment, cancel anytime.
+              </p>
             </div>
           </section>
 

@@ -19,6 +19,9 @@ import EndTourPopup from '../components/onboarding/EndTourPopup.jsx';
 import ImpersonationBanner from '../components/ImpersonationBanner.jsx';
 import UpgradeModal from '../components/UpgradeModal.jsx';
 import AutoDemo from '../components/demo/AutoDemo.jsx';
+import WalkthroughRunner from '../components/demo/WalkthroughRunner.jsx';
+import GuidesHub from '../components/onboarding/GuidesHub.jsx';
+import { OfferMarquee, BetaBadge, BetaFootNote } from '../components/onboarding/BetaOfferBanners.jsx';
 
 const fire = (name) => window.dispatchEvent(new Event(name));
 
@@ -152,7 +155,7 @@ export default function Shell() {
       <aside className={`rail ${mini ? 'rail--mini' : ''} ${open ? 'is-open' : ''}`}>
         <div className="rail__brand">
           <div className="rail__mono"><BrandMark size={22} /></div>
-          <div className="rail__word"><b>Lexamplify</b><span>Advocate Chambers</span></div>
+          <div className="rail__word"><b>Lexamplify<BetaBadge /></b><span>Advocate Chambers</span></div>
           <button
             type="button"
             className="rail__collapse"
@@ -205,6 +208,7 @@ export default function Shell() {
         </nav>
 
         <div className="rail__foot">
+          <BetaFootNote />
           <div className="rail__user">
             <Link to="/settings" onClick={() => setOpen(false)} title="Account & settings" data-tour="settings-link" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: 'inherit', minWidth: 0, flex: 1 }}>
               <div className="rail__avatar">{initial}</div>
@@ -232,6 +236,7 @@ export default function Shell() {
       {open && <div className="rail-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
 
       <div className="main">
+        <OfferMarquee />
         <ImpersonationBanner />
         <header className="topbar">
           <div className="topbar__left">
@@ -302,8 +307,10 @@ export default function Shell() {
       <OnboardingWizard />
       <FeatureTour />
       <HelpButton />
+      <GuidesHub />
       <EndTourPopup visible={showEndPopup} onClose={() => setShowEndPopup(false)} />
       <AutoDemo />
+      <WalkthroughRunner />
     </div>
   );
 }

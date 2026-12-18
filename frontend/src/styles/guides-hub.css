@@ -1,0 +1,64 @@
+/* LexAmplify Interactive Guides hub — light surfaces, brand green, no gradients. */
+.lxg-overlay {
+  position: fixed; inset: 0; z-index: 10050;
+  background: rgba(15, 27, 45, 0.44);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+}
+.lxg-panel {
+  width: min(880px, 100%); max-height: 88vh; display: flex; flex-direction: column;
+  background: var(--paper, #fff); border: 1px solid var(--rule, #e2e8f0);
+  border-radius: 16px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.3); overflow: hidden;
+}
+.lxg-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  padding: 20px 24px 16px; border-bottom: 1px solid var(--rule, #e2e8f0);
+}
+.lxg-kicker { font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #34b233; }
+.lxg-title { margin: 4px 0 0; font-family: 'Source Serif 4', Georgia, serif; font-size: 22px; font-weight: 700; color: var(--ink, #10233f); }
+.lxg-sub { margin: 6px 0 0; font-size: 13px; color: var(--muted, #64748b); }
+.lxg-x {
+  flex: none; width: 32px; height: 32px; border: none; background: transparent;
+  font-size: 22px; line-height: 1; color: var(--muted, #64748b); cursor: pointer; border-radius: 8px;
+}
+.lxg-x:hover { background: rgba(15, 27, 45, 0.06); }
+
+.lxg-body { padding: 18px 24px 24px; overflow-y: auto; }
+.lxg-group + .lxg-group { margin-top: 20px; }
+.lxg-group-h { font-size: 12px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: var(--muted, #64748b); margin-bottom: 10px; }
+.lxg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 680px) { .lxg-grid { grid-template-columns: 1fr; } }
+
+.lxg-card {
+  border: 1px solid var(--rule, #e2e8f0); border-radius: 12px; padding: 14px 14px 12px;
+  background: var(--paper, #fff); display: flex; flex-direction: column; gap: 12px;
+}
+.lxg-card:hover { border-color: rgba(52, 178, 51, 0.5); }
+.lxg-card-top { display: flex; gap: 11px; align-items: flex-start; }
+.lxg-icon { font-size: 22px; line-height: 1.1; flex: none; }
+.lxg-card-t { font-size: 14.5px; font-weight: 700; color: var(--ink, #10233f); }
+.lxg-card-b { font-size: 12.5px; line-height: 1.5; color: var(--muted, #64748b); margin-top: 2px; }
+.lxg-card-actions { display: flex; gap: 8px; margin-top: auto; }
+
+.lxg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 8px 12px; flex: 1;
+}
+.lxg-btn--ghost { background: transparent; border: 1px solid var(--rule, #e2e8f0); color: var(--ink, #10233f); }
+.lxg-btn--ghost:hover { border-color: #34b233; color: #14541b; }
+.lxg-btn--play { background: #34b233; border: 1px solid #34b233; color: #fff; }
+.lxg-btn--play:hover { background: #2c9a2b; }
+.lxg-btn--lg { flex: none; padding: 11px 22px; font-size: 13.5px; }
+
+.lxg-back { background: none; border: none; color: var(--muted, #64748b); font-size: 13px; cursor: pointer; padding: 0 0 12px; }
+.lxg-back:hover { color: #14541b; }
+.lxg-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.lxg-step { display: flex; gap: 12px; }
+.lxg-step-n {
+  flex: none; width: 24px; height: 24px; border-radius: 50%; background: #34b233; color: #fff;
+  font-size: 12.5px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+}
+.lxg-step-t { font-size: 14px; font-weight: 700; color: var(--ink, #10233f); }
+.lxg-step-b { font-size: 13px; line-height: 1.55; color: var(--muted, #475569); margin-top: 2px; }
+.lxg-read-foot { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rule, #e2e8f0); display: flex; justify-content: flex-end; }
