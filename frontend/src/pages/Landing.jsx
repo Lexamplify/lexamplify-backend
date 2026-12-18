@@ -526,6 +526,16 @@ export function Footer() {
 export default function Landing() {
   useEffect(() => {
     document.title = 'Lexamplify — Drafting, contract review and case work for Indian advocates';
+    // Deep-link from the outreach email: ?watch=tour scrolls to the product
+    // video. HashRouter owns the URL fragment, so we use a query param here
+    // instead of a plain #tour anchor (which the router would treat as a route).
+    try {
+      if (new URLSearchParams(window.location.search).get('watch') === 'tour') {
+        setTimeout(() => {
+          document.getElementById('tour')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 450);
+      }
+    } catch { /* ignore */ }
   }, []);
   return (
     <div className="lx-landing">
