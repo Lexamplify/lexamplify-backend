@@ -3,7 +3,7 @@ import useOnboardingStore from '../../stores/useOnboardingStore.js';
 import TOUR_SECTIONS from './tourSteps.js';
 
 export default function HelpButton() {
-  const { onboarding, helpOpen, toggleHelp, closeHelp, startTour, restartWizard } = useOnboardingStore();
+  const { onboarding, helpOpen, toggleHelp, closeHelp, startTour, restartWizard, openGuides } = useOnboardingStore();
   const ref = useRef(null);
 
   useEffect(() => {
@@ -21,6 +21,10 @@ export default function HelpButton() {
     <div ref={ref} style={{ position: 'fixed', bottom: 20, right: 20, zIndex: 9999 }}>
       {helpOpen && (
         <div style={menu}>
+          <button style={{ ...menuItem, fontWeight: 700 }} onClick={openGuides}>
+            <span style={menuIcon}>📖</span> Interactive guides
+          </button>
+          <div style={divider} />
           <button style={menuItem} onClick={restartWizard}>
             <span style={menuIcon}>🔄</span> Guided Setup Wizard
           </button>

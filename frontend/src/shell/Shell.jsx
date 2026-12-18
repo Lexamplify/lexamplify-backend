@@ -19,6 +19,8 @@ import EndTourPopup from '../components/onboarding/EndTourPopup.jsx';
 import ImpersonationBanner from '../components/ImpersonationBanner.jsx';
 import UpgradeModal from '../components/UpgradeModal.jsx';
 import AutoDemo from '../components/demo/AutoDemo.jsx';
+import WalkthroughRunner from '../components/demo/WalkthroughRunner.jsx';
+import GuidesHub from '../components/onboarding/GuidesHub.jsx';
 import { OfferMarquee, BetaBadge, BetaFootNote } from '../components/onboarding/BetaOfferBanners.jsx';
 
 const fire = (name) => window.dispatchEvent(new Event(name));
@@ -305,8 +307,10 @@ export default function Shell() {
       <OnboardingWizard />
       <FeatureTour />
       <HelpButton />
+      <GuidesHub />
       <EndTourPopup visible={showEndPopup} onClose={() => setShowEndPopup(false)} />
       <AutoDemo />
+      <WalkthroughRunner />
     </div>
   );
 }
