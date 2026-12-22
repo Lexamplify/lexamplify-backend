@@ -107,6 +107,20 @@ const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics.jsx'));
 const AdminSystem = lazy(() => import('./pages/admin/AdminSystem.jsx'));
 const AdminAudit = lazy(() => import('./pages/admin/AdminAudit.jsx'));
 const AdminAIUsage = lazy(() => import('./pages/admin/AdminAIUsage.jsx'));
+const AdminReferrals = lazy(() => import('./pages/admin/AdminReferrals.jsx'));
+const ReferralsLanding = lazy(() => import('./pages/ReferralsLanding.jsx'));
+const Rewards = lazy(() => import('./pages/Rewards.jsx'));
+
+// Capture a ?ref=CODE on first load (it rides in front of the hash, e.g.
+// lexamplify.com/?ref=ABC#/signup) and keep it so signup can attribute the
+// referral. Runs once at module load.
+function captureRefCode() {
+  try {
+    const code = new URLSearchParams(window.location.search).get('ref');
+    if (code && /^[A-Za-z0-9]{4,16}$/.test(code)) localStorage.setItem('lx_ref_code', code.toUpperCase());
+  } catch { /* ignore */ }
+}
+try { captureRefCode(); } catch { /* ignore */ }
 const AdminBilling = lazy(() => import('./pages/admin/AdminBilling.jsx'));
 const Billing = lazy(() => import('./pages/Billing.jsx'));
 const AdminOutreach = lazy(() => import('./pages/admin/OutreachCRM.jsx'));
@@ -158,6 +172,7 @@ export default function App() {
           <Route path="/features" element={<FeaturesPage />} />
           <Route path="/how" element={<HowPage />} />
           <Route path="/faq" element={<FaqPage />} />
+          <Route path="/referrals" element={<Suspense fallback={null}><ReferralsLanding /></Suspense>} />
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/v1" element={<Suspense fallback={null}><V1Landing /></Suspense>} />
           <Route path="/v2" element={<Suspense fallback={null}><V2Landing /></Suspense>} />
@@ -172,6 +187,7 @@ export default function App() {
             <Route path="/admin/users/:id" element={<AdminUserDetail />} />
             <Route path="/admin/analytics" element={<AdminAnalytics />} />
             <Route path="/admin/ai-usage" element={<AdminAIUsage />} />
+            <Route path="/admin/referrals" element={<AdminReferrals />} />
             <Route path="/admin/billing" element={<AdminBilling />} />
             <Route path="/admin/outreach" element={<AdminOutreach />} />
             <Route path="/admin/system" element={<AdminSystem />} />
@@ -191,6 +207,7 @@ export default function App() {
             <Route path="/calendar" element={<Calendar />} />
             <Route path="/library" element={<Library />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/rewards" element={<Rewards />} />
             <Route path="/billing" element={<Billing />} />
             {/* Nav aliases to the luxury equivalents */}
             <Route path="/start" element={<Home />} />

@@ -571,6 +571,20 @@ def register_user():
         _claim_pending_invites(user)
         _ensure_personal_firm(user)
 
+        # Referral attribution: if this signup carried a referral code (?ref=CODE
+        # captured by the client and posted as ref_code/referral_code), credit the
+        # referrer. Best-effort + dormant unless REFERRALS_ENABLED; never blocks signup.
+        try:
+            from utils import referrals as _ref
+            _ref.record_signup(
+                referee_user_id=user.id,
+                referee_email=user.email,
+                code=(data.get('ref_code') or data.get('referral_code') or data.get('ref')),
+                source='register',
+            )
+        except Exception:
+            pass
+
         return _issue_session_response(
             {"message": "Account created.", "user": {"id": user.id, "email": user.email, "name": user.name, "phone": user.phone}},
             user.id, status=201,

@@ -28,3 +28,16 @@ export const getAnalytics   = ()          => fetch(`${BASE}/api/admin/analytics`
 export const getAudit       = (limit = 120) => fetch(`${BASE}/api/admin/audit?limit=${limit}`).then(j);
 export const getAiUsage     = (days = 30) => fetch(`${BASE}/api/admin/ai-usage?days=${days}`).then(j);
 export const getSystemStatus = ()         => fetch(`${BASE}/api/status`).then(j);
+
+// Referral suite
+export const getReferralOverview = (days = 90) => fetch(`${BASE}/api/admin/referrals/overview?days=${days}`).then(j);
+export const listReferralsAdmin  = (params = {}) => {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString();
+  return fetch(`${BASE}/api/admin/referrals/list${qs ? `?${qs}` : ''}`).then(j);
+};
+export const getReferralConfig   = ()          => fetch(`${BASE}/api/admin/referrals/config`).then(j);
+export const setReferralConfig   = (body)      => jsonPost('/api/admin/referrals/config', body);
+export const getReferralPayouts  = ()          => fetch(`${BASE}/api/admin/referrals/payouts`).then(j);
+export const setReferralPayout   = (id, status) => jsonPost(`/api/admin/referrals/payouts/${id}`, { status });
+export const markReferralPaid    = (body)      => jsonPost('/api/admin/referrals/mark-paid', body);
+export const clawbackReferral    = (body)      => jsonPost('/api/admin/referrals/clawback', body);
