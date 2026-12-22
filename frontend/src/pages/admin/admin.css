@@ -122,6 +122,9 @@
 .adm-btn--warn { background: var(--warn); color: #fff; border-color: var(--warn); }
 .adm-btn:disabled { opacity: .55; cursor: not-allowed; }
 .adm-btn--sm { padding: 6px 12px; font-size: 12.5px; }
+.adm-btn--ghost { background: var(--paper); color: var(--muted, #6b7280); }
+.adm-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 860px) { .adm-grid-2 { grid-template-columns: 1fr; } }
 
 /* ── Detail layout ─────────────────────────────────────────────────────── */
 .adm-detail__top { margin-bottom: 14px; }
