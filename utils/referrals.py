@@ -435,9 +435,14 @@ def _award_for_referral(referral_id, referrer_user_id, referee_user_id, amount, 
                                       rtype="cash", amount=payout, currency=cur, status="pending",
                                       note=f"Partner payout {int(pct)}% of {amount} {cur}")
                     else:
-                        # credit-equivalent for advocates (Rule 36 safe)
-                        val = float(cfg.get("credit_month_value") or 0) or 1.0
-                        months = max(1, int(round(payout / val))) if val else 1
+                        # credit-equivalent for advocates (Rule 36 safe). Convert the
+                        # cash payout into free months at credit_month_value; if that
+                        # isn't configured (0), fall back to a flat 1 month rather
+                        # than treating ₹1 = 1 month. Always capped by stack_cap_months.
+                        val = float(cfg.get("credit_month_value") or 0)
+                        cap = int(cfg.get("stack_cap_months", 12) or 12)
+                        months = max(1, int(round(payout / val))) if val > 0 else 1
+                        months = min(months, cap)
                         _write_reward(conn, referral_id=referral_id, beneficiary_user_id=referrer_user_id,
                                       rtype="credit_months", amount=months, currency=cur, status="unlocked",
                                       note=f"Partner payout as credit ({int(pct)}% of {amount})")
@@ -755,8 +760,19 @@ def list_pending_payouts(limit: int = 200) -> list[dict]:
     return out
 
 
+_PAYOUT_ALIASES = {
+    "paid": "applied", "approve": "applied", "approved": "applied", "pay": "applied",
+    "void": "clawed_back", "reject": "clawed_back", "rejected": "clawed_back", "clawback": "clawed_back",
+    "hold": "pending",
+}
+
+
 def set_payout_status(reward_id, status: str) -> bool:
-    """Admin: approve ('applied'), hold ('pending'), or void ('clawed_back') a cash payout."""
+    """Admin: approve ('applied'/'paid'), hold ('pending'/'hold'), or void
+    ('clawed_back'/'void') a cash payout. Friendly aliases are accepted so the
+    admin UI and API can use either vocabulary."""
+    status = (status or "").strip().lower()
+    status = _PAYOUT_ALIASES.get(status, status)
     if status not in ("applied", "pending", "clawed_back"):
         return False
     try:

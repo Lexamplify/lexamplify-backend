@@ -59,6 +59,7 @@ export default function AdminReferrals() {
       await setReferralConfig({
         program_mode: cfg?.program_mode,
         campaign_multiplier: Number(cfg?.campaign_multiplier) || 1,
+        extra: { credit_month_value: Number(cfg?.credit_month_value) || 0 },
       });
       setNote('Saved.');
       loadAll(days);
@@ -128,6 +129,14 @@ export default function AdminReferrals() {
                   className="adm-select" type="number" step="0.5" min="1"
                   value={cfg?.campaign_multiplier ?? 1}
                   onChange={(e) => setCfg((c) => ({ ...(c || {}), campaign_multiplier: e.target.value }))}
+                />
+              </label>
+              <label className="adm-muted" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: 200 }}>
+                ₹ value of one free month
+                <input
+                  className="adm-select" type="number" step="100" min="0"
+                  value={cfg?.credit_month_value ?? 0}
+                  onChange={(e) => setCfg((c) => ({ ...(c || {}), credit_month_value: e.target.value }))}
                 />
               </label>
               <button className="adm-btn" onClick={saveCfg} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
