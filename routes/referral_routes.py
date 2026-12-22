@@ -92,6 +92,54 @@ def admin_set_payout(reward_id):
     return jsonify({"ok": True, "id": reward_id, "status": status}), 200
 
 
+def _resolve_referee(data):
+    """Return a referee user_id from either referee_user_id or referee_email."""
+    uid = data.get("referee_user_id")
+    if uid:
+        try:
+            return int(uid)
+        except Exception:
+            return None
+    email = (data.get("referee_email") or "").strip().lower()
+    if email:
+        try:
+            from models.user import User
+            u = User.query.filter_by(email=email).first()
+            return int(u.id) if u else None
+        except Exception:
+            return None
+    return None
+
+
+@referral_bp.route("/api/admin/referrals/mark-paid", methods=["POST"])
+@admin_required
+def admin_mark_paid():
+    """Fire the qualifying (paid) event for a referral by hand — for testing and
+    for manual reconciliation until the billing engine calls mark_paid itself."""
+    data = request.get_json(silent=True) or {}
+    rid = _resolve_referee(data)
+    if not rid:
+        return jsonify({"error": True, "message": "Provide referee_user_id or a known referee_email."}), 400
+    try:
+        amount = float(data.get("amount") or 0)
+    except Exception:
+        amount = 0.0
+    referrals.mark_paid(referee_user_id=rid, amount=amount)
+    return jsonify({"ok": True, "referee_user_id": rid, "amount": amount}), 200
+
+
+@referral_bp.route("/api/admin/referrals/clawback", methods=["POST"])
+@admin_required
+def admin_clawback():
+    """Void a referral and claw back its not-yet-applied rewards (refund/chargeback)."""
+    data = request.get_json(silent=True) or {}
+    rid = _resolve_referee(data)
+    if not rid:
+        return jsonify({"error": True, "message": "Provide referee_user_id or a known referee_email."}), 400
+    referrals.clawback_for_referee(rid, reason=(data.get("reason") or "refund"))
+    return jsonify({"ok": True, "referee_user_id": rid}), 200
+
+
 @referral_bp.route("/api/admin/referrals/config", methods=["GET", "POST"])
 @admin_required
 def admin_config():

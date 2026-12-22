@@ -39,3 +39,5 @@ export const getReferralConfig   = ()          => fetch(`${BASE}/api/admin/refer
 export const setReferralConfig   = (body)      => jsonPost('/api/admin/referrals/config', body);
 export const getReferralPayouts  = ()          => fetch(`${BASE}/api/admin/referrals/payouts`).then(j);
 export const setReferralPayout   = (id, status) => jsonPost(`/api/admin/referrals/payouts/${id}`, { status });
+export const markReferralPaid    = (body)      => jsonPost('/api/admin/referrals/mark-paid', body);
+export const clawbackReferral    = (body)      => jsonPost('/api/admin/referrals/clawback', body);

@@ -3,6 +3,7 @@ import { Gift, TrendingUp, Wallet, Users, Target, Activity, BadgeCheck } from 'l
 import {
   getReferralOverview, getReferralConfig, setReferralConfig,
   getReferralPayouts, setReferralPayout,
+  listReferralsAdmin, markReferralPaid, clawbackReferral,
 } from '../../services/adminApi.js';
 import { Page, Reveal, Stagger, CountUp, SkeletonKpis } from './ui.jsx';
 
@@ -30,6 +31,7 @@ export default function AdminReferrals() {
   const [data, setData] = useState(null);
   const [cfg, setCfg] = useState(null);
   const [payouts, setPayouts] = useState([]);
+  const [refs, setRefs] = useState([]);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -41,11 +43,13 @@ export default function AdminReferrals() {
       getReferralOverview(d),
       getReferralConfig().catch(() => null),
       getReferralPayouts().catch(() => ({ payouts: [] })),
+      listReferralsAdmin({ limit: 50 }).catch(() => ({ referrals: [] })),
     ])
-      .then(([ov, c, p]) => {
+      .then(([ov, c, p, l]) => {
         setData(ov);
         if (c) setCfg(c.config || c);
         setPayouts(p?.payouts || p?.items || []);
+        setRefs(l?.referrals || []);
         setLoading(false);
       })
       .catch((e) => { setErr(e.message); setLoading(false); });
@@ -71,6 +75,22 @@ export default function AdminReferrals() {
     try { await setReferralPayout(id, status); setPayouts((p) => p.filter((r) => r.id !== id)); }
     catch (e) { setErr(e.message || 'Could not update payout'); }
   };
+
+  const markPaid = async (row) => {
+    const raw = window.prompt(`Record a paid subscription for referee #${row.referee_user_id} — amount (₹)?`, '0');
+    if (raw == null) return;
+    const amount = Number(raw) || 0;
+    try { await markReferralPaid({ referee_user_id: row.referee_user_id, amount }); loadAll(days); }
+    catch (e) { setErr(e.message || 'Could not mark paid'); }
+  };
+
+  const clawback = async (row) => {
+    if (!window.confirm(`Void referral for referee #${row.referee_user_id} and claw back unpaid rewards?`)) return;
+    try { await clawbackReferral({ referee_user_id: row.referee_user_id }); loadAll(days); }
+    catch (e) { setErr(e.message || 'Could not clawback'); }
+  };
+
+  const STATUS_TONE = { signed_up: 'free', activated: 'free', paid: 'active', rewarded: 'pro', void: 'blocked' };
 
   const ec = data?.economics || {};
   const f = data?.funnel || {};
@@ -199,6 +219,48 @@ export default function AdminReferrals() {
                       <td style={{ textAlign: 'right' }}>{inr(r.revenue)}</td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            )}
+          </Reveal>
+
+          <Reveal className="adm-card">
+            <div className="adm-card__t">Referrals <small>latest 50 — mark a subscription paid to unlock rewards</small></div>
+            {refs.length === 0 ? (
+              <div className="adm-muted" style={{ padding: 16 }}>No referrals yet.</div>
+            ) : (
+              <table className="adm-table adm-table--tight">
+                <thead>
+                  <tr>
+                    <th>Referee</th>
+                    <th>Referrer</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Amount</th>
+                    <th style={{ textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {refs.map((r) => {
+                    const done = r.status === 'paid' || r.status === 'rewarded';
+                    const voided = r.status === 'void';
+                    return (
+                      <tr key={r.id}>
+                        <td className="u-name">{r.referee_email || `#${r.referee_user_id}`}</td>
+                        <td className="adm-muted">#{r.referrer_user_id}</td>
+                        <td><span className={`adm-pill adm-pill--${STATUS_TONE[r.status] || 'default'}`}>{r.status}</span></td>
+                        <td style={{ textAlign: 'right' }}>{r.amount_paid ? inr(r.amount_paid) : '—'}</td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {!done && !voided && (
+                            <button className="adm-btn adm-btn--sm" onClick={() => markPaid(r)}>Mark paid</button>
+                          )}
+                          {done && (
+                            <button className="adm-btn adm-btn--sm adm-btn--ghost" onClick={() => clawback(r)}>Clawback</button>
+                          )}
+                          {voided && <span className="adm-muted">voided</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
