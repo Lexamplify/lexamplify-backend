@@ -83,10 +83,16 @@ def test_five_step_dependency_plan(db):
     assert t["steps"][2]["output"]["count"] == 1             # step 3 saw step 2's matter
 
 
-def test_planner_rejects_forward_dependency(db):
+def test_planner_ignores_forward_dependency(db):
+    # The planner no longer FAILS a plan that references a not-yet-run (forward)
+    # or stale dependency — it simply drops the bad edge and runs the step
+    # (agent/planner.py: "a stale/forward dep is simply ignored"). So the plan
+    # proceeds: list_matters (read) runs, then create_matter (a write) is held
+    # for approval -> WAITING_FOR_USER, rather than the whole task being rejected.
     fake([{"plan": [
         {"tool": "list_matters", "inputs": {}, "depends_on": [1]},   # depends on a LATER step
         {"tool": "create_matter", "inputs": {"title": "X"}},
     ], "reply": "ok"}])
     t = engine.submit_task(db, 1, 10, "weird plan")
-    assert t["state"] == "FAILED"
+    assert t["state"] != "FAILED"
+    assert t["state"] in ("WAITING_FOR_USER", "WAITING_FOR_APPROVAL", "COMPLETED")

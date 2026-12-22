@@ -39,6 +39,7 @@ import utils.access as _access
 # HTTP codes used when a guard trips.
 _HTTP_BUDGET = 429   # per-user daily budget exhausted (client-attributable)
 _HTTP_HALT = 503     # kill switch or global spike (service-wide halt)
+_HTTP_CREDITS = 402  # firm credit allocation exhausted (payment-required)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -186,6 +187,17 @@ def ai_block_reason(user_id) -> Optional[str]:
         tripped, reason = over_daily_budget(user_id)
         if tripped:
             return reason
+        # Firm credit allocation (utils/ai_credits.py), lowest precedence. Its own
+        # CREDITS_ENABLED/CREDITS_ENFORCE flags make it a no-op until flipped, and
+        # it fails open; this one hook gives every @enforce_ai_budget route credit
+        # enforcement with no further wiring.
+        try:
+            from utils import ai_credits
+            credit_reason = ai_credits.block_reason(user_id)
+            if credit_reason:
+                return credit_reason
+        except Exception:
+            pass
     except Exception as exc:  # noqa: BLE001 — fail open: a guard error must not block.
         print(f"[ai_budget] ai_block_reason failed open: {exc}")
         return None
@@ -193,7 +205,10 @@ def ai_block_reason(user_id) -> Optional[str]:
 
 
 def _status_for(reason: str) -> int:
-    """429 for a per-user budget block; 503 for a service-wide halt (kill/spike)."""
+    """402 for a firm credit block; 429 for a per-user budget block; 503 for a
+    service-wide halt (kill/spike)."""
+    if reason and reason.startswith("AI credit allocation"):
+        return _HTTP_CREDITS
     return _HTTP_BUDGET if reason and reason.startswith("daily AI budget") else _HTTP_HALT
 
 
@@ -227,9 +242,13 @@ def ai_guard():
     try:
         from flask import jsonify
         status = _status_for(reason)
+        _code = {
+            _HTTP_CREDITS: "ai_credits",
+            _HTTP_BUDGET: "ai_budget",
+        }.get(status, "ai_unavailable")
         body = {
             "error": True,
-            "code": "ai_budget" if status == _HTTP_BUDGET else "ai_unavailable",
+            "code": _code,
             "message": reason,
         }
         if status == _HTTP_HALT:

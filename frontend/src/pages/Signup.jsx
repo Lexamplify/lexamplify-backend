@@ -99,6 +99,7 @@ export default function Signup() {
     try {
       const body = { name: name.trim(), email: email.trim(), password };
       if (phone.trim()) body.phone = phone.trim();
+      try { const rc = localStorage.getItem('lx_ref_code'); if (rc) body.ref_code = rc; } catch { /* ignore */ }
       const res = await fetch(`${API_BASE}/api/auth/register`, {
         method: 'POST',
         credentials: 'include',

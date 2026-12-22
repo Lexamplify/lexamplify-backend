@@ -1,0 +1,148 @@
+/* LexAmplify beta-launch banners — light background, brand green (#34b233), no gradients. */
+
+:root {
+  --lx-offer-green: #34b233;
+  --lx-offer-ink: #14541b;
+}
+
+/* ---- Offer marquee (top of app) ---- */
+.lx-offer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 38px;
+  padding: 0 12px;
+  background: #f0faef;                 /* light green tint, no gradient */
+  border-bottom: 1px solid rgba(52, 178, 51, 0.28);
+  color: var(--lx-offer-ink);
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  overflow: hidden;
+  flex: none;
+}
+.lx-offer__tag {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--lx-offer-green);
+  color: #fff;
+}
+.lx-offer__viewport { position: relative; flex: 1 1 auto; overflow: hidden; height: 100%; }
+.lx-offer__track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  will-change: transform;
+  animation: lx-offer-marquee 26s linear infinite;
+}
+.lx-offer:hover .lx-offer__track { animation-play-state: paused; }
+.lx-offer__group { display: inline-flex; align-items: center; }
+.lx-offer__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 22px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.lx-offer__dot { color: var(--lx-offer-green); font-size: 14px; }
+.lx-offer__close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--lx-offer-ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 6px;
+  opacity: 0.65;
+}
+.lx-offer__close:hover { opacity: 1; background: rgba(52, 178, 51, 0.12); }
+
+@keyframes lx-offer-marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }   /* two identical groups → seamless loop */
+}
+@media (prefers-reduced-motion: reduce) {
+  .lx-offer__track { animation: none; }
+}
+
+/* ---- BETA pill (next to the chamber brand) ---- */
+.lx-beta-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--lx-offer-green);
+  color: #fff;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  cursor: default;
+  vertical-align: middle;
+}
+
+/* ---- Beta foot note (sidebar bottom) ---- */
+.lx-beta-foot {
+  padding: 8px 14px 4px;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--rail-muted, #8a97a8);
+}
+.lx-beta-foot a {
+  color: var(--lx-offer-green);
+  text-decoration: none;
+  font-weight: 600;
+  word-break: break-all;
+}
+.lx-beta-foot a:hover { text-decoration: underline; }
+
+/* Collapsed sidebar hides the verbose note; the BETA pill still shows. */
+.rail--mini .lx-beta-foot { display: none; }
+
+/* ---- Onboarding free-trial CTA (replaces the hidden plan picker) ---- */
+.obw-free-cta {
+  border: 1px solid rgba(52, 178, 51, 0.30);
+  background: #f0faef;
+  border-radius: 12px;
+  padding: 20px 22px;
+  text-align: center;
+}
+.obw-free-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--lx-offer-green);
+  color: #fff;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.obw-free-title {
+  margin-top: 12px;
+  font-family: 'Source Serif 4', Georgia, serif;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--lx-offer-ink);
+}
+.obw-free-sub {
+  margin: 6px auto 0;
+  max-width: 460px;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #3a4a5a;
+}

@@ -114,6 +114,7 @@ def record_ai_event(
     """
     if not enabled():
         return
+    _ai_event_id = None
     try:
         if user_id is None:
             user_id = _current_uid()
@@ -127,7 +128,7 @@ def record_ai_event(
                 est_cost_usd = None
         conn = _access._conn()
         try:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO ai_events (created_at, user_id, feature, provider, model, "
                 "prompt_tokens, completion_tokens, total_tokens, est_cost_usd, latency_ms, "
                 "outcome, fallback_from, request_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -148,6 +149,10 @@ def record_ai_event(
                 ),
             )
             try:
+                _ai_event_id = cur.lastrowid
+            except Exception:
+                _ai_event_id = None
+            try:
                 conn.commit()
             except Exception:
                 pass
@@ -155,6 +160,27 @@ def record_ai_event(
             conn.close()
     except Exception as exc:  # noqa: BLE001
         print(f"[ai_events] record failed: {exc}")
+
+    # Credit ledger: mirror this metered call as a signed `consume` row on the
+    # firm-scoped ledger (utils/ai_credits.py). This is the SINGLE decrement hook
+    # -- llm_client.completion() and the raw-SDK meter() both funnel through here,
+    # so every metered call is covered by one place. Best-effort and never raises;
+    # a no-op unless CREDITS_ENABLED is on and a firm resolves for the user.
+    # METADATA ONLY -- token counts, never prompt/response text. A successful AI
+    # call is only charged (outcome ok/fallback); error rows consume nothing.
+    if outcome in ("ok", "fallback"):
+        try:
+            from utils import ai_credits
+            ai_credits.record_consumption(
+                user_id=user_id,
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                ai_event_id=_ai_event_id,
+            )
+        except Exception:
+            pass
     # Evaluation layer: best-effort Langfuse generation per metered call. This is
     # the SINGLE trace hook — llm_client.completion() and the raw-SDK meter()
     # context manager both funnel here, so every metered call is covered. It is a

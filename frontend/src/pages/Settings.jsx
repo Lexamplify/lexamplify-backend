@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
@@ -18,7 +18,7 @@ function csrf() {
   return m ? decodeURIComponent(m[1]) : '';
 }
 
-const TABS = ['Profile', 'Chambers', 'Team', 'Billing', 'Notifications', 'Contract checklist', 'Integrations', 'Security', 'Appearance'];
+const TABS = ['Profile', 'Chambers', 'Team', 'AI usage', 'Billing', 'Notifications', 'Contract checklist', 'Integrations', 'Security', 'Appearance'];
 
 function Row({ label, hint, children }) {
   return (
@@ -242,6 +242,8 @@ export default function Settings() {
         </>)}
 
         {tab === 'Team' && <TeamSection />}
+
+        {tab === 'AI usage' && <UsageSection />}
 
         {tab === 'Billing' && <BillingSection user={user} />}
 
@@ -712,6 +714,28 @@ const ROLE_HINT  = {
   staff:  'Appointments, client details, document filing and a few reports.',
 };
 
+// The three built-in tiers, used as the role-picker fallback until the firm's
+// own named roles arrive from /api/practice/me (meta.roles). Custom roles have
+// key `custom:<id>` and a `base_role`; their permissions follow that base tier.
+const BASE_ROLE_OPTS = [
+  { key: 'junior', label: ROLE_LABEL.junior, base_role: 'junior' },
+  { key: 'senior', label: ROLE_LABEL.senior, base_role: 'senior' },
+  { key: 'staff',  label: ROLE_LABEL.staff,  base_role: 'staff'  },
+];
+const rolesOrBase = (roles) => (Array.isArray(roles) && roles.length ? roles : BASE_ROLE_OPTS);
+const roleHintFor = (roles, key) => {
+  const o = (roles || []).find((r) => r.key === key);
+  return ROLE_HINT[(o && o.base_role) || key] || '';
+};
+const TEAM_SORTS = { name: 'Name (A–Z)', role: 'Role', cases: 'Most active cases' };
+function sortTeam(list, sort) {
+  const by = [...list];
+  if (sort === 'role') by.sort((a, b) => (a.role_label || a.role || '').localeCompare(b.role_label || b.role || '') || (a.name || '').localeCompare(b.name || ''));
+  else if (sort === 'cases') by.sort((a, b) => (b.active_cases || 0) - (a.active_cases || 0) || (a.name || '').localeCompare(b.name || ''));
+  else by.sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
+  return by;
+}
+
 function TeamSection() {
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -720,6 +744,12 @@ function TeamSection() {
   const [edit, setEdit] = useState(null);         // member being edited
   const [canManage, setCanManage] = useState(false);
   const [firmReady, setFirmReady] = useState(true);
+  const [roles, setRoles] = useState([]);         // meta.roles: base tiers + firm's custom roles
+  const [showRoles, setShowRoles] = useState(false);
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [sort, setSort] = useState('name');
+  const [view, setView] = useState('list');       // 'list' | 'analytics'
 
   const load = useCallback(async () => {
     setLoading(true); setErr('');
@@ -733,10 +763,11 @@ function TeamSection() {
       if (!r.ok) throw new Error('Could not load members.');
       const data = await r.json();
       setMembers(Array.isArray(data.members) ? data.members : []);
-      // Fetch /practice/me to know if you're the Senior who can manage
+      // Fetch /practice/me to know if you're the Senior who can manage + the role list
       const me = await fetch(`${API_BASE}/api/practice/me`, { credentials: 'include' })
         .then((x) => (x.ok ? x.json() : null)).catch(() => null);
       setCanManage(me?.member?.role === 'senior');
+      setRoles(Array.isArray(me?.meta?.roles) ? me.meta.roles : []);
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -763,20 +794,72 @@ function TeamSection() {
           {loading ? 'Loading…' : `${members.length} member${members.length === 1 ? '' : 's'}`}
         </div>
         {canManage && (
-          <button className="lx-btn lx-btn--primary lx-btn--sm" data-tour="add-member-btn" onClick={() => setShowAdd(true)}>
-            <Ic.Plus size={14} /> Add member
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', border: '1px solid var(--rule)', borderRadius: 8, overflow: 'hidden' }}>
+              {[['list', 'List'], ['analytics', 'Analytics']].map(([k, lbl]) => (
+                <button key={k} className="lx-btn lx-btn--sm"
+                  onClick={() => setView(k)}
+                  style={{ border: 0, borderRadius: 0, background: view === k ? 'var(--accent-soft)' : 'transparent',
+                           color: view === k ? 'var(--accent-ink, var(--accent))' : 'var(--ink-soft, var(--muted))', fontWeight: 600 }}>
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setShowRoles(true)}>
+              <Ic.Shield size={14} /> Manage roles
+            </button>
+            <button className="lx-btn lx-btn--primary lx-btn--sm" data-tour="add-member-btn" onClick={() => setShowAdd(true)}>
+              <Ic.Plus size={14} /> Add member
+            </button>
+          </div>
         )}
       </div>
 
+      {view === 'analytics' && canManage && <TeamAnalytics />}
+
+      {view === 'list' && !loading && members.length > 0 && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+          <input
+            className="inp"
+            placeholder="Search name or email…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ flex: '1 1 180px', minWidth: 140, height: 38 }}
+          />
+          <select className="inp" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} style={{ width: 'auto', height: 38 }}>
+            <option value="">All roles</option>
+            {rolesOrBase(roles).map((r) => (
+              <option key={r.key} value={r.key}>{r.label}</option>
+            ))}
+          </select>
+          <select className="inp" value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: 'auto', height: 38 }}>
+            {Object.entries(TEAM_SORTS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {err && <div role="alert" style={{ color: 'var(--risk)', fontSize: 13, marginBottom: 12 }}>{err}</div>}
 
+      {view === 'list' && (
       <div className="lx-list">
         {loading ? (
           <div className="lx-empty"><p>Loading members…</p></div>
         ) : members.length === 0 ? (
           <div className="lx-empty"><p>No team members yet.</p></div>
-        ) : members.map((mem) => {
+        ) : (() => {
+          const q = search.trim().toLowerCase();
+          const shown = sortTeam(
+            members.filter((m) => {
+              if (roleFilter && (m.role_key || m.role) !== roleFilter) return false;
+              if (q && !((m.name || '').toLowerCase().includes(q) || (m.email || '').toLowerCase().includes(q))) return false;
+              return true;
+            }),
+            sort,
+          );
+          if (shown.length === 0) return <div className="lx-empty"><p>No members match your filter.</p></div>;
+          return shown.map((mem) => {
           const initial = (mem.name || mem.email || 'A').trim().charAt(0).toUpperCase();
           return (
             <div className="lx-item" key={mem.id} style={{ padding: '14px 2px' }}>
@@ -808,19 +891,24 @@ function TeamSection() {
               )}
             </div>
           );
-        })}
+          });
+        })()}
       </div>
+      )}
 
-      <p className="lx-muted" style={{ marginTop: 14, fontSize: 13, lineHeight: 1.5 }}>
-        Senior Advocates see every case. Juniors see only cases assigned to them, plus any case tagged with a team they're in. Staff see appointments and client contacts.
-      </p>
+      {view === 'list' && (
+        <p className="lx-muted" style={{ marginTop: 14, fontSize: 13, lineHeight: 1.5 }}>
+          Senior Advocates see every case. Juniors see only cases assigned to them, plus any case tagged with a team they're in. Staff see appointments and client contacts.
+        </p>
+      )}
 
       {/* Groups / teams within the practice — power the shared-case design.
           Tagging a case with a group lets every member of that group see it. */}
-      <GroupsSection firmMembers={members} canManage={canManage} />
+      {view === 'list' && <GroupsSection firmMembers={members} canManage={canManage} />}
 
       {showAdd && (
         <AddMemberModal
+          roles={roles}
           onClose={() => setShowAdd(false)}
           onSaved={() => { setShowAdd(false); load(); window.dispatchEvent(new Event('lx:member-added')); }}
         />
@@ -828,16 +916,174 @@ function TeamSection() {
       {edit && (
         <EditMemberModal
           member={edit}
+          roles={roles}
           onClose={() => setEdit(null)}
           onSaved={() => { setEdit(null); load(); }}
+        />
+      )}
+      {showRoles && (
+        <RolesManager
+          onClose={() => setShowRoles(false)}
+          onChanged={() => load()}
         />
       )}
     </>
   );
 }
 
+/* ──────────────────────────────────────────────────────────────────────────────
+ * TEAM ANALYTICS — per-member usage for whoever manages the team: case load,
+ * recent activity (audit actions), and AI usage over a window. Sortable by any
+ * column. Reads /api/practice/team-analytics (manage_team-gated server-side).
+ * ────────────────────────────────────────────────────────────────────────────── */
+function fmtLastSeen(iso) {
+  if (!iso) return '—';
+  try {
+    const d = new Date(/Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso.replace(' ', 'T')}Z`);
+    const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days < 30) return `${days}d ago`;
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' });
+  } catch { return '—'; }
+}
+
+function TeamAnalytics() {
+  const [rows, setRows] = useState(null);
+  const [days, setDays] = useState(30);
+  const [aiOk, setAiOk] = useState(true);
+  const [err, setErr] = useState('');
+  const [sort, setSort] = useState({ key: 'open_cases', dir: 'desc' });
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      setErr('');
+      try {
+        const r = await fetch(`${API_BASE}/api/practice/team-analytics?days=${days}`, { credentials: 'include' });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.message || 'Could not load analytics.');
+        if (!alive) return;
+        setRows(Array.isArray(j.members) ? j.members : []);
+        setAiOk(j.ai_available !== false);
+      } catch (e) { if (alive) { setErr(e.message); setRows([]); } }
+    })();
+    return () => { alive = false; };
+  }, [days]);
+
+  const COLS = [
+    { key: 'name', label: 'Member', num: false },
+    { key: 'role_label', label: 'Role', num: false },
+    { key: 'open_cases', label: 'Open', num: true, hint: 'Open cases' },
+    { key: 'total_cases', label: 'Total', num: true, hint: 'Total cases' },
+    { key: 'closed_cases', label: 'Closed', num: true, hint: 'Closed cases' },
+    { key: 'actions', label: 'Activity', num: true, hint: 'Logged actions in the window' },
+    ...(aiOk ? [
+      { key: 'ai_calls', label: 'AI calls', num: true, hint: 'AI requests in the window' },
+      { key: 'ai_cost_usd', label: 'AI cost', num: true, money: true, hint: 'Estimated AI spend (USD)' },
+    ] : []),
+    { key: 'last_seen', label: 'Last active', num: false },
+  ];
+
+  const sorted = (() => {
+    if (!rows) return [];
+    const { key, dir } = sort;
+    const mul = dir === 'asc' ? 1 : -1;
+    const col = COLS.find((c) => c.key === key) || {};
+    return [...rows].sort((a, b) => {
+      let va = a[key], vb = b[key];
+      if (col.num) { va = Number(va || 0); vb = Number(vb || 0); return (va - vb) * mul; }
+      return String(va || '').localeCompare(String(vb || '')) * mul;
+    });
+  })();
+
+  const clickSort = (k) => setSort((s) => (s.key === k ? { key: k, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key: k, dir: 'desc' }));
+  const th = { textAlign: 'left', padding: '8px 10px', fontSize: 11.5, fontWeight: 700, letterSpacing: '.03em',
+               textTransform: 'uppercase', color: 'var(--muted)', cursor: 'pointer', whiteSpace: 'nowrap', userSelect: 'none' };
+  const td = { padding: '10px', fontSize: 13.5, borderTop: '1px solid var(--rule-soft, var(--rule))', whiteSpace: 'nowrap' };
+  const caret = (k) => (sort.key === k ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '');
+
+  const totals = sorted.reduce((t, r) => ({
+    open: t.open + (r.open_cases || 0), total: t.total + (r.total_cases || 0),
+    actions: t.actions + (r.actions || 0), ai_calls: t.ai_calls + (r.ai_calls || 0),
+    ai_cost: t.ai_cost + (r.ai_cost_usd || 0),
+  }), { open: 0, total: 0, actions: 0, ai_calls: 0, ai_cost: 0 });
+
+  return (
+    <div style={{ marginTop: 4 }}>
+      <div className="lx-between" style={{ alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+        <div className="lx-muted" style={{ fontSize: 13 }}>
+          Per-member usage over the last {days} days. Click a column to sort.
+        </div>
+        <select className="inp" value={days} onChange={(e) => setDays(Number(e.target.value))} style={{ width: 'auto', height: 36 }}>
+          {[7, 30, 90, 365].map((d) => <option key={d} value={d}>Last {d} days</option>)}
+        </select>
+      </div>
+
+      {err && <div role="alert" style={{ color: 'var(--risk)', fontSize: 13, marginBottom: 10 }}>{err}</div>}
+      {!aiOk && !err && (
+        <div className="lx-muted" style={{ fontSize: 12.5, marginBottom: 10 }}>
+          AI-usage metering isn't enabled on this deployment, so AI columns are hidden.
+        </div>
+      )}
+
+      {rows === null ? (
+        <div className="lx-empty"><p>Loading analytics…</p></div>
+      ) : rows.length === 0 ? (
+        <div className="lx-empty"><p>No members to report on.</p></div>
+      ) : (
+        <div style={{ overflowX: 'auto', border: '1px solid var(--rule)', borderRadius: 12 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
+            <thead>
+              <tr>
+                {COLS.map((c) => (
+                  <th key={c.key} title={c.hint || ''} onClick={() => clickSort(c.key)}
+                    style={{ ...th, textAlign: c.num ? 'right' : 'left' }}>
+                    {c.label}{caret(c.key)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.id} style={{ opacity: r.active ? 1 : 0.55 }}>
+                  <td style={td}>
+                    <span style={{ fontWeight: 600 }}>{r.name || '—'}</span>
+                    {!r.active && <span className="lx-badge lx-badge--muted" style={{ marginLeft: 8 }}>Inactive</span>}
+                  </td>
+                  <td style={td}>{r.role_label || '—'}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.open_cases}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.total_cases}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.closed_cases}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{r.actions}</td>
+                  {aiOk && <td style={{ ...td, textAlign: 'right' }}>{r.ai_calls}</td>}
+                  {aiOk && <td style={{ ...td, textAlign: 'right' }}>${(r.ai_cost_usd || 0).toFixed(2)}</td>}
+                  <td style={{ ...td, textAlign: 'left', color: 'var(--muted)' }}>{fmtLastSeen(r.last_seen)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr style={{ fontWeight: 700 }}>
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }}>Firm total</td>
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }} />
+                <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.open}</td>
+                <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.total}</td>
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }} />
+                <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.actions}</td>
+                {aiOk && <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>{totals.ai_calls}</td>}
+                {aiOk && <td style={{ ...td, textAlign: 'right', borderTop: '1px solid var(--rule)' }}>${totals.ai_cost.toFixed(2)}</td>}
+                <td style={{ ...td, borderTop: '1px solid var(--rule)' }} />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Add a new firm member. Handles both "create new account" and "link existing LexAmplify user". */
-function AddMemberModal({ onClose, onSaved }) {
+function AddMemberModal({ onClose, onSaved, roles }) {
   const [f, setF] = useState({ email: '', name: '', phone: '', role: 'junior', password: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -1000,11 +1246,11 @@ function AddMemberModal({ onClose, onSaved }) {
                 onChange={set('role')}
                 style={{ background: 'var(--bg-card, var(--paper))' }}
               >
-                <option value="junior">{ROLE_LABEL.junior}</option>
-                <option value="senior">{ROLE_LABEL.senior}</option>
-                <option value="staff">{ROLE_LABEL.staff}</option>
+                {rolesOrBase(roles).map((r) => (
+                  <option key={r.key} value={r.key}>{r.label}</option>
+                ))}
               </select>
-              <p className="form-hint" style={{ marginTop: 6 }}>{ROLE_HINT[f.role]}</p>
+              <p className="form-hint" style={{ marginTop: 6 }}>{roleHintFor(roles, f.role)}</p>
             </div>
 
             {!linkExisting && (
@@ -1193,8 +1439,10 @@ function MemberGrantsSection({ member }) {
   );
 }
 
-function EditMemberModal({ member, onClose, onSaved }) {
-  const [role, setRole] = useState(member.role);
+function EditMemberModal({ member, onClose, onSaved, roles }) {
+  // Pre-select the member's current role: custom roles arrive as role_key
+  // (`custom:<id>`); fall back to the base tier.
+  const [role, setRole] = useState(member.role_key || member.role);
   const [active, setActive] = useState(member.active !== false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -1228,11 +1476,11 @@ function EditMemberModal({ member, onClose, onSaved }) {
       {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
       <div><label className="lbl">Role</label>
         <select className="inp" value={role} onChange={(e) => setRole(e.target.value)} style={{ background: 'var(--bg-card)' }}>
-          <option value="junior">{ROLE_LABEL.junior}</option>
-          <option value="senior">{ROLE_LABEL.senior}</option>
-          <option value="staff">{ROLE_LABEL.staff}</option>
+          {rolesOrBase(roles).map((r) => (
+            <option key={r.key} value={r.key}>{r.label}</option>
+          ))}
         </select>
-        <div className="lx-muted" style={{ fontSize: 12.5, marginTop: 4 }}>{ROLE_HINT[role]}</div>
+        <div className="lx-muted" style={{ fontSize: 12.5, marginTop: 4 }}>{roleHintFor(roles, role)}</div>
       </div>
       <div className="lx-between" style={{ marginTop: 14, padding: '12px 0', borderTop: '1px solid var(--rule)' }}>
         <div>
@@ -1258,6 +1506,224 @@ function EditMemberModal({ member, onClose, onSaved }) {
         </button>
       </div>
       {member.active !== false && <MemberGrantsSection member={member} />}
+    </Modal>
+  );
+}
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * ROLES MANAGER — a firm defines its own role NAMES (e.g. "Associate",
+ * "Paralegal", "Managing Partner"). Each custom role maps to one of the three
+ * base permission tiers (Junior / Senior / Office staff); only the label the
+ * firm sees changes — the underlying access always follows the base tier.
+ * CRUD against /api/practice/roles.
+ * ────────────────────────────────────────────────────────────────────────────── */
+
+// A small on/off switch for one capability.
+function PermToggle({ label, on, onChange, disabled }) {
+  return (
+    <button type="button" onClick={() => onChange(!on)} disabled={disabled}
+      style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left',
+               background: 'transparent', border: 0, padding: '7px 0', cursor: disabled ? 'default' : 'pointer' }}>
+      <span style={{ width: 38, height: 22, flexShrink: 0, borderRadius: 999, position: 'relative',
+                     background: on ? 'var(--accent)' : 'var(--rule)', transition: 'background .15s' }}>
+        <span style={{ position: 'absolute', top: 3, left: on ? 19 : 3, width: 16, height: 16, borderRadius: '50%',
+                       background: 'var(--paper)', transition: 'left .15s', boxShadow: '0 1px 2px rgba(20,28,43,.3)' }} />
+      </span>
+      <span style={{ fontSize: 13.5, color: 'var(--ink)' }}>{label}</span>
+    </button>
+  );
+}
+
+/* The full create/edit form for one role: name, permission level (base tier),
+ * case scope, and a toggle per capability. Toggles default to the base tier and
+ * the firm flips only what it wants to change. */
+function RoleForm({ initial, catalog, basePerms, caseScopes, bases, busy, onCancel, onSave }) {
+  const isNew = !initial?.id;
+  const [label, setLabel] = useState(initial?.label || '');
+  const [base, setBase] = useState(initial?.base_role || 'junior');
+  const [scope, setScope] = useState(initial?.case_scope || 'inherit');
+  // perms: the effective on/off map. Seed from the role's effective perms, else base defaults.
+  const [perms, setPerms] = useState(() => ({ ...(basePerms[initial?.base_role || 'junior'] || {}), ...(initial?.permissions || {}) }));
+
+  // Switching the permission level re-seeds every toggle to that tier's defaults.
+  const changeBase = (b) => { setBase(b); setPerms({ ...(basePerms[b] || {}) }); };
+  const groups = [...new Set((catalog || []).map((c) => c.group))];
+
+  return (
+    <div style={{ border: '1px solid var(--rule)', borderRadius: 12, padding: 16, marginBottom: 14, background: 'var(--paper-2, var(--bg-card))' }}>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 180px' }}>
+          <label className="lbl">Role name</label>
+          <input className="inp" value={label} maxLength={60} autoFocus placeholder="e.g. Associate, Paralegal"
+            onChange={(e) => setLabel(e.target.value)} style={{ background: 'var(--bg-card)' }} />
+        </div>
+        <div style={{ flex: '0 1 180px' }}>
+          <label className="lbl">Permission level</label>
+          <select className="inp" value={base} onChange={(e) => changeBase(e.target.value)} style={{ background: 'var(--bg-card)' }}>
+            {bases.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
+          </select>
+        </div>
+      </div>
+      <p className="form-hint" style={{ marginTop: 6 }}>Sets the starting point for every permission below. {ROLE_HINT[base]}</p>
+
+      <div style={{ marginTop: 10 }}>
+        <label className="lbl">Which cases this role sees &amp; edits</label>
+        <select className="inp" value={scope} onChange={(e) => setScope(e.target.value)} style={{ background: 'var(--bg-card)' }}>
+          {(caseScopes || []).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <label className="lbl" style={{ marginBottom: 2 }}>Permissions</label>
+        <p className="form-hint" style={{ marginTop: 0, marginBottom: 6 }}>Each starts from the permission level above — toggle to override.</p>
+        {groups.map((g) => (
+          <div key={g} style={{ marginBottom: 8 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', color: 'var(--muted)', marginTop: 8, marginBottom: 2 }}>{g}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', columnGap: 18 }}>
+              {catalog.filter((c) => c.group === g).map((c) => (
+                <PermToggle key={c.key} label={c.label} on={!!perms[c.key]} disabled={busy}
+                  onChange={(v) => setPerms((p) => ({ ...p, [c.key]: v }))} />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, marginTop: 14, justifyContent: 'flex-end' }}>
+        <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button className="lx-btn lx-btn--primary lx-btn--sm" disabled={busy || !label.trim()}
+          onClick={() => onSave({ id: initial?.id || null, label: label.trim(), base_role: base,
+                                  case_scope: scope, permissions: perms })}>
+          {busy ? 'Saving…' : isNew ? 'Create role' : 'Save changes'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RolesManager({ onClose, onChanged }) {
+  const [roles, setRoles] = useState(null);      // custom roles (with effective perms + scope)
+  const [bases, setBases] = useState([]);        // base tiers [{key,label}]
+  const [catalog, setCatalog] = useState([]);    // [{key,label,group}]
+  const [basePerms, setBasePerms] = useState({});// {base: {key:bool}}
+  const [caseScopes, setCaseScopes] = useState([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(null);  // role being edited, {} = new, null = none
+  const dirty = useRef(false);
+
+  const load = useCallback(async () => {
+    setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles`, { credentials: 'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Could not load roles.');
+      setRoles(Array.isArray(d.roles) ? d.roles : []);
+      setBases(Array.isArray(d.base_roles) ? d.base_roles : []);
+      setCatalog(Array.isArray(d.perm_catalog) ? d.perm_catalog : []);
+      setBasePerms(d.base_perms || {});
+      setCaseScopes(Array.isArray(d.case_scopes) ? d.case_scopes : []);
+      if (d.enabled === false) setErr('Custom roles are turned off for this firm.');
+    } catch (e) { setErr(e.message); setRoles([]); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const close = () => { if (dirty.current) onChanged?.(); onClose(); };
+
+  const save = async (form) => {
+    if (!form.label) { setErr('Give the role a name.'); return; }
+    setBusy(true); setErr('');
+    const body = { label: form.label, base_role: form.base_role, case_scope: form.case_scope, permissions: form.permissions };
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles${form.id ? `/${form.id}` : ''}`, {
+        method: form.id ? 'PATCH' : 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || 'Could not save the role.');
+      dirty.current = true;
+      setEditing(null);
+      await load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const del = async (role) => {
+    const warn = role.member_count
+      ? `Delete “${role.label}”? ${role.member_count} member${role.member_count === 1 ? '' : 's'} will fall back to the base ${role.base_role_label || role.base_role} role.`
+      : `Delete the role “${role.label}”?`;
+    if (!window.confirm(warn)) return;
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/roles/${role.id}`, {
+        method: 'DELETE', credentials: 'include',
+        headers: { 'X-CSRF-TOKEN': csrf() },
+      });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.message || 'Could not delete the role.'); }
+      dirty.current = true;
+      await load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  // Count how many capabilities a role overrides away from its base tier (for the summary line).
+  const overrideCount = (r) => Object.keys(r.overrides || {}).length + (r.case_scope ? 1 : 0);
+
+  return (
+    <Modal title="Manage roles" onClose={close}
+      footer={<button className="lx-btn lx-btn--primary" onClick={close}>Done</button>}>
+      <p className="lx-muted" style={{ marginTop: 0, fontSize: 13, lineHeight: 1.5 }}>
+        Name the roles your firm uses, pick a permission level as the starting point, then fine-tune
+        exactly what each one can do and which cases it reaches.
+      </p>
+      {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
+
+      {/* New-role form */}
+      {editing && !editing.id && (
+        <RoleForm initial={{}} catalog={catalog} basePerms={basePerms} caseScopes={caseScopes}
+          bases={bases} busy={busy} onCancel={() => setEditing(null)} onSave={save} />
+      )}
+
+      {/* Existing custom roles */}
+      {roles === null ? (
+        <div className="lx-muted" style={{ fontSize: 13 }}>Loading…</div>
+      ) : roles.length === 0 && !editing ? (
+        <div className="lx-muted" style={{ fontSize: 13, marginBottom: 12 }}>No custom roles yet — your team uses the three base levels.</div>
+      ) : (
+        <div className="lx-list" style={{ marginBottom: 14 }}>
+          {roles.map((r) => (
+            editing && editing.id === r.id ? (
+              <RoleForm key={r.id} initial={r} catalog={catalog} basePerms={basePerms} caseScopes={caseScopes}
+                bases={bases} busy={busy} onCancel={() => setEditing(null)} onSave={save} />
+            ) : (
+              <div key={r.id} className="lx-item" style={{ padding: '12px 2px', alignItems: 'center' }}>
+                <div className="lx-item__body" style={{ minWidth: 0 }}>
+                  <div className="lx-item__title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: 14 }}>{r.label}</div>
+                  <div className="lx-item__meta">
+                    {r.base_role_label || r.base_role} level
+                    {overrideCount(r) ? ` · ${overrideCount(r)} customised` : ''}
+                    {r.member_count ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ''}
+                  </div>
+                </div>
+                <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => setEditing(r)} disabled={busy}>
+                  <Ic.Edit size={13} /> Edit
+                </button>
+                <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={() => del(r)} disabled={busy}>
+                  <Ic.Trash size={13} />
+                </button>
+              </div>
+            )
+          ))}
+        </div>
+      )}
+
+      {/* Add-role trigger */}
+      {!editing && (
+        <div style={{ borderTop: '1px solid var(--rule)', paddingTop: 14 }}>
+          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => setEditing({})} disabled={busy || roles === null}>
+            <Ic.Plus size={13} /> New role
+          </button>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -1484,5 +1950,225 @@ function ManageGroupModal({ team, firmMembers, canManage, onClose }) {
         })}
       </div>
     </Modal>
+  );
+}
+
+/** AI usage (3 levels) + credit balance. Senior-gated: the endpoints return 403
+    for non-seniors, which we surface as a friendly "ask your Senior Advocate"
+    message. Metadata only — token counts and estimated cost, never content. */
+const USD = (n) => `$${Number(n || 0).toFixed(2)}`;
+const NUM = (n) => Number(n || 0).toLocaleString();
+
+function UsageSection() {
+  const [level, setLevel] = useState('org');     // 'org' | 'teams' | 'members'
+  const [days, setDays] = useState(30);
+  const [org, setOrg] = useState(null);
+  const [teams, setTeams] = useState(null);
+  const [members, setMembers] = useState(null);
+  const [credits, setCredits] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState('ok');      // 'ok' | 'forbidden' | 'nofirm' | 'error'
+
+  const load = useCallback(async () => {
+    setLoading(true); setState('ok');
+    try {
+      const q = `?days=${days}`;
+      const get = (p) => fetch(`${API_BASE}/api/practice/${p}${p === 'usage/credits' ? '' : q}`, { credentials: 'include' });
+      const [ro, rt, rm, rc] = await Promise.all([
+        get('usage/org'), get('usage/teams'), get('usage/members'), get('usage/credits'),
+      ]);
+      if (ro.status === 403) {
+        const d = await ro.json().catch(() => ({}));
+        setState(d.code === 'NO_FIRM' ? 'nofirm' : 'forbidden');
+        return;
+      }
+      if (!ro.ok) throw new Error('load failed');
+      setOrg(await ro.json());
+      setTeams(rt.ok ? await rt.json() : null);
+      setMembers(rm.ok ? await rm.json() : null);
+      setCredits(rc.ok ? await rc.json() : null);
+    } catch {
+      setState('error');
+    } finally {
+      setLoading(false);
+    }
+  }, [days]);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (state === 'nofirm') {
+    return (
+      <div className="lx-empty" style={{ padding: '28px 0' }}>
+        <div className="lx-empty__ico"><Ic.Sparkle size={22} /></div>
+        <h4>Set up your practice first</h4>
+        <p>Create your practice from the Matters page to see AI usage.</p>
+      </div>
+    );
+  }
+  if (state === 'forbidden') {
+    return (
+      <div className="lx-empty" style={{ padding: '28px 0' }}>
+        <div className="lx-empty__ico"><Ic.Shield size={22} /></div>
+        <h4>Senior Advocates only</h4>
+        <p>AI usage and credits are visible to your firm&rsquo;s Senior Advocate. Ask them to share a summary.</p>
+      </div>
+    );
+  }
+
+  const totals = org?.totals || {};
+
+  return (
+    <>
+      {/* Credit balance */}
+      <div className="lx-card lx-card--pad" style={{ marginBottom: 18, background: 'var(--surface-2, transparent)' }}>
+        <div className="lx-between" style={{ alignItems: 'center', marginBottom: 10 }}>
+          <div style={{ fontWeight: 600, fontSize: 14.5 }}>AI credits</div>
+          {credits && (
+            <span className={`lx-badge ${credits.free_trial ? 'lx-badge--muted' : 'lx-badge--ok'}`}>
+              {credits.free_trial ? 'Free trial' : 'Active plan'}
+            </span>
+          )}
+        </div>
+        {credits ? (
+          <>
+            <div className="lx-row" style={{ gap: 28, flexWrap: 'wrap' }}>
+              <Stat label="Balance" value={NUM(credits.balance)} />
+              <Stat label="Allocation" value={NUM(credits.allocation)} />
+              <Stat label="Consumed" value={NUM(credits.consumed)} />
+            </div>
+            {credits.allocation > 0 && (
+              <div style={{ marginTop: 14, height: 8, borderRadius: 4, background: 'var(--rule)', overflow: 'hidden' }}>
+                <div style={{
+                  height: '100%',
+                  width: `${Math.min(100, Math.max(0, 100 * credits.consumed / credits.allocation))}%`,
+                  background: credits.balance <= 0 ? 'var(--risk)' : 'var(--accent, #6b4df0)',
+                }} />
+              </div>
+            )}
+            <div className="lx-muted" style={{ marginTop: 10, fontSize: 12.5, lineHeight: 1.5 }}>
+              {credits.enforcing
+                ? 'Enforcement is on: AI requests are blocked once the balance reaches zero.'
+                : 'Observe mode: usage is tracked but AI requests are never blocked yet.'}
+              {credits.enabled === false && ' Credit tracking is currently disabled.'}
+            </div>
+          </>
+        ) : (
+          <div className="lx-muted">Credit information is unavailable.</div>
+        )}
+      </div>
+
+      {/* Window + level controls */}
+      <div className="lx-between" style={{ alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+        <div className="lx-row" style={{ gap: 6 }}>
+          {[['org', 'Firm'], ['teams', 'Teams'], ['members', 'Members']].map(([id, label]) => (
+            <button key={id} className={`lx-btn lx-btn--sm ${level === id ? 'lx-btn--primary' : 'lx-btn--ghost'}`} onClick={() => setLevel(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="lx-row" style={{ gap: 6 }}>
+          {[7, 30, 90].map((d) => (
+            <button key={d} className={`lx-btn lx-btn--sm ${days === d ? 'lx-btn--primary' : 'lx-btn--ghost'}`} onClick={() => setDays(d)}>
+              {d}d
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="lx-empty"><p>Loading usage…</p></div>
+      ) : state === 'error' ? (
+        <div role="alert" style={{ color: 'var(--risk)', fontSize: 13 }}>Could not load AI usage.</div>
+      ) : (
+        <>
+          {/* Firm totals headline (always shown) */}
+          <div className="lx-row" style={{ gap: 28, flexWrap: 'wrap', marginBottom: 18 }}>
+            <Stat label="Calls" value={NUM(totals.calls)} />
+            <Stat label="Tokens" value={NUM(totals.total_tokens)} />
+            <Stat label="Est. cost" value={USD(totals.est_cost_usd)} />
+            <Stat label="Avg latency" value={`${NUM(totals.avg_latency_ms)} ms`} />
+          </div>
+
+          {level === 'org' && (
+            <>
+              <UsageTable
+                title="By model"
+                cols={['Model', 'Calls', 'Tokens', 'Est. cost']}
+                rows={(org?.by_model || []).map((m) => [m.model || '—', NUM(m.calls), NUM(m.total_tokens), USD(m.est_cost_usd)])}
+              />
+              <UsageTable
+                title="By day"
+                cols={['Day', 'Calls', 'Tokens', 'Est. cost']}
+                rows={(org?.by_day || []).map((m) => [m.day, NUM(m.calls), NUM(m.total_tokens), USD(m.est_cost_usd)])}
+              />
+            </>
+          )}
+
+          {level === 'teams' && (
+            <UsageTable
+              title="By team"
+              note={teams?.overlaps ? 'A member on several teams is counted under each, so team totals can exceed the firm total.' : null}
+              cols={['Team', 'Members', 'Calls', 'Tokens', 'Est. cost']}
+              rows={(teams?.teams || []).map((t) => [t.team_name, NUM(t.members), NUM(t.calls), NUM(t.total_tokens), USD(t.est_cost_usd)])}
+            />
+          )}
+
+          {level === 'members' && (
+            <UsageTable
+              title="By member"
+              cols={['Member', 'Role', 'Calls', 'Tokens', 'Est. cost']}
+              rows={(members?.members || []).map((m) => [m.name || '—', ROLE_LABEL[m.role] || m.role || '—', NUM(m.calls), NUM(m.total_tokens), USD(m.est_cost_usd)])}
+            />
+          )}
+        </>
+      )}
+
+      <p className="lx-muted" style={{ marginTop: 16, fontSize: 12.5, lineHeight: 1.5 }}>
+        Metadata only — call counts, token totals and estimated cost. No prompt or
+        document content is ever recorded.
+      </p>
+    </>
+  );
+}
+
+function Stat({ label, value }) {
+  return (
+    <div>
+      <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'var(--font-sans)' }}>{value}</div>
+      <div className="lx-muted" style={{ fontSize: 12 }}>{label}</div>
+    </div>
+  );
+}
+
+function UsageTable({ title, cols, rows, note }) {
+  return (
+    <div style={{ marginBottom: 20 }}>
+      <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 8 }}>{title}</div>
+      {note && <div className="lx-muted" style={{ fontSize: 12, marginBottom: 8, lineHeight: 1.5 }}>{note}</div>}
+      {rows.length === 0 ? (
+        <div className="lx-muted" style={{ fontSize: 13 }}>No activity in this period.</div>
+      ) : (
+        <div className="lx-table-wrap" style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr>
+                {cols.map((c, i) => (
+                  <th key={c} style={{ textAlign: i === 0 ? 'left' : 'right', padding: '7px 10px', borderBottom: '1px solid var(--rule)', color: 'var(--muted)', fontWeight: 600 }}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri}>
+                  {r.map((cell, ci) => (
+                    <td key={ci} style={{ textAlign: ci === 0 ? 'left' : 'right', padding: '7px 10px', borderBottom: '1px solid var(--rule)', fontVariantNumeric: 'tabular-nums' }}>{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }

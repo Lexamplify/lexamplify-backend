@@ -12,6 +12,7 @@ const useOnboardingStore = create((set, get) => ({
   tourRunning: false,
   tourSection: null,
   helpOpen: false,
+  guidesOpen: false,
 
   load: async () => {
     try {
@@ -94,6 +95,9 @@ const useOnboardingStore = create((set, get) => ({
 
   toggleHelp: () => set((s) => ({ helpOpen: !s.helpOpen })),
   closeHelp: () => set({ helpOpen: false }),
+
+  openGuides: () => set({ guidesOpen: true, helpOpen: false }),
+  closeGuides: () => set({ guidesOpen: false }),
 }));
 
 export default useOnboardingStore;

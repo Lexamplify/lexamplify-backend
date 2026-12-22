@@ -25,11 +25,56 @@ ALLOWED_REMINDER_DAYS = [0, 1, 2, 3, 5, 7, 10, 14, 30]
 
 MAX_PRACTICES = 10
 
-def meta_payload():
-    return {"roles": [{"key": k, "label": L.ROLE_LABEL[k]} for k in L.ROLES], "case_types": L.CASE_TYPES, "statuses": L.STATUSES,
+import os as _os
+
+
+def _custom_roles_enabled():
+    return _os.getenv("LPMS_CUSTOM_ROLES", "1").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _perms_json_from_body(b, base_role, cur_json=None):
+    """permissions JSON string (or None) from a roles body. Kept only for keys in
+    CONFIGURABLE_PERM_KEYS, coerced to bool, and STORED only where it differs from
+    the base tier default — so a role tracks its tier for everything the firm didn't
+    explicitly change. `permissions` absent from the body → keep `cur_json`."""
+    import json as _json
+    if "permissions" not in b:
+        return cur_json
+    raw = b.get("permissions") or {}
+    defaults = L.base_perms(base_role)
+    diff = {}
+    if isinstance(raw, dict):
+        for k in L.CONFIGURABLE_PERM_KEYS:
+            if k in raw and bool(raw[k]) != defaults.get(k):
+                diff[k] = bool(raw[k])
+    return _json.dumps(diff) if diff else None
+
+
+def _case_scope_from_body(b, cur=None):
+    """case_scope ('all'|'own'|None) from a roles body; absent → keep `cur`."""
+    if "case_scope" not in b:
+        return cur
+    cs = (b.get("case_scope") or "").strip().lower()
+    return cs if cs in ("all", "own") else None
+
+
+def meta_payload(conn=None, firm_id=None):
+    # Firm-defined role names are appended when we know the firm; otherwise just
+    # the three built-in tiers (behaviour unchanged for callers with no firm).
+    if conn is not None and firm_id is not None and _custom_roles_enabled():
+        roles = L.role_options(conn, firm_id)
+    else:
+        roles = [{"key": k, "label": L.ROLE_LABEL[k], "base_role": k, "custom": False} for k in L.ROLES]
+    return {"roles": roles, "case_types": L.CASE_TYPES, "statuses": L.STATUSES,
             "closed_statuses": list(L.CLOSED_STATUSES), "priorities": L.PRIORITIES, "hearing_statuses": L.HEARING_STATUSES, "outcomes": L.OUTCOMES,
             "party_roles": L.PARTY_ROLES, "comm_channels": L.COMM_CHANNELS, "comm_prefs": L.COMM_PREFS, "rti_statuses": L.RTI_STATUSES,
-            "event_kinds": L.EVENT_KINDS, "id_types": L.ID_TYPES, "audit_groups": list(AUDIT_GROUPS), "reminder_days": ALLOWED_REMINDER_DAYS}
+            "event_kinds": L.EVENT_KINDS, "id_types": L.ID_TYPES, "audit_groups": list(AUDIT_GROUPS), "reminder_days": ALLOWED_REMINDER_DAYS,
+            # Role editor: the toggleable capabilities, the case-scope choices, and
+            # each base tier's default state (so a new/edited role starts from its
+            # tier and the firm only flips what it wants to change).
+            "perm_catalog": L.CONFIGURABLE_PERMS, "case_scopes": L.CASE_SCOPES,
+            "base_perms": {k: L.base_perms(k) for k in L.ROLES},
+            "base_role_labels": {k: L.ROLE_LABEL[k] for k in L.ROLES}}
 
 
 def register(env):
@@ -78,12 +123,18 @@ def register(env):
         if not m:
             return out
         st = L.firm_settings(c, m["firm_id"])
-        perms = L.permissions(m, st)
+        _ov, _scope = L.role_overrides(c, m["firm_id"], m.get("custom_role_id")) if _custom_roles_enabled() else ({}, None)
+        if _scope:
+            m["_case_scope"] = _scope
+        perms = L.permissions(m, st, _ov)
         blocked = bool(st.get("ip_enabled") and not L.ip_allowed(env.ip(), st.get("ip_allow")))
         out["mfa"]["required"] = bool(st.get("mfa_required"))
         out["mfa"]["pending"] = bool(st.get("mfa_required") and not out["mfa"]["enabled"])
         out["blocked"] = "ip" if blocked else None
-        out["member"] = {"id": m["id"], "name": m["name"], "role": m["role"], "role_label": L.ROLE_LABEL[m["role"]], "email": m["email"], "phone": m["phone"],
+        out["meta"] = meta_payload(c, m["firm_id"])  # firm-aware: includes custom role names
+        _clabels = {cr["id"]: cr["label"] for cr in L.custom_roles(c, m["firm_id"])} if _custom_roles_enabled() else {}
+        out["member"] = {"id": m["id"], "name": m["name"], "role": m["role"], "role_label": L.role_label_of(m, _clabels),
+                         "role_key": L.role_key_of(m), "email": m["email"], "phone": m["phone"],
                          "email_notify": bool(m["email_notify"])}
         out["firm"] = {"id": m["firm_id"], "name": m["firm_name"], "whatsapp": bool(st["channels"].get("whatsapp", True))}
         out["perms"] = perms
@@ -155,19 +206,25 @@ def register(env):
         return jsonify(me_payload(uid))
 
     # ── team ────────────────────────────────────────────────────────────────────────
-    def member_dict(r, full):
-        d = {"id": r["id"], "user_id": r["user_id"], "name": r["name"], "role": r["role"], "role_label": L.ROLE_LABEL[r["role"]], "email": r["email"],
+    def member_dict(r, full, clabels=None):
+        clabels = clabels or {}
+        d = {"id": r["id"], "user_id": r["user_id"], "name": r["name"], "role": r["role"],
+             "role_label": L.role_label_of(r, clabels), "role_key": L.role_key_of(r), "email": r["email"],
              "phone": r["phone"], "active": bool(r["active"])}
         if full:
             d.update({"last_seen": r["last_seen"], "managed": bool(r["managed"]), "created_at": r["created_at"]})
         return d
+
+    def _clabels(c, firm_id):
+        return {cr["id"]: cr["label"] for cr in L.custom_roles(c, firm_id)} if _custom_roles_enabled() else {}
 
     @env.api("/members")
     def members():
         c, m = env.conn(), env.m
         rows_ = L.members_of(c, m["firm_id"], active_only=not truthy(request.args.get("all")) or m["role"] != "senior")
         full = m["role"] == "senior"
-        out = [member_dict(r, full) for r in rows_]
+        clabels = _clabels(c, m["firm_id"])
+        out = [member_dict(r, full, clabels) for r in rows_]
         counts = {r["advocate_id"]: r["n"] for r in c.execute(
             "SELECT advocate_id, COUNT(*) AS n FROM lpms_cases WHERE firm_id = ? AND closed_at IS NULL AND archived_at IS NULL GROUP BY advocate_id", (m["firm_id"],))}
         for d in out:
@@ -175,6 +232,60 @@ def register(env):
             if full:
                 d["mfa"] = L.mfa_enabled(c, d["user_id"])
         return jsonify({"members": out})
+
+    @env.api("/team-analytics", perm="manage_team")
+    def team_analytics():
+        """Per-member usage for the Team dashboard: case load, recent activity and
+        AI usage over the last N days. manage_team-gated — it exposes each member's
+        individual AI spend. Everything reads the same instance DB; ai_events is
+        best-effort (absent on deployments that never enabled metering)."""
+        import datetime as _dt
+        c, m = env.conn(), env.m
+        fid = m["firm_id"]
+        days = min(max(as_int(request.args.get("days"), 30), 1), 365)
+        cutoff = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+        clabels = _clabels(c, fid)
+        mem = L.members_of(c, fid, active_only=False)
+        uids = [r["user_id"] for r in mem if r["user_id"]]
+
+        def _by(sql, params):
+            try:
+                return {row[0]: row[1] for row in c.execute(sql, params)}
+            except Exception:
+                return {}
+
+        open_c = _by("SELECT advocate_id, COUNT(*) FROM lpms_cases WHERE firm_id=? AND closed_at IS NULL AND archived_at IS NULL GROUP BY advocate_id", (fid,))
+        total_c = _by("SELECT advocate_id, COUNT(*) FROM lpms_cases WHERE firm_id=? GROUP BY advocate_id", (fid,))
+        closed_c = _by("SELECT advocate_id, COUNT(*) FROM lpms_cases WHERE firm_id=? AND closed_at IS NOT NULL GROUP BY advocate_id", (fid,))
+        acts = _by("SELECT user_id, COUNT(*) FROM lpms_audit WHERE firm_id=? AND date(at) >= ? GROUP BY user_id", (fid, cutoff))
+
+        ai, ai_ok = {}, False
+        if uids:
+            qm = ",".join("?" * len(uids))
+            try:
+                for row in c.execute(
+                    f"SELECT user_id, COUNT(*), COALESCE(SUM(total_tokens),0), COALESCE(SUM(est_cost_usd),0) "
+                    f"FROM ai_events WHERE user_id IN ({qm}) AND date(created_at) >= ? GROUP BY user_id",
+                    (*uids, cutoff),
+                ):
+                    ai[row[0]] = {"calls": row[1], "tokens": row[2] or 0, "cost": row[3] or 0.0}
+                ai_ok = True
+            except Exception:
+                ai_ok = False
+
+        out = []
+        for r in mem:
+            a = ai.get(r["user_id"], {})
+            out.append({
+                "id": r["id"], "user_id": r["user_id"], "name": r["name"],
+                "role_label": L.role_label_of(r, clabels), "role_key": L.role_key_of(r),
+                "active": bool(r["active"]), "last_seen": r["last_seen"],
+                "open_cases": open_c.get(r["id"], 0), "total_cases": total_c.get(r["id"], 0),
+                "closed_cases": closed_c.get(r["id"], 0), "actions": acts.get(r["user_id"], 0),
+                "ai_calls": a.get("calls", 0), "ai_tokens": a.get("tokens", 0),
+                "ai_cost_usd": round(a.get("cost", 0.0) or 0.0, 4),
+            })
+        return jsonify({"members": out, "window_days": days, "cutoff": cutoff, "ai_available": ai_ok})
 
     def _last_senior_guard(c, target, new_role=None, new_active=None):
         if target["role"] == "senior" and ((new_role and new_role != "senior") or new_active == 0):
@@ -194,7 +305,10 @@ def register(env):
         email = email_of(b.get("email"), "Email")
         if not email:
             raise ApiError("Email is required.", 400)
-        role = choice(b.get("role"), L.ROLES, "Role", default="junior")
+        if _custom_roles_enabled():
+            role, custom_role_id = L.resolve_role(c, m["firm_id"], b.get("role"), default_base="junior")
+        else:
+            role, custom_role_id = choice(b.get("role"), L.ROLES, "Role", default="junior"), None
         name = text(b.get("name"), 120, "Name")
         phone = phone_of(b.get("phone"))
         existing = env.find_user(email)
@@ -218,7 +332,7 @@ def register(env):
         with env.tx() as tc:
             old = L.one(tc, "SELECT id FROM lpms_members WHERE user_id = ? AND firm_id = ?", (uid, m["firm_id"]))
             if old:
-                tc.execute("UPDATE lpms_members SET active = 1, role = ?, name = ?, email = ?, phone = ? WHERE id = ?", (role, name, email, phone, old["id"]))
+                tc.execute("UPDATE lpms_members SET active = 1, role = ?, custom_role_id = ?, name = ?, email = ?, phone = ? WHERE id = ?", (role, custom_role_id, name, email, phone, old["id"]))
                 mid = old["id"]
             else:
                 # Both `active` and `email_notify` are NOT NULL on
@@ -227,11 +341,11 @@ def register(env):
                 # omitting them crashes the INSERT with 'NOT NULL
                 # constraint failed'. New members land active=1 and
                 # opted-in to e-mail notifications by default.
-                mid = tc.execute("INSERT INTO lpms_members (firm_id, user_id, role, name, email, phone, managed, active, email_notify, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                 (m["firm_id"], uid, role, name, email, phone, managed, 1, 1, env.uid(), L.now_iso())).lastrowid
+                mid = tc.execute("INSERT INTO lpms_members (firm_id, user_id, role, custom_role_id, name, email, phone, managed, active, email_notify, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                 (m["firm_id"], uid, role, custom_role_id, name, email, phone, managed, 1, 1, env.uid(), L.now_iso())).lastrowid
             env.audit("member_add", "member", mid, f"{name} added as {L.ROLE_LABEL[role]}", {"email": email, "linked_existing": not managed})
             L.notify(tc, m["firm_id"], uid, "assignment", f"Welcome to {m['firm_name']}", f"{m['name']} added you as {L.ROLE_LABEL[role]}.", "/practice", None, f"welcome:{mid}", email=True)
-        return jsonify({"ok": True, "member": member_dict(L.one(env.conn(), "SELECT * FROM lpms_members WHERE id = ?", (mid,)), True), "managed": bool(managed)}), 201
+        return jsonify({"ok": True, "member": member_dict(L.one(env.conn(), "SELECT * FROM lpms_members WHERE id = ?", (mid,)), True, _clabels(env.conn(), m["firm_id"])), "managed": bool(managed)}), 201
 
     @env.api("/members/invite", methods=("POST",), perm="manage_team")
     def invite_member():
@@ -313,6 +427,116 @@ def register(env):
                        (invite_id, env.m["firm_id"]))
         return jsonify({"ok": True})
 
+    # ── custom role names ─────────────────────────────────────────────────────────────
+    # A firm names its own roles (e.g. "Associate", "Paralegal"); each maps to one
+    # of the three permission tiers. Only the displayed label changes — permissions
+    # always follow the base tier, so authz is unaffected.
+    def _role_count(c, cid):
+        return c.execute("SELECT COUNT(*) FROM lpms_members WHERE firm_id = ? AND custom_role_id = ? AND active = 1",
+                         (env.m["firm_id"], cid)).fetchone()[0]
+
+    @env.api("/roles", perm="manage_team")
+    def list_roles():
+        if not _custom_roles_enabled():
+            return jsonify({"roles": [], "base_roles": [{"key": k, "label": L.ROLE_LABEL[k]} for k in L.ROLES], "enabled": False})
+        c = env.conn()
+        out = []
+        for cr in L.custom_roles(c, env.m["firm_id"]):
+            # Effective toggle state = base-tier defaults with the firm's overrides applied.
+            eff = L.base_perms(cr["base_role"])
+            eff.update(cr.get("permissions") or {})
+            out.append({"id": cr["id"], "label": cr["label"], "base_role": cr["base_role"],
+                        "base_role_label": L.ROLE_LABEL.get(cr["base_role"], cr["base_role"]),
+                        "member_count": _role_count(c, cr["id"]),
+                        "permissions": eff, "overrides": cr.get("permissions") or {},
+                        "case_scope": cr.get("case_scope")})
+        return jsonify({"roles": out, "base_roles": [{"key": k, "label": L.ROLE_LABEL[k]} for k in L.ROLES],
+                        "perm_catalog": L.CONFIGURABLE_PERMS, "case_scopes": L.CASE_SCOPES,
+                        "base_perms": {k: L.base_perms(k) for k in L.ROLES}, "enabled": True})
+
+    @env.api("/roles", methods=("POST",), perm="manage_team")
+    def add_role():
+        if not _custom_roles_enabled():
+            raise ApiError("Custom roles are not available.", 400)
+        b = request.get_json(silent=True) or {}
+        label = text(b.get("label"), 60, "Role name", required=True)
+        base = choice(b.get("base_role"), L.ROLES, "Permission level", default="junior")
+        perms_json = _perms_json_from_body(b, base, None)
+        case_scope = _case_scope_from_body(b, None)
+        try:
+            with env.tx() as tc:
+                rid = tc.execute("INSERT INTO lpms_custom_roles (firm_id, label, base_role, created_at, permissions, case_scope) VALUES (?,?,?,?,?,?)",
+                                 (env.m["firm_id"], label, base, L.now_iso(), perms_json, case_scope)).lastrowid
+                env.audit("role_add", "role", rid, f"Created role “{label}” ({L.ROLE_LABEL[base]} level)",
+                          {"base_role": base, "permissions": perms_json, "case_scope": case_scope})
+        except Exception as e:
+            if "UNIQUE" in str(e).upper():
+                raise ApiError("You already have a role with that name.", 409, code="EXISTS")
+            raise
+        eff = L.base_perms(base); eff.update(L.jloads(perms_json, {}) or {})
+        return jsonify({"ok": True, "role": {"id": rid, "label": label, "base_role": base,
+                        "base_role_label": L.ROLE_LABEL[base], "member_count": 0,
+                        "permissions": eff, "overrides": L.jloads(perms_json, {}) or {}, "case_scope": case_scope}}), 201
+
+    @env.api("/roles/<int:role_id>", methods=("PATCH",), perm="manage_team")
+    def edit_role(role_id):
+        if not _custom_roles_enabled():
+            raise ApiError("Custom roles are not available.", 400)
+        b = request.get_json(silent=True) or {}
+        c = env.conn()
+        cur = L.one(c, "SELECT * FROM lpms_custom_roles WHERE id = ? AND firm_id = ?", (role_id, env.m["firm_id"]))
+        if not cur:
+            raise ApiError("Role not found.", 404)
+        label = text(b["label"], 60, "Role name", required=True) if "label" in b else cur["label"]
+        base = choice(b.get("base_role"), L.ROLES, "Permission level", default=cur["base_role"]) if "base_role" in b else cur["base_role"]
+        cur_json = cur["permissions"] if "permissions" in cur.keys() else None
+        # When the tier changes and the body didn't resend the toggles, re-diff the
+        # role's current EFFECTIVE perms against the new tier so stored overrides
+        # don't silently flip meaning (an override is "differs from base").
+        if "permissions" not in b and base != cur["base_role"]:
+            import json as _json
+            eff_now = L.base_perms(cur["base_role"]); eff_now.update(L.jloads(cur_json, {}) or {})
+            new_def = L.base_perms(base)
+            re_diff = {k: eff_now[k] for k in L.CONFIGURABLE_PERM_KEYS if eff_now.get(k) != new_def.get(k)}
+            perms_json = _json.dumps(re_diff) if re_diff else None
+        else:
+            perms_json = _perms_json_from_body(b, base, cur_json)
+        case_scope = _case_scope_from_body(b, cur["case_scope"] if "case_scope" in cur.keys() else None)
+        try:
+            with env.tx() as tc:
+                tc.execute("UPDATE lpms_custom_roles SET label = ?, base_role = ?, permissions = ?, case_scope = ? WHERE id = ? AND firm_id = ?",
+                           (label, base, perms_json, case_scope, role_id, env.m["firm_id"]))
+                # Members shown as this role must track its permission tier.
+                if base != cur["base_role"]:
+                    tc.execute("UPDATE lpms_members SET role = ? WHERE firm_id = ? AND custom_role_id = ?",
+                               (base, env.m["firm_id"], role_id))
+                env.audit("role_update", "role", role_id, f"Role “{cur['label']}” → “{label}” ({L.ROLE_LABEL[base]} level)",
+                          {"base_role": base, "permissions": perms_json, "case_scope": case_scope})
+        except Exception as e:
+            if "UNIQUE" in str(e).upper():
+                raise ApiError("You already have a role with that name.", 409, code="EXISTS")
+            raise
+        eff = L.base_perms(base); eff.update(L.jloads(perms_json, {}) or {})
+        return jsonify({"ok": True, "role": {"id": role_id, "label": label, "base_role": base,
+                        "base_role_label": L.ROLE_LABEL[base], "member_count": _role_count(env.conn(), role_id),
+                        "permissions": eff, "overrides": L.jloads(perms_json, {}) or {}, "case_scope": case_scope}})
+
+    @env.api("/roles/<int:role_id>", methods=("DELETE",), perm="manage_team")
+    def delete_role(role_id):
+        if not _custom_roles_enabled():
+            raise ApiError("Custom roles are not available.", 400)
+        c = env.conn()
+        cur = L.one(c, "SELECT * FROM lpms_custom_roles WHERE id = ? AND firm_id = ?", (role_id, env.m["firm_id"]))
+        if not cur:
+            raise ApiError("Role not found.", 404)
+        with env.tx() as tc:
+            # Members keep their permission tier; they just revert to its base label.
+            tc.execute("UPDATE lpms_members SET custom_role_id = NULL WHERE firm_id = ? AND custom_role_id = ?",
+                       (env.m["firm_id"], role_id))
+            tc.execute("DELETE FROM lpms_custom_roles WHERE id = ? AND firm_id = ?", (role_id, env.m["firm_id"]))
+            env.audit("role_delete", "role", role_id, f"Deleted role “{cur['label']}”", {"base_role": cur["base_role"]})
+        return jsonify({"ok": True})
+
     def _target_member(member_id):
         t = L.one(env.conn(), "SELECT * FROM lpms_members WHERE id = ? AND firm_id = ?", (member_id, env.m["firm_id"]))
         if not t:
@@ -324,7 +548,14 @@ def register(env):
         b = request.get_json(silent=True) or {}
         t = _target_member(member_id)
         c = env.conn()
-        role = choice(b.get("role"), L.ROLES, "Role", default=t["role"])
+        _t_custom = (t["custom_role_id"] if hasattr(t, "keys") and "custom_role_id" in t.keys() else None)
+        if "role" in b:
+            if _custom_roles_enabled():
+                role, custom_role_id = L.resolve_role(c, env.m["firm_id"], b.get("role"), default_base=t["role"])
+            else:
+                role, custom_role_id = choice(b.get("role"), L.ROLES, "Role", default=t["role"]), None
+        else:
+            role, custom_role_id = t["role"], _t_custom
         active = 1 if truthy(b.get("active", t["active"])) else 0
         name = text(b["name"], 120, "Name", required=True) if "name" in b else t["name"]
         phone = phone_of(b["phone"]) if "phone" in b else t["phone"]
@@ -335,13 +566,13 @@ def register(env):
             raise ApiError("That person now belongs to another practice.", 409)
         orphaned = 0
         with env.tx() as tc:
-            tc.execute("UPDATE lpms_members SET role = ?, active = ?, name = ?, phone = ? WHERE id = ?", (role, active, name, phone, member_id))
+            tc.execute("UPDATE lpms_members SET role = ?, custom_role_id = ?, active = ?, name = ?, phone = ? WHERE id = ?", (role, custom_role_id, active, name, phone, member_id))
             if active == 0:
                 orphaned = tc.execute("SELECT COUNT(*) FROM lpms_cases WHERE advocate_id = ? AND closed_at IS NULL AND archived_at IS NULL", (member_id,)).fetchone()[0]
             bits = [x for x in (f"role {L.ROLE_LABEL[t['role']]} → {L.ROLE_LABEL[role]}" if role != t["role"] else "",
                                 ("deactivated" if not active else "reactivated") if active != t["active"] else "") if x]
             env.audit("member_update", "member", member_id, f"{t['name']}: " + (", ".join(bits) or "details changed"), {"role": role, "active": active})
-        return jsonify({"ok": True, "member": member_dict(L.one(env.conn(), "SELECT * FROM lpms_members WHERE id = ?", (member_id,)), True), "orphaned_cases": orphaned})
+        return jsonify({"ok": True, "member": member_dict(L.one(env.conn(), "SELECT * FROM lpms_members WHERE id = ?", (member_id,)), True, _clabels(env.conn(), env.m["firm_id"])), "orphaned_cases": orphaned})
 
     def _still_ours(t):
         """An old membership row proves nothing: the person must be an active member of THIS firm right now (not removed, not moved to another practice)."""

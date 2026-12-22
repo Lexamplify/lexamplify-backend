@@ -1630,6 +1630,8 @@ def create_app():
     app.register_blueprint(calendar_bp)  # /api/calendar/*, /api/ecourts/sync, /api/districts
     from routes.cases_routes import cases_bp
     app.register_blueprint(cases_bp)  # /api/cases/autocomplete
+    from routes.referral_routes import referral_bp
+    app.register_blueprint(referral_bp)  # /api/referrals/* (member) + /api/admin/referrals/* (@admin_required); dormant unless REFERRALS_ENABLED
 
     # Keep-alive health check — always 200 while the server is up.
     # The client clears its interval on 401/403 from other protected endpoints.
@@ -1796,6 +1798,89 @@ def create_app():
                 conn.commit()
         except Exception as e:
             app.logger.warning(f"ai_events table check passed or not needed: {e}")
+
+        # AI credit ledger: firm-scoped, soft, auditable. One signed `consume`
+        # row mirrors each metered AI call (see utils/ai_credits.py), plus
+        # allocation/adjustment rows. METADATA ONLY — token counts + a credit
+        # delta, never prompt/response text. created_at is ISO TEXT like above.
+        # Additive and flag-gated (CREDITS_ENABLED / CREDITS_ENFORCE): the table
+        # existing changes no behaviour.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_credit_ledger ("
+                        " id SERIAL PRIMARY KEY, firm_id INTEGER NOT NULL, created_at VARCHAR(32) NOT NULL,"
+                        " kind VARCHAR(20) NOT NULL, credits DOUBLE PRECISION NOT NULL, reason VARCHAR(40),"
+                        " ai_event_id INTEGER, model VARCHAR(80), tokens INTEGER)"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS ai_credit_ledger ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, firm_id INTEGER NOT NULL, created_at VARCHAR(32) NOT NULL,"
+                        " kind VARCHAR(20) NOT NULL, credits REAL NOT NULL, reason VARCHAR(40),"
+                        " ai_event_id INTEGER, model VARCHAR(80), tokens INTEGER)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_credit_firm ON ai_credit_ledger(firm_id)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_ai_credit_firm_created ON ai_credit_ledger(firm_id, created_at)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"ai_credit_ledger table check passed or not needed: {e}")
+
+        # Referral engine: codes, referrals funnel, reward ledger, config. The
+        # whole suite is additive and dormant unless REFERRALS_ENABLED is on;
+        # the tables existing changes no behaviour. See utils/referrals.py.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                if _is_postgres:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referral_codes ("
+                        " id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, code VARCHAR(32) NOT NULL,"
+                        " program_mode VARCHAR(4), created_at VARCHAR(32) NOT NULL)"))
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referrals ("
+                        " id SERIAL PRIMARY KEY, created_at VARCHAR(32) NOT NULL, referrer_user_id INTEGER NOT NULL,"
+                        " code VARCHAR(32), referee_email VARCHAR(160), referee_user_id INTEGER, status VARCHAR(20) NOT NULL,"
+                        " source VARCHAR(40), amount_paid DOUBLE PRECISION, currency VARCHAR(8), qualified_at VARCHAR(32), updated_at VARCHAR(32))"))
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referral_rewards ("
+                        " id SERIAL PRIMARY KEY, created_at VARCHAR(32) NOT NULL, referral_id INTEGER, beneficiary_user_id INTEGER NOT NULL,"
+                        " rtype VARCHAR(20) NOT NULL, amount DOUBLE PRECISION, currency VARCHAR(8), status VARCHAR(20) NOT NULL,"
+                        " note VARCHAR(160), unlocked_at VARCHAR(32), applied_at VARCHAR(32))"))
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referral_config ("
+                        " id INTEGER PRIMARY KEY, program_mode VARCHAR(4), campaign_multiplier DOUBLE PRECISION,"
+                        " config_json TEXT, updated_at VARCHAR(32))"))
+                else:
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referral_codes ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, code VARCHAR(32) NOT NULL,"
+                        " program_mode VARCHAR(4), created_at VARCHAR(32) NOT NULL)"))
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referrals ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, created_at VARCHAR(32) NOT NULL, referrer_user_id INTEGER NOT NULL,"
+                        " code VARCHAR(32), referee_email VARCHAR(160), referee_user_id INTEGER, status VARCHAR(20) NOT NULL,"
+                        " source VARCHAR(40), amount_paid REAL, currency VARCHAR(8), qualified_at VARCHAR(32), updated_at VARCHAR(32))"))
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referral_rewards ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT, created_at VARCHAR(32) NOT NULL, referral_id INTEGER, beneficiary_user_id INTEGER NOT NULL,"
+                        " rtype VARCHAR(20) NOT NULL, amount REAL, currency VARCHAR(8), status VARCHAR(20) NOT NULL,"
+                        " note VARCHAR(160), unlocked_at VARCHAR(32), applied_at VARCHAR(32))"))
+                    conn.execute(sqlalchemy_db.text(
+                        "CREATE TABLE IF NOT EXISTS referral_config ("
+                        " id INTEGER PRIMARY KEY, program_mode VARCHAR(4), campaign_multiplier REAL,"
+                        " config_json TEXT, updated_at VARCHAR(32))"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ux_referral_codes_code ON referral_codes(code)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_referrals_referrer ON referrals(referrer_user_id)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_referrals_referee ON referrals(referee_user_id)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_referral_rewards_benef ON referral_rewards(beneficiary_user_id)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"referral tables check passed or not needed: {e}")
 
         # Collaboration plan B6: audit_events gets structured target_type /
         # target_id so "shared contract 42 with user 7" is filterable

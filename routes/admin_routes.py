@@ -307,6 +307,19 @@ def set_plan(uid):
     audit_record("admin_user_plan", admin.id,
                  detail=f"{u.email} -> {plan}/{plan_status}" + (f" ({note})" if note else ""),
                  target_type="user", target_id=str(uid))
+    # Referral engine: an admin setting a paid, active plan is a subscription
+    # confirmation — fire the referral qualifying event so any referrer reward
+    # unlocks. An explicit cancel+clawback voids not-yet-applied rewards. Both are
+    # best-effort and dormant unless REFERRALS_ENABLED. (This is also the seam a
+    # real billing/PayU success handler should call once that lands.)
+    try:
+        from utils import referrals as _ref
+        if plan in ("pro", "firm") and plan_status == "active":
+            _ref.mark_paid(referee_user_id=uid, amount=float(data.get("amount") or 0))
+        elif plan_status == "canceled" and data.get("clawback"):
+            _ref.clawback_for_referee(uid, reason="canceled")
+    except Exception:
+        pass
     return jsonify({"user": _row(u)}), 200
 
 
