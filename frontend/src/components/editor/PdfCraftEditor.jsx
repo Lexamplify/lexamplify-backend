@@ -1,0 +1,157 @@
+import { useEffect, useRef, useState } from 'react';
+import { PdfCraftBridge } from '../../collab/pdfcraftBridge.js';
+
+// The branded LexAmplify PDF (PdfCraft) WASM build, served from the frontend's
+// public dir at /lexamplify-pdf/. `?control` installs window.pdfcraft (the host
+// bridge) and `?embedded` strips the standalone window chrome.
+const PDF_BASE = `${import.meta.env.BASE_URL}lexamplify-pdf/index.html`;
+
+function buildSrc({ fileUrl, webgl }) {
+  const params = ['control', 'embedded'];
+  if (webgl) params.push('webgl');
+  if (fileUrl) params.push(`file=${encodeURIComponent(fileUrl)}`);
+  return `${PDF_BASE}?${params.join('&')}`;
+}
+
+// Like WordCraft, the editor prefers WebGPU and falls back to WebGL2 (?webgl).
+// WebGL2 is near-universal; WebGPU is not, and a missing adapter hangs the app
+// on load. Use WebGPU only when an adapter is actually available.
+async function hasWebGpu() {
+  try { return !!(navigator.gpu && (await navigator.gpu.requestAdapter())); } catch { return false; }
+}
+
+export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError }) {
+  const iframeRef = useRef(null);
+  const bridgeRef = useRef(null);
+  const [src, setSrc] = useState(null);
+  const [status, setStatus] = useState('loading'); // loading | ready | error
+  const triedWebglRef = useRef(false);
+
+  // Choose the render backend once.
+  useEffect(() => {
+    let alive = true;
+    hasWebGpu().then((gpu) => {
+      if (!alive) return;
+      if (!gpu) triedWebglRef.current = true;
+      setSrc(buildSrc({ fileUrl, webgl: !gpu }));
+    });
+    return () => { alive = false; };
+    // fileUrl intentionally only seeds the initial src; later changes are pushed
+    // through the bridge (openUrl) so the WASM isn't reloaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!src) return undefined;
+    let cancelled = false;
+    const iframe = iframeRef.current;
+    if (!iframe) return undefined;
+
+    const bridge = new PdfCraftBridge(iframe);
+    bridgeRef.current = bridge;
+    let booted = false;
+
+    function boot() {
+      if (booted) return;
+      booted = true;
+      bridge
+        .whenReady(120000)
+        .then(() => {
+          if (cancelled) return;
+          setStatus('ready');
+          onReady?.();
+          onBridge?.(bridge);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // The control API never answered. Still hand the bridge up so callers
+          // can retry; the frame may yet come alive.
+          setStatus('ready');
+          onBridge?.(bridge);
+        });
+    }
+
+    // If the engine artifact is missing, the SPA '* -> /index.html' rewrite
+    // answers /lexamplify-pdf/index.html with the main app shell, so the iframe
+    // would render the whole app inside itself. Same-origin here, so we can tell
+    // the engine (a <canvas>) from the app shell and surface a clear error.
+    function engineMissing() {
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc || !doc.documentElement) return false;
+        if (doc.querySelector('canvas')) return false;
+        const head = (doc.documentElement.innerHTML || '').slice(0, 4000);
+        const looksLikeApp = !!doc.getElementById('root') || /src\/main\.jsx|@react-refresh|assets\/index-/.test(head);
+        return looksLikeApp;
+      } catch { return false; } // cross-origin: assume the engine is fine
+    }
+
+    function onFrameLoad() {
+      if (engineMissing()) { if (!cancelled) { setStatus('error'); onError?.(); } return; }
+      boot();
+    }
+
+    if (iframe.contentWindow && bridge.api) boot();
+    iframe.addEventListener('load', onFrameLoad);
+    const kick = setTimeout(boot, 400);
+
+    // WebGPU chosen but never ready -> fall back to WebGL2 once. The wasm is
+    // cached by URL, so reloading with ?webgl re-inits without re-downloading.
+    let fallback = null;
+    if (!triedWebglRef.current) {
+      fallback = setTimeout(() => {
+        if (cancelled || bridge.isReady()) return;
+        triedWebglRef.current = true;
+        booted = false;
+        setSrc(buildSrc({ fileUrl, webgl: true }));
+      }, 18000);
+    }
+
+    return () => {
+      cancelled = true;
+      iframe.removeEventListener('load', onFrameLoad);
+      clearTimeout(kick);
+      if (fallback) clearTimeout(fallback);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src]);
+
+  // When the opened file changes after boot, push it through the bridge rather
+  // than reloading the WASM.
+  useEffect(() => {
+    if (status !== 'ready' || !fileUrl) return;
+    const bridge = bridgeRef.current;
+    if (bridge?.isReady()) bridge.openUrl(fileUrl);
+  }, [status, fileUrl]);
+
+  return (
+    <div className="pce">
+      {status === 'loading' && (
+        <div className="pce-overlay">
+          <div className="pce-spinner" />
+          <div className="pce-loadtext">Loading the PDF editor…</div>
+          <div className="pce-loadsub">First time can take a moment — it caches after that.</div>
+        </div>
+      )}
+      {status === 'error' && (
+        <div className="pce-overlay">
+          <div className="pce-loadtext">The PDF editor could not load.</div>
+          <div className="pce-loadsub">
+            The editor engine isn’t available on this build. Try refreshing the page.
+            If it keeps happening, let support know — the editor assets may be missing
+            from this deployment.
+          </div>
+        </div>
+      )}
+      {src && status !== 'error' && (
+        <iframe
+          ref={iframeRef}
+          title="LexAmplify PDF editor"
+          src={src}
+          allow="fullscreen; clipboard-read; clipboard-write"
+          className="pce-frame"
+        />
+      )}
+    </div>
+  );
+}

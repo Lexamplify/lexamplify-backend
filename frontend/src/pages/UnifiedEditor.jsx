@@ -1,0 +1,84 @@
+import { useRef, useState } from 'react';
+import WordCraftEditor from '../components/editor/WordCraftEditor.jsx';
+import PdfCraftEditor from '../components/editor/PdfCraftEditor.jsx';
+import '../styles/unifiedEditor.css';
+
+// The LexAmplify unified editor: one workspace that switches between the Word
+// editor (WordCraft) and the PDF editor (LexAmplify PDF / PdfCraft), both running
+// as same-origin WASM iframes driven through their bridges. This is Phase 2 of
+// the editor program — it orchestrates the two editors into a single app. AI
+// (MCP) wiring over the bridges is Phase 3.
+
+const MODES = [
+  { key: 'word', label: 'Word', hint: 'Draft and edit documents' },
+  { key: 'pdf', label: 'PDF', hint: 'Review and edit PDFs' },
+];
+
+export default function UnifiedEditor() {
+  const [mode, setMode] = useState('word');
+  const [pdfUrl, setPdfUrl] = useState(null);
+  const wordBridgeRef = useRef(null);
+  const pdfBridgeRef = useRef(null);
+  const pdfObjectUrlRef = useRef(null);
+
+  // Open a local PDF: hand the editor a blob: URL (same-origin, so the bridge's
+  // file.open can fetch it). We keep the object URL to revoke on replacement.
+  function onPickPdf(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (pdfObjectUrlRef.current) URL.revokeObjectURL(pdfObjectUrlRef.current);
+    const url = URL.createObjectURL(file);
+    pdfObjectUrlRef.current = url;
+    setPdfUrl(url);
+  }
+
+  return (
+    <div className="ued">
+      <header className="ued-bar">
+        <div className="ued-brand">LexAmplify Editor</div>
+        <nav className="ued-tabs" role="tablist" aria-label="Editor mode">
+          {MODES.map((m) => (
+            <button
+              key={m.key}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.key}
+              title={m.hint}
+              className={`ued-tab${mode === m.key ? ' ued-tab--active' : ''}`}
+              onClick={() => setMode(m.key)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </nav>
+        <div className="ued-actions">
+          {mode === 'pdf' && (
+            <label className="ued-open">
+              Open PDF
+              <input type="file" accept="application/pdf,.pdf" onChange={onPickPdf} hidden />
+            </label>
+          )}
+        </div>
+      </header>
+
+      {/* Both editors stay mounted once visited so switching modes doesn't reboot
+          the WASM; only the active one is shown. */}
+      <div className="ued-stage">
+        <section className={`ued-pane${mode === 'word' ? ' ued-pane--active' : ''}`} hidden={mode !== 'word'}>
+          <WordCraftEditor
+            docId="scratch"
+            onBridge={(b) => { wordBridgeRef.current = b; }}
+          />
+        </section>
+        <section className={`ued-pane${mode === 'pdf' ? ' ued-pane--active' : ''}`} hidden={mode !== 'pdf'}>
+          {mode === 'pdf' || pdfBridgeRef.current ? (
+            <PdfCraftEditor
+              fileUrl={pdfUrl}
+              onBridge={(b) => { pdfBridgeRef.current = b; }}
+            />
+          ) : null}
+        </section>
+      </div>
+    </div>
+  );
+}
