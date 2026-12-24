@@ -26,6 +26,26 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError }) 
   const [src, setSrc] = useState(null);
   const [status, setStatus] = useState('loading'); // loading | ready | error
   const triedWebglRef = useRef(false);
+  const [glow, setGlow] = useState(null); // { sx, sy } where the agent is acting
+  const [agentActive, setAgentActive] = useState(false);
+
+  // The agent panel emits lx:editor-glow as it drives the editor. Light a glow at
+  // the action's on-screen point and show an "AI editing" ring (advanced mode).
+  useEffect(() => {
+    let clearTimer = null;
+    const onGlow = (e) => {
+      const d = e.detail || {};
+      if (!d.phase) { setGlow(null); setAgentActive(false); return; }
+      setAgentActive(true);
+      if (typeof d.sx === 'number' && typeof d.sy === 'number') {
+        setGlow({ sx: d.sx, sy: d.sy, phase: d.phase });
+        if (clearTimer) clearTimeout(clearTimer);
+        clearTimer = setTimeout(() => setGlow(null), 2200);
+      }
+    };
+    window.addEventListener('lx:editor-glow', onGlow);
+    return () => { window.removeEventListener('lx:editor-glow', onGlow); if (clearTimer) clearTimeout(clearTimer); };
+  }, []);
 
   // Choose the render backend once.
   useEffect(() => {
@@ -125,7 +145,15 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError }) 
   }, [status, fileUrl]);
 
   return (
-    <div className="pce">
+    <div className={`pce${agentActive ? ' pce--agent' : ''}`}>
+      {agentActive && (
+        <div className="pce-agent-ring" aria-hidden="true">
+          <span className="pce-agent-badge"><span className="pce-agent-pulse" />AI editing</span>
+        </div>
+      )}
+      {glow && (
+        <div className="pce-glow" style={{ left: `${glow.sx}px`, top: `${glow.sy}px` }} aria-hidden="true" />
+      )}
       {status === 'loading' && (
         <div className="pce-overlay">
           <div className="pce-spinner" />

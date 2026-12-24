@@ -15,6 +15,14 @@ import { EDITOR_TOOLS, toolByName } from '../../agent/editorTools.js';
 const MAX_STEPS = 12;
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
+// Human labels for the live "agent working" chip.
+const ACTIVITY_LABEL = {
+  reading: 'Reading the document…',
+  editing: 'Making the edit…',
+  typing: 'Typing…',
+  working: 'Working in the document…',
+};
+
 async function brain(messages, editorState) {
   const res = await fetch(`${API_BASE}/api/editor-agent/chat`, {
     method: 'POST',
@@ -46,8 +54,24 @@ export default function EditorAgentPanel({ bridge }) {
   const [view, setView] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState(null); // { phase } — the live "agent working" chip
   const [approval, setApproval] = useState(null); // { name, args, resolve }
   const historyRef = useRef([]);
+
+  // Called by the bridge as it drives the editor: surface the phase and light a
+  // "glow" over the editor canvas at the action's on-screen point (advanced mode).
+  async function onAct(info) {
+    if (!info) return;
+    setActivity(info.phase || 'working');
+    try {
+      if (bridge && info.page && typeof info.x === 'number' && typeof info.y === 'number') {
+        const pt = await bridge.docPointToScreen(info.page, info.x, info.y);
+        if (pt) window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { ...pt, phase: info.phase } }));
+      } else {
+        window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { phase: info.phase } }));
+      }
+    } catch { /* glow is best-effort */ }
+  }
 
   function pushView(entry) { setView((v) => [...v, entry]); }
 
@@ -79,7 +103,9 @@ export default function EditorAgentPanel({ bridge }) {
       }
     }
 
-    const obs = bridge ? await bridge.runTool(tool, args) : { ok: false, error: 'editor not ready' };
+    const obs = bridge ? await bridge.runTool(tool, args, onAct) : { ok: false, error: 'editor not ready' };
+    setActivity(null);
+    window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { phase: null } }));
     pushView({ kind: 'action', name, text: describe(name, args), ok: !!obs.ok });
     return { role: 'tool', tool_call_id: tc.id, content: JSON.stringify(obs).slice(0, 4000) };
   }
@@ -121,6 +147,8 @@ export default function EditorAgentPanel({ bridge }) {
       pushView({ kind: 'error', text: String(e.message || e) });
     } finally {
       setBusy(false);
+      setActivity(null);
+      window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { phase: null } }));
     }
   }
 
@@ -151,7 +179,12 @@ export default function EditorAgentPanel({ bridge }) {
             <span className="eap-text">{m.text}</span>
           </div>
         ))}
-        {busy && !approval && <div className="eap-msg eap-msg--thinking"><span className="eap-text">Working…</span></div>}
+        {busy && !approval && (
+          <div className="eap-activity">
+            <span className="eap-activity-dot" />
+            <span className="eap-text">{ACTIVITY_LABEL[activity] || 'Working in the document…'}</span>
+          </div>
+        )}
         {approval && (
           <div className="eap-approve">
             <div className="eap-approve-text">Approve this change?</div>

@@ -1,165 +1,137 @@
-// The LexAmplify Editor Tool Schema (v1) — the canonical vocabulary the AI uses
-// to drive the PDF editor. One schema, two executors: this (interactive, in the
-// browser, over window.pdfcraft) and the backend (autonomous, over pypdf/engine).
-// See docs/EDITOR_AI_INTEGRATION.md.
+// The LexAmplify Editor Tool Schema (v2) — the vocabulary the in-document agent
+// uses to OPERATE the PDF editor through its native automation API (click, type,
+// drag, activate tool), executed in the browser by PdfCraftBridge.runTool().
 //
-// Each tool maps to one or more real pdfcraft command ids (verified against the
-// fork's command registry). `destructive: true` tools change the document in a
-// way that needs human approval before they run in the UI; read-only tools run
-// freely. The agent panel sends this schema (as function/tool defs) to the brain
-// and executes returned calls through PdfCraftBridge.runTool().
+// v1 only *activated* tools (which placed nothing). v2 drives the editor the way
+// a person does: activate a tool, click on the page at a document coordinate,
+// type, press keys — and inspect/screenshot to see the result. Coordinates are in
+// DOCUMENT space (PDF points, origin top-left) on a given 1-based `page`; the
+// agent learns the page size from `inspect`.
+//
+// `destructive: true` tools change the document and are approval-gated in the UI.
 
 export const EDITOR_TOOLS = [
+  // ---- see -----------------------------------------------------------------
   {
     name: 'inspect',
-    description: 'Read the current document state: page count, current page, selection, form fields, outline. Call this first to orient.',
-    command: 'ui.state',
+    description: 'Read document state: page count, current page, page size (PDF points), selection, form fields. Call FIRST to orient and to learn page dimensions before clicking.',
     destructive: false,
     params: {},
   },
   {
-    name: 'list_commands',
-    description: 'List every command the editor currently exposes, with ids and labels. Use to discover capabilities beyond this schema.',
-    command: 'ui.commands',
+    name: 'inspect_ui',
+    description: 'List the editor\'s visible tools/buttons/panels (optionally filter with `query`). Use to discover a tool\'s exact name before activating it.',
+    destructive: false,
+    params: { query: 'string?' },
+  },
+  {
+    name: 'screenshot',
+    description: 'Capture the current editor view (to visually confirm a change landed).',
     destructive: false,
     params: {},
   },
   {
-    name: 'open',
-    description: 'Open a PDF by URL or vault id in the editor.',
-    command: 'file.open',
+    name: 'go_to_page',
+    description: 'Scroll the editor to a 1-based page number.',
     destructive: false,
-    params: { source: 'string (url or vault id)' },
+    params: { page: 'number' },
   },
+
+  // ---- real edits (composites: activate tool -> act -> commit) -------------
   {
-    name: 'find_text',
-    description: 'Search the document for text; returns matches with page and rectangle.',
-    command: 'edit.find',
-    destructive: false,
-    params: { query: 'string' },
-  },
-  {
-    name: 'highlight',
-    description: 'Highlight text or a region (annotation, non-destructive to content).',
-    command: 'comment.highlight',
-    destructive: false,
-    params: { page: 'number', text: 'string?', rect: '[x,y,w,h]?' },
+    name: 'add_text',
+    description: 'Add a free-text box with `text` at document point (x, y) on `page`. x,y are PDF points from the page\'s top-left; read the page size from inspect first.',
+    destructive: true,
+    params: { page: 'number', x: 'number', y: 'number', text: 'string' },
   },
   {
     name: 'add_note',
-    description: 'Add a sticky note / free-text comment at a location.',
-    command: 'comment.freetext',
-    destructive: false,
-    params: { page: 'number', rect: '[x,y,w,h]', text: 'string' },
+    description: 'Add a sticky note containing `text` at document point (x, y) on `page`.',
+    destructive: true,
+    params: { page: 'number', x: 'number', y: 'number', text: 'string' },
   },
   {
-    name: 'underline',
-    description: 'Underline text (annotation).',
-    command: 'comment.underline',
+    name: 'highlight_box',
+    description: 'Highlight the rectangular region from (x1,y1) to (x2,y2) in document points on `page`.',
     destructive: false,
-    params: { page: 'number', text: 'string?', rect: '[x,y,w,h]?' },
+    params: { page: 'number', x1: 'number', y1: 'number', x2: 'number', y2: 'number' },
   },
   {
-    name: 'strikeout',
-    description: 'Strike out text (annotation).',
-    command: 'comment.strikeout',
+    name: 'strike_box',
+    description: 'Strike through the rectangular region (x1,y1)-(x2,y2) in document points on `page`.',
     destructive: false,
-    params: { page: 'number', text: 'string?', rect: '[x,y,w,h]?' },
+    params: { page: 'number', x1: 'number', y1: 'number', x2: 'number', y2: 'number' },
+  },
+  {
+    name: 'redact_box',
+    description: 'Mark the rectangular region (x1,y1)-(x2,y2) on `page` for redaction (does not burn in yet).',
+    destructive: false,
+    params: { page: 'number', x1: 'number', y1: 'number', x2: 'number', y2: 'number' },
   },
   {
     name: 'rotate_page',
-    description: 'Rotate a page 90° clockwise.',
-    command: 'page.rotate',
+    description: 'Rotate the current page 90 degrees clockwise.',
     destructive: true,
-    params: { page: 'number' },
+    params: {},
   },
   {
     name: 'delete_page',
-    description: 'Delete a page. Destructive.',
-    command: 'page.delete',
+    description: 'Delete the current page.',
     destructive: true,
-    params: { page: 'number' },
+    params: {},
   },
   {
     name: 'insert_blank_page',
-    description: 'Insert a blank page.',
-    command: 'page.insert_blank',
-    destructive: true,
-    params: { at: 'number' },
-  },
-  {
-    name: 'mark_redaction',
-    description: 'Mark text/region for redaction (does not apply yet). Review before apply_redactions.',
-    command: 'redact.mark',
-    destructive: false,
-    params: { page: 'number', text: 'string?', rect: '[x,y,w,h]?' },
-  },
-  {
-    name: 'redact_words',
-    description: 'Mark every occurrence of given words/patterns for redaction across the document.',
-    command: 'redact.words',
-    destructive: false,
-    params: { words: 'string[]' },
-  },
-  {
-    name: 'apply_redactions',
-    description: 'Burn in all marked redactions. DESTRUCTIVE and irreversible on this copy — always approval-gated.',
-    command: 'redact.apply',
+    description: 'Insert a blank page after the current page.',
     destructive: true,
     params: {},
-  },
-  {
-    name: 'add_text_field',
-    description: 'Add a fillable text form field.',
-    command: 'form.add.text',
-    destructive: true,
-    params: { page: 'number', rect: '[x,y,w,h]', name: 'string' },
-  },
-  {
-    name: 'add_signature_field',
-    description: 'Add a signature form field.',
-    command: 'form.add.signature',
-    destructive: true,
-    params: { page: 'number', rect: '[x,y,w,h]', name: 'string' },
-  },
-  {
-    name: 'detect_fields',
-    description: 'Auto-detect form fields in the document.',
-    command: 'form.detect',
-    destructive: true,
-    params: {},
-  },
-  {
-    name: 'ocr',
-    description: 'Run text recognition so a scanned PDF becomes searchable/selectable.',
-    command: 'ocr.recognize',
-    destructive: true,
-    params: { pages: 'number[]?' },
   },
   {
     name: 'export',
-    description: 'Export the document. format one of: pdf, docx, text, html, image.',
-    command: { pdf: 'file.save_as', docx: 'export.docx', text: 'export.text', html: 'export.html', image: 'export.image' },
+    description: 'Export/save the document. format one of: pdf, docx, text, html, image.',
     destructive: false,
     params: { format: 'string' },
   },
+
+  // ---- low-level escape hatches (improvise when a composite doesn\'t fit) ---
   {
-    name: 'word_count',
-    description: 'Report the document word count.',
-    command: 'file.word_count',
+    name: 'activate_tool',
+    description: 'Activate an editor tool/command by its id (from inspect_ui / list_commands), e.g. "comment.freetext", "page.rotate".',
+    destructive: false,
+    params: { id: 'string' },
+  },
+  {
+    name: 'click_at',
+    description: 'Click at document point (x, y) on `page` (PDF points from top-left).',
+    destructive: false,
+    params: { page: 'number', x: 'number', y: 'number' },
+  },
+  {
+    name: 'type_text',
+    description: 'Type text into the currently active field/annotation.',
+    destructive: false,
+    params: { text: 'string' },
+  },
+  {
+    name: 'press_key',
+    description: 'Press a key: Escape, Enter, Tab, Backspace, Delete, ArrowLeft/Right/Up/Down.',
+    destructive: false,
+    params: { key: 'string' },
+  },
+  {
+    name: 'list_commands',
+    description: 'List every command id the editor exposes (fallback discovery).',
     destructive: false,
     params: {},
   },
 ];
 
-// Tools whose execution must be confirmed by a human in the interactive UI.
 export const DESTRUCTIVE = new Set(EDITOR_TOOLS.filter((t) => t.destructive).map((t) => t.name));
 
 export function toolByName(name) {
   return EDITOR_TOOLS.find((t) => t.name === name) || null;
 }
 
-// The schema as OpenAI/Anthropic-style tool/function definitions for the brain.
 export function toolDefs() {
   return EDITOR_TOOLS.map((t) => ({
     name: t.name,
