@@ -1532,6 +1532,17 @@ def create_app():
     app.register_blueprint(letterhead_bp)
     app.register_blueprint(clause_bp)
 
+    # Editor agent (AI-driven PDF editing). Interactive brain is a thin metered
+    # LLM tool-calling proxy; the browser executes the tools. Registered in a
+    # try/except so a problem here can never break app boot. EDITOR_AGENT_ENABLED
+    # (default on) is its kill switch.
+    try:
+        from routes.editor_agent_routes import editor_agent_bp
+        app.register_blueprint(editor_agent_bp)
+        app.logger.info("editor agent: /api/editor-agent endpoints registered")
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning(f"editor agent blueprint not registered: {_e}")
+
     # Workspaces (Phase 2 of workspaces-refactor). Gated by WORKSPACES_ENABLED
     # so the branch stays mergeable even while partially built. The models are
     # always imported so db.create_all() builds the two tables either way —

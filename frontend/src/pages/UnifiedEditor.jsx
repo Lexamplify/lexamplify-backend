@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import WordCraftEditor from '../components/editor/WordCraftEditor.jsx';
 import PdfCraftEditor from '../components/editor/PdfCraftEditor.jsx';
+import EditorAgentPanel from '../components/editor/EditorAgentPanel.jsx';
 import '../styles/unifiedEditor.css';
 
 // The LexAmplify unified editor: one workspace that switches between the Word
@@ -17,8 +18,9 @@ const MODES = [
 export default function UnifiedEditor() {
   const [mode, setMode] = useState('word');
   const [pdfUrl, setPdfUrl] = useState(null);
+  const [aiOpen, setAiOpen] = useState(true);
+  const [pdfBridge, setPdfBridge] = useState(null);
   const wordBridgeRef = useRef(null);
-  const pdfBridgeRef = useRef(null);
   const pdfObjectUrlRef = useRef(null);
 
   // Open a local PDF: hand the editor a blob: URL (same-origin, so the bridge's
@@ -58,6 +60,16 @@ export default function UnifiedEditor() {
               <input type="file" accept="application/pdf,.pdf" onChange={onPickPdf} hidden />
             </label>
           )}
+          {mode === 'pdf' && (
+            <button
+              type="button"
+              className={`ued-ai-toggle${aiOpen ? ' ued-ai-toggle--on' : ''}`}
+              onClick={() => setAiOpen((v) => !v)}
+              title="Toggle the AI assistant"
+            >
+              {aiOpen ? 'Hide AI' : 'AI assistant'}
+            </button>
+          )}
         </div>
       </header>
 
@@ -70,13 +82,14 @@ export default function UnifiedEditor() {
             onBridge={(b) => { wordBridgeRef.current = b; }}
           />
         </section>
-        <section className={`ued-pane${mode === 'pdf' ? ' ued-pane--active' : ''}`} hidden={mode !== 'pdf'}>
-          {mode === 'pdf' || pdfBridgeRef.current ? (
+        <section className={`ued-pane ued-pane--split${mode === 'pdf' ? ' ued-pane--active' : ''}`} hidden={mode !== 'pdf'}>
+          {mode === 'pdf' || pdfBridge ? (
             <PdfCraftEditor
               fileUrl={pdfUrl}
-              onBridge={(b) => { pdfBridgeRef.current = b; }}
+              onBridge={(b) => setPdfBridge(b)}
             />
           ) : null}
+          {aiOpen && <EditorAgentPanel bridge={pdfBridge} />}
         </section>
       </div>
     </div>
