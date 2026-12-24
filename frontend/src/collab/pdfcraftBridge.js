@@ -189,6 +189,34 @@ export class PdfCraftBridge {
           };
         }
 
+        // --- highlight / strike / redact a region (verified via ui.drag) -----
+        // Text selection needs the glyphs to be hittable, so bump to actual size
+        // when zoomed out, then drag across a band on the page.
+        case 'highlight_region':
+        case 'strike_region':
+        case 'redact_region': {
+          const page = Number(params.page) || 1;
+          let st = await this.request('ui.state');
+          if ((st?.active?.zoom_percent || 0) < 60) { await this.activateTool('view.zoom.actual_size'); await sleep(500); }
+          await this.request('ui.set', { key: 'page', value: String(page) }).catch(() => {});
+          await sleep(200);
+          const rect = await this.pageRect(page);
+          if (!rect) return { ok: false, tool: tool.name, error: `page ${page} not visible` };
+          const b = bandFor(params); // {fx1,fy1,fx2,fy2}
+          const from = { x: rect.x + b.fx1 * rect.w, y: rect.y + b.fy1 * rect.h };
+          const to = { x: rect.x + b.fx2 * rect.w, y: rect.y + b.fy2 * rect.h };
+          notify({ phase: 'editing', page, sx: from.x, sy: from.y });
+          const cmd = tool.name === 'highlight_region' ? 'comment.highlight'
+            : tool.name === 'strike_region' ? 'comment.strikeout' : 'redact.mark';
+          await this.key('Escape'); await sleep(120);
+          await this.activateTool(cmd); await sleep(SETTLE_MS);
+          let err = null; try { await this.request('ui.drag', { from, to, steps: 24 }); } catch (e) { err = String(e?.message || e); }
+          await sleep(400);
+          const after = await this.request('ui.state');
+          const ok = !!after?.documents?.[0]?.dirty;
+          return { ok, tool: tool.name, committed: ok, result: ok ? `${tool.name} applied on page ${page}` : `could not select text to ${tool.name} (${err || 'nothing selected — try a precise band'})` };
+        }
+
         // --- page operations (act on the current page) -----------------------
         case 'rotate_page':
         case 'delete_page':
@@ -257,6 +285,19 @@ function summariseState(st) {
     // Tell the agent it places by named position, not PDF coordinates.
     placement: 'Use add_text/add_note with position: top-left|top-center|top-right|center|bottom-left|bottom-center|bottom-right (or fx,fy 0..1).',
   };
+}
+// A horizontal band (fractions of the page) to drag a highlight/strike/redact
+// across, from a named position or explicit fx1,fy1,fx2,fy2.
+function bandFor(params) {
+  if (['fx1', 'fy1', 'fx2', 'fy2'].every((k) => typeof params[k] === 'number')) {
+    return { fx1: params.fx1, fy1: params.fy1, fx2: params.fx2, fy2: params.fy2 };
+  }
+  const POS = {
+    heading: [0.10, 0.078, 0.62, 0.078], 'top-line': [0.10, 0.078, 0.9, 0.078],
+    top: [0.10, 0.12, 0.9, 0.12], center: [0.10, 0.5, 0.9, 0.5], bottom: [0.10, 0.9, 0.9, 0.9],
+  };
+  const f = POS[params.position] || POS.heading;
+  return { fx1: f[0], fy1: f[1], fx2: f[2], fy2: f[3] };
 }
 function trimWidgets(r) {
   const w = r?.widgets || r?.result?.widgets || [];

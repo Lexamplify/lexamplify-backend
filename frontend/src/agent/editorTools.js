@@ -51,6 +51,24 @@ export const EDITOR_TOOLS = [
     params: { page: 'number', position: 'string', text: 'string', fx: 'number?', fy: 'number?' },
   },
   {
+    name: 'highlight_region',
+    description: 'Highlight a band of text on `page`. Use position: heading (the top title), top-line, top, center, bottom — or precise fractions fx1,fy1,fx2,fy2 (0..1). Works for "highlight the heading/top line"; it selects whatever text sits under that band.',
+    destructive: false,
+    params: { page: 'number', position: 'string (heading|top-line|top|center|bottom)', fx1: 'number?', fy1: 'number?', fx2: 'number?', fy2: 'number?' },
+  },
+  {
+    name: 'strike_region',
+    description: 'Strike through a band of text on `page` (same positioning as highlight_region).',
+    destructive: false,
+    params: { page: 'number', position: 'string', fx1: 'number?', fy1: 'number?', fx2: 'number?', fy2: 'number?' },
+  },
+  {
+    name: 'redact_region',
+    description: 'Mark a band of text on `page` for redaction (same positioning as highlight_region). Does not burn in.',
+    destructive: false,
+    params: { page: 'number', position: 'string', fx1: 'number?', fy1: 'number?', fx2: 'number?', fy2: 'number?' },
+  },
+  {
     name: 'rotate_page',
     description: 'Rotate the current page 90 degrees clockwise.',
     destructive: true,

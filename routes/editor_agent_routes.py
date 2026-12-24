@@ -44,6 +44,9 @@ _SYSTEM = (
     "   - add_text(page, position, text): a text box. Use for 'add X', 'write X', 'add author', "
     "'add a heading/footer'. (For an author line, top-left is usually right.)\n"
     "   - add_note(page, position, text): a sticky note / comment.\n"
+    "   - highlight_region / strike_region / redact_region(page, position): mark a BAND of text, "
+    "position = heading (the top title), top-line, top, center or bottom. Use for 'highlight the "
+    "heading/top line'. It selects whatever text sits under that band (it zooms in automatically).\n"
     "   - rotate_page / delete_page / insert_blank_page(page): act on that page.\n"
     "   - export(format): save as pdf/docx/text/html/image.\n"
     "   For a precise spot, you may pass fx,fy (0..1 across/down the page) instead of position.\n"
@@ -58,9 +61,10 @@ _SYSTEM = (
     "LIMITS (be honest, never pretend an edit happened):\n"
     "- The editor CANNOT restyle EXISTING text — changing a word's font, size, bold or italic is not "
     "a PDF operation. Say so and point to the Word tab (or export to .docx) for real text formatting.\n"
-    "- You CANNOT reliably highlight/strike/redact or find-and-replace a SPECIFIC existing word yet "
-    "(precise text selection isn't available through the tools). Offer instead to add a text box with "
-    "the correction, or tell the user to select the text and use the toolbar.\n"
+    "- You CAN highlight/strike/redact a BAND of text by position (heading/top/center/bottom). But you "
+    "CANNOT locate a SPECIFIC arbitrary word to mark or find-and-replace it (there's no text search "
+    "with positions). If asked to act on a specific word, mark the band it's in if you know roughly "
+    "where it is, or add a text box with the correction, or tell the user to select it and use the toolbar.\n"
     "When done, stop calling tools and give a short, plain summary of exactly what you changed."
 )
 
