@@ -75,6 +75,7 @@ const MatterDetail = lazy(() => import('./pages/MatterDetail.jsx'));
 const Draft = lazy(() => import('./pages/Draft.jsx'));
 const DraftEditor = lazy(() => import('./pages/DraftEditor.jsx'));
 const CollabDraft = lazy(() => import('./pages/CollabDraft.jsx'));
+const UnifiedEditor = lazy(() => import('./pages/UnifiedEditor.jsx'));
 const StudioHome = lazy(() => import('./pages/StudioHome.jsx'));
 const Research = lazy(() => import('./pages/Research.jsx'));
 const Contracts = lazy(() => import('./pages/Contracts.jsx'));
@@ -196,6 +197,7 @@ export default function App() {
             <Route path="/draft" element={<Draft />} />
             <Route path="/draft/:id" element={<DraftEditor />} />
             <Route path="/draft/:id/collab" element={<CollabDraft />} />
+            <Route path="/editor" element={<UnifiedEditor />} />
             <Route path="/research" element={<Research />} />
             <Route path="/contracts" element={<Contracts />} />
             <Route path="/contracts/:id" element={<ContractDetail />} />

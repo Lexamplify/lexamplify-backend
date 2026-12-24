@@ -23,3 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 dist-e2e
+
+# Branded LexAmplify PDF WASM build — served at /lexamplify-pdf/, deployed to the box
+# directly (the wasm exceeds GitHub 100MB). Not committed.
+public/lexamplify-pdf/
