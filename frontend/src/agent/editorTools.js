@@ -37,7 +37,39 @@ export const EDITOR_TOOLS = [
     params: { page: 'number' },
   },
 
-  // ---- real edits (verified: activate tool -> click -> type -> Post) -------
+  // ---- VISION edits: you SEE the page, point at it by image fraction -------
+  {
+    name: 'place_text',
+    description: 'Place a text label where you SEE empty whitespace. fx,fy are a fraction (0..1) of the editor image you were shown — fx across (0=left,1=right), fy down (0=top,1=bottom). Pick a clearly EMPTY spot near the relevant content, never on top of text. Use this (not add_text) whenever you were given an image.',
+    destructive: true,
+    params: { fx: 'number (0..1 across the image)', fy: 'number (0..1 down the image)', text: 'string' },
+  },
+  {
+    name: 'place_note',
+    description: 'Same as place_text (a review label) — place by image fraction fx,fy in empty space.',
+    destructive: true,
+    params: { fx: 'number', fy: 'number', text: 'string' },
+  },
+  {
+    name: 'highlight_area',
+    description: 'Highlight the exact text you SEE: give its bounding box in image fractions (fx1,fy1)=top-left to (fx2,fy2)=bottom-right. Keep fy1≈fy2 (one line) and span the words left-to-right. Use for "highlight <words>" when you can see them.',
+    destructive: false,
+    params: { fx1: 'number', fy1: 'number', fx2: 'number', fy2: 'number' },
+  },
+  {
+    name: 'strike_area',
+    description: 'Strike through the text in the image box (fx1,fy1)-(fx2,fy2), fractions 0..1.',
+    destructive: false,
+    params: { fx1: 'number', fy1: 'number', fx2: 'number', fy2: 'number' },
+  },
+  {
+    name: 'redact_area',
+    description: 'Mark for redaction the text in the image box (fx1,fy1)-(fx2,fy2), fractions 0..1.',
+    destructive: false,
+    params: { fx1: 'number', fy1: 'number', fx2: 'number', fy2: 'number' },
+  },
+
+  // ---- fallback edits (when no image is available) -------------------------
   {
     name: 'add_text',
     description: 'Add a text label on `page`. Omit `position` to drop it in open-space (an empty area that reliably accepts a box) so it does not cover the body text. Positions: open-space (default), top-margin, below-content, top-left/center/right, left/center/right; or fx,fy (0..1). You cannot see the page, so prefer the default unless the user says where.',

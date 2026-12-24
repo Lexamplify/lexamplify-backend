@@ -103,7 +103,33 @@ export class PdfCraftBridge {
       g = list.find((p) => p.page === page) || list[0];
     }
     const r = g?.rect;
-    return Array.isArray(r) ? { x: r[0], y: r[1], w: r[2], h: r[3] } : null;
+    // pages_on_screen rects are [x0, y0, x1, y1] CORNERS (not x,y,w,h). Convert
+    // to a real width/height so fractional placement is accurate.
+    return Array.isArray(r) ? { x: r[0], y: r[1], w: r[2] - r[0], h: r[3] - r[1], x1: r[2], y1: r[3] } : null;
+  }
+
+  // The editor window size in points (for image-fraction -> screen mapping).
+  async windowDims() {
+    const st = await this.request('ui.state');
+    const w = st?.window;
+    return w && w.width ? { width: w.width, height: w.height, ppp: w.pixels_per_point || 1 } : null;
+  }
+
+  // Capture the editor view as a PNG data URL (needs the tab visible). Returns
+  // null if the editor can't answer (hidden tab / unsupported). Races a short
+  // timeout so a hidden tab (whose ui.screenshot blocks ~30s) doesn't stall the
+  // agent — we just fall back to blind placement.
+  async screenshotDataUrl(timeoutMs = 5000) {
+    try {
+      const s = await Promise.race([
+        this.request('ui.screenshot'),
+        new Promise((resolve) => setTimeout(() => resolve({ __timeout: true }), timeoutMs)),
+      ]);
+      if (s?.__timeout) return null;
+      if (typeof s === 'string') return s;
+      const url = s?.data_url || s?.dataUrl || s?.url || s?.png || s?.result?.data_url || s?.result;
+      return typeof url === 'string' ? url : null;
+    } catch { return null; }
   }
 
   // Named positions -> a fraction (fx, fy) of the page rect. The *-margin spots
@@ -196,6 +222,46 @@ export class PdfCraftBridge {
             result: dirtyNow ? `placed ${tool.name === 'add_note' ? 'note' : 'text'} "${text.slice(0, 40)}" on page ${page}`
               : `could not commit the ${tool.name === 'add_note' ? 'note' : 'text'} (${postErr || 'Post not confirmed'})`,
           };
+        }
+
+        // --- VISION placement: the model points at the screenshot --------------
+        // (fx, fy) is a fraction of the editor IMAGE the model saw; map it to a
+        // screen point via the window size and run the verified text composite.
+        case 'place_text':
+        case 'place_note': {
+          const text = String(params.text ?? '');
+          const win = await this.windowDims();
+          if (!win) return { ok: false, tool: tool.name, error: 'cannot read editor size' };
+          const sx = clamp01(params.fx) * win.width, sy = clamp01(params.fy) * win.height;
+          notify({ phase: 'editing', sx, sy });
+          await this.key('Escape'); await sleep(150);
+          await this.activateTool('comment.freetext'); await sleep(SETTLE_MS);
+          await this.move({ x: sx, y: sy }); await sleep(80);
+          await this.click({ x: sx, y: sy }); await sleep(250);
+          const opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
+          if (!opened) return { ok: false, tool: tool.name, committed: false, error: 'the text composer did not open there — point at a clear empty area of the page' };
+          notify({ phase: 'typing', sx, sy });
+          await this.typeText(text); await sleep(SETTLE_MS);
+          let postErr = null; try { await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
+          await sleep(200);
+          const dirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;
+          return { ok: dirty, tool: tool.name, committed: dirty, result: dirty ? `placed "${text.slice(0, 40)}"` : `could not commit (${postErr || 'Post not confirmed'})` };
+        }
+        case 'highlight_area':
+        case 'strike_area':
+        case 'redact_area': {
+          const win = await this.windowDims();
+          if (!win) return { ok: false, tool: tool.name, error: 'cannot read editor size' };
+          const from = { x: clamp01(params.fx1) * win.width, y: clamp01(params.fy1) * win.height };
+          const to = { x: clamp01(params.fx2) * win.width, y: clamp01(params.fy2) * win.height };
+          notify({ phase: 'editing', sx: from.x, sy: from.y });
+          const cmd = tool.name === 'highlight_area' ? 'comment.highlight' : tool.name === 'strike_area' ? 'comment.strikeout' : 'redact.mark';
+          await this.key('Escape'); await sleep(120);
+          await this.activateTool(cmd); await sleep(SETTLE_MS);
+          let err = null; try { await this.request('ui.drag', { from, to, steps: 24 }); } catch (e) { err = String(e?.message || e); }
+          await sleep(400);
+          const dirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;
+          return { ok: dirty, tool: tool.name, committed: dirty, result: dirty ? `${tool.name} applied` : `could not select text there (${err || 'nothing under that box'})` };
         }
 
         // --- highlight / strike / redact a region (verified via ui.drag) -----
@@ -295,6 +361,8 @@ function summariseState(st) {
     placement: 'Use add_text/add_note with position: top-left|top-center|top-right|center|bottom-left|bottom-center|bottom-right (or fx,fy 0..1).',
   };
 }
+const clamp01 = (n) => Math.max(0, Math.min(1, Number(n) || 0));
+
 // A horizontal band (fractions of the page) to drag a highlight/strike/redact
 // across, from a named position or explicit fx1,fy1,fx2,fy2.
 function bandFor(params) {

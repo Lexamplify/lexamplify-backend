@@ -23,12 +23,12 @@ const ACTIVITY_LABEL = {
   working: 'Working in the document…',
 };
 
-async function brain(messages, editorState) {
+async function brain(messages, editorState, screenshot, windowDims) {
   const res = await fetch(`${API_BASE}/api/editor-agent/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ messages, editor_state: editorState }),
+    body: JSON.stringify({ messages, editor_state: editorState, screenshot, window: windowDims }),
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -119,8 +119,14 @@ export default function EditorAgentPanel({ bridge }) {
       for (let step = 0; step < MAX_STEPS; step += 1) {
         let editorState = null;
         try { editorState = bridge ? await bridge.docInspect() : null; } catch { editorState = null; }
+        // Capture what the editor currently shows so the model can SEE the page
+        // and point at empty space / specific text. Null if the tab is hidden.
+        let screenshot = null, windowDims = null;
+        try { screenshot = bridge ? await bridge.screenshotDataUrl() : null; } catch { screenshot = null; }
+        try { windowDims = bridge ? await bridge.windowDims() : null; } catch { windowDims = null; }
+        if (screenshot) setActivity('reading');
 
-        const msg = await brain(historyRef.current, editorState);
+        const msg = await brain(historyRef.current, editorState, screenshot, windowDims);
         const toolCalls = msg.tool_calls || [];
 
         // Record the assistant turn in OpenAI shape for the next round.

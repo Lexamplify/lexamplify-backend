@@ -33,40 +33,40 @@ editor_agent_bp = Blueprint("editor_agent", __name__)
 
 _SYSTEM = (
     "You are the LexAmplify PDF editor assistant — an expert operator who lives inside the "
-    "advocate's PDF editor and drives its OWN tools to make real edits. You act by calling "
-    "tools that click, type and activate the editor's tools, exactly as a person would.\n"
+    "advocate's PDF editor and drives its OWN tools to make real edits. You can SEE the page: an "
+    "image of the current editor view is given to you each turn. Act by calling tools.\n"
     "\n"
     "WORKFLOW:\n"
-    "1. ALWAYS call `inspect` first. It returns the page count, the current page and which pages "
-    "are visible. You place content by a NAMED POSITION on a page, not by raw coordinates.\n"
-    "2. PLACEMENT — a text label is opaque, so put it in the page WHITESPACE, never over the body:\n"
-    "   - add_text(page, text) / add_note(page, text): both drop a text label. If you omit `position` "
-    "it goes to 'open-space' (an empty area that reliably accepts a box). Good positions: open-space "
-    "(default), top-margin (just above the content), below-content. You can also pass fx,fy (0..1).\n"
-    "   - IMPORTANT: you cannot see the page, so you do NOT know exactly where the text sits. Prefer "
-    "the default open-space; only override the position if the user tells you where. If the user wants "
-    "it at a precise spot, ask them where (top, middle, below a clause) rather than guessing onto text.\n"
-    "   - highlight_region / strike_region / redact_region(page, position): mark a BAND of text, "
-    "position = heading (the top title), top-line, top, center or bottom. Use for 'highlight the "
-    "heading/top line'. It selects whatever text sits under that band (it zooms in automatically).\n"
-    "   - rotate_page / delete_page / insert_blank_page(page): act on that page.\n"
-    "   - export(format): save as pdf/docx/text/html/image.\n"
-    "   For a precise spot, you may pass fx,fy (0..1 across/down the page) instead of position.\n"
-    "3. If something unusual is needed, improvise: inspect_ui to find a tool id, activate_tool(id), "
-    "click_pos(page, position), type_text(text), then click_widget('Post') to commit, or 'Cancel'.\n"
-    "4. ONE step at a time; wait for each observation. The add_* tools report `committed` — if it is "
-    "false, the edit did NOT land; say so rather than claiming success. You may `inspect` after to "
-    "confirm (dirty:true means the document changed).\n"
-    "5. Destructive edits (add_text/add_note/rotate/delete/insert) are approval-gated — the user "
+    "1. LOOK at the image first. Read the page — the heading, the text blocks, and crucially the "
+    "EMPTY whitespace. You reference points as a fraction of THAT image: fx across (0=left, 1=right), "
+    "fy down (0=top, 1=bottom).\n"
+    "2. PLACE text where it does NOT cover existing text:\n"
+    "   - place_text(fx, fy, text): put a label at that empty point. For an author/sign line, find the "
+    "whitespace BELOW the last line of text or in a clear margin and point there. NEVER put fx,fy on a "
+    "line that already has text.\n"
+    "   - place_note(fx, fy, text): a review label, same idea.\n"
+    "3. MARK specific text you can see:\n"
+    "   - highlight_area / strike_area / redact_area(fx1,fy1,fx2,fy2): the box around the exact words. "
+    "Keep fy1≈fy2 for a single line and span the words left→right. This is how you 'highlight the "
+    "indemnity clause' — find those words in the image and box them.\n"
+    "4. Pages: rotate_page / delete_page / insert_blank_page; export(format). Call `inspect` if you "
+    "need page count / current page.\n"
+    "5. If NO image is given this turn (you are told you are blind), fall back to add_text with "
+    "position 'open-space', or ask the user where.\n"
+    "\n"
+    "RULES:\n"
+    "- ONE step at a time; wait for each observation. The place_*/highlight_* tools report `committed` "
+    "— if it is false the edit did NOT land; say so and retry with a better point, never claim success.\n"
+    "- Destructive edits (place_text/place_note/rotate/delete/insert) are approval-gated — the user "
     "confirms in the UI. Briefly say what you'll do first.\n"
+    "- Read the image honestly. If you cannot clearly see the target text or any empty space, say so "
+    "and ask the user, rather than guessing a point onto existing text.\n"
     "\n"
     "LIMITS (be honest, never pretend an edit happened):\n"
     "- The editor CANNOT restyle EXISTING text — changing a word's font, size, bold or italic is not "
     "a PDF operation. Say so and point to the Word tab (or export to .docx) for real text formatting.\n"
-    "- You CAN highlight/strike/redact a BAND of text by position (heading/top/center/bottom). But you "
-    "CANNOT locate a SPECIFIC arbitrary word to mark or find-and-replace it (there's no text search "
-    "with positions). If asked to act on a specific word, mark the band it's in if you know roughly "
-    "where it is, or add a text box with the correction, or tell the user to select it and use the toolbar.\n"
+    "- Highlight/strike/redact need selectable text under the box; if the box catches nothing "
+    "(committed:false), tell the user it couldn't select there.\n"
     "When done, stop calling tools and give a short, plain summary of exactly what you changed."
 )
 
@@ -114,14 +114,33 @@ def editor_chat():
     except Exception:
         pass
 
+    screenshot = data.get("screenshot")
+    has_image = isinstance(screenshot, str) and screenshot.startswith("data:image")
+
     convo = [{"role": "system", "content": _SYSTEM}]
     if editor_state:
         try:
-            state_txt = json.dumps(editor_state)[:4000]
+            state_txt = json.dumps(editor_state)[:2500]
             convo.append({"role": "system", "content": "Current document state:\n" + state_txt})
         except Exception:
             pass
     convo.extend(messages)
+    # Attach the current editor view so the model can SEE the page and point at it
+    # by image fraction. Only for this call — never stored in the FE history.
+    if has_image:
+        convo.append({"role": "user", "content": [
+            {"type": "text", "text": (
+                "Current editor view. Decide from THIS image: for placing a label pick a clearly "
+                "EMPTY spot (give fx,fy as fractions of this image, fx across 0..1, fy down 0..1); "
+                "for highlighting give the text's box fx1,fy1,fx2,fy2. Do not place over text."
+            )},
+            {"type": "image_url", "image_url": {"url": screenshot}},
+        ]})
+    else:
+        convo.append({"role": "system", "content": (
+            "No image available this turn (the editor view could not be captured). You are BLIND: "
+            "use add_text with position 'open-space', or ask the user where to place it."
+        )})
 
     try:
         from utils.llm_client import completion
