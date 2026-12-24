@@ -60,13 +60,12 @@ export default function EditorAgentPanel({ bridge }) {
 
   // Called by the bridge as it drives the editor: surface the phase and light a
   // "glow" over the editor canvas at the action's on-screen point (advanced mode).
-  async function onAct(info) {
+  function onAct(info) {
     if (!info) return;
     setActivity(info.phase || 'working');
     try {
-      if (bridge && info.page && typeof info.x === 'number' && typeof info.y === 'number') {
-        const pt = await bridge.docPointToScreen(info.page, info.x, info.y);
-        if (pt) window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { ...pt, phase: info.phase } }));
+      if (typeof info.sx === 'number' && typeof info.sy === 'number') {
+        window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { sx: info.sx, sy: info.sy, phase: info.phase } }));
       } else {
         window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { phase: info.phase } }));
       }

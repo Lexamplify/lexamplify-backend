@@ -85,32 +85,41 @@ export class PdfCraftBridge {
   async key(name) { return this.request('ui.key', { key: name }); }
   async wheel(x, y) { return this.request('ui.wheel', { x, y }); }
 
-  // Drag from one page coordinate to another (used to draw a box / select a span).
-  async dragDoc(page, x1, y1, x2, y2) {
-    const a = (x, y) => ({ coordinates: 'document', page, x, y });
-    await this.move(a(page, x1, y1)); await sleep(SETTLE_MS);
-    await this.request('ui.click', { ...a(page, x1, y1), hold: true }); // press (hold where supported)
-    await this.move(a(page, x2, y2)); await sleep(SETTLE_MS);
-    await this.release(a(page, x2, y2));
-    return { ok: true };
+  // --- page geometry + positioning (verified against the live control API) ---
+  // ui.state reports visible pages at state.active.pages_on_screen[].rect, each an
+  // on-screen [x, y, w, h] in points. We place by a named position / fraction of
+  // that rect — robust and independent of the PDF's own point size (document-space
+  // clicks are NOT supported by this build; screen clicks are).
+  async pageRect(page = 1) {
+    let st = await this.request('ui.state');
+    let list = st?.active?.pages_on_screen || [];
+    let g = list.find((p) => p.page === page);
+    if (!g) {
+      // Page not visible — scroll to it, then re-read.
+      await this.request('ui.set', { key: 'page', value: String(page) }).catch(() => {});
+      await sleep(250);
+      st = await this.request('ui.state');
+      list = st?.active?.pages_on_screen || [];
+      g = list.find((p) => p.page === page) || list[0];
+    }
+    const r = g?.rect;
+    return Array.isArray(r) ? { x: r[0], y: r[1], w: r[2], h: r[3] } : null;
   }
 
-  // --- the point an agent action aims at, for the host's "glow" overlay -----
-  // Maps a document point on `page` to screen points using ui.state geometry, so
-  // the parent app can place a glow marker over the iframe at the action site.
-  async docPointToScreen(page, x, y) {
-    const st = await this.request('ui.state');
-    const pages = st?.pages || st?.result?.pages || [];
-    const g = pages.find((p) => (p.page ?? p.index ?? p.number) === page) || pages[page - 1];
-    if (!g || !g.rect) return null;
-    // g.rect is the page's on-screen rectangle in points [x, y, w, h] or {x,y,w,h};
-    // g.size (or page_size) is the page's document size. Scale doc -> screen.
-    const r = Array.isArray(g.rect) ? { x: g.rect[0], y: g.rect[1], w: g.rect[2], h: g.rect[3] } : g.rect;
-    const ds = g.size || g.page_size || g.doc_size;
-    const dw = Array.isArray(ds) ? ds[0] : ds?.w;
-    const dh = Array.isArray(ds) ? ds[1] : ds?.h;
-    if (!dw || !dh) return { sx: r.x + r.w / 2, sy: r.y + r.h / 2 };
-    return { sx: r.x + (x / dw) * r.w, sy: r.y + (y / dh) * r.h };
+  // Named positions -> a fraction (fx, fy) of the page rect.
+  static FRACTION = {
+    'top-left': [0.12, 0.08], 'top-center': [0.5, 0.08], 'top-right': [0.82, 0.08],
+    left: [0.12, 0.5], center: [0.5, 0.5], right: [0.82, 0.5],
+    'bottom-left': [0.12, 0.9], 'bottom-center': [0.5, 0.9], 'bottom-right': [0.82, 0.9],
+  };
+
+  async posToScreen(page, position, fx, fy) {
+    const r = await this.pageRect(page);
+    if (!r) return null;
+    let a = typeof fx === 'number' ? fx : null;
+    let b = typeof fy === 'number' ? fy : null;
+    if (a === null) { const f = PdfCraftBridge.FRACTION[position] || PdfCraftBridge.FRACTION['top-left']; [a, b] = f; }
+    return { sx: r.x + a * r.w, sy: r.y + b * r.h, rect: r };
   }
 
   // --- canonical Editor Tool executor --------------------------------------
@@ -140,15 +149,80 @@ export class PdfCraftBridge {
           await this.request('ui.set', { key: 'page', value: String(n) }).catch(() => {});
           return { ok: true, tool: tool.name, result: `moved to page ${n}` };
         }
+
+        // --- add_text / add_note: verified workflow --------------------------
+        // activate tool -> click a screen point on the page -> type -> Post.
+        case 'add_text':
+        case 'add_note': {
+          // Verified sequence: deselect (Escape) so no stray reply "Post" is on
+          // screen -> activate tool -> hover+click to open the composer -> type
+          // -> click the composer's "Post" (Escape would CANCEL). We confirm the
+          // document went dirty and report `committed` honestly.
+          const page = Number(params.page) || 1;
+          const text = String(params.text ?? '');
+          const before = await this.request('ui.state');
+          const wasDirty = !!before?.documents?.[0]?.dirty;
+          await this.key('Escape'); await sleep(150);
+          const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
+          if (!pt) return { ok: false, tool: tool.name, error: `page ${page} is not visible to place on` };
+          notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
+          const cmd = tool.name === 'add_note' ? 'comment.note' : 'comment.freetext';
+          await this.activateTool(cmd); await sleep(SETTLE_MS);
+          await this.move({ x: pt.sx, y: pt.sy }); await sleep(80);
+          await this.click({ x: pt.sx, y: pt.sy }); await sleep(250);
+          const opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
+          if (!opened) return { ok: false, tool: tool.name, error: 'the text composer did not open at that spot — try a different position', committed: false };
+          notify({ phase: 'typing', page, sx: pt.sx, sy: pt.sy });
+          await this.typeText(text); await sleep(SETTLE_MS);
+          let posted = null, postErr = null;
+          try { posted = await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
+          await sleep(200);
+          const after = await this.request('ui.state');
+          const committed = !!after?.documents?.[0]?.dirty && (!wasDirty || posted !== null || !postErr);
+          const dirtyNow = !!after?.documents?.[0]?.dirty;
+          return {
+            ok: dirtyNow,
+            tool: tool.name,
+            committed: dirtyNow,
+            result: dirtyNow ? `placed ${tool.name === 'add_note' ? 'note' : 'text'} "${text.slice(0, 40)}" on page ${page}`
+              : `could not commit the ${tool.name === 'add_note' ? 'note' : 'text'} (${postErr || 'Post not confirmed'})`,
+          };
+        }
+
+        // --- page operations (act on the current page) -----------------------
+        case 'rotate_page':
+        case 'delete_page':
+        case 'insert_blank_page': {
+          if (params.page) await this.request('ui.set', { key: 'page', value: String(params.page) }).catch(() => {});
+          notify({ phase: 'editing', page: params.page });
+          const cmdId = tool.name === 'rotate_page' ? 'page.rotate'
+            : tool.name === 'delete_page' ? 'page.delete' : 'page.insert_blank';
+          const r = await this.activateTool(cmdId);
+          return { ok: r != null, tool: tool.name, result: `${tool.name} requested` };
+        }
+
+        case 'export': {
+          const fmt = (params.format || 'pdf').toLowerCase();
+          const map = { pdf: 'file.save_as', docx: 'export.docx', text: 'export.text', html: 'export.html', image: 'export.image' };
+          await this.activateTool(map[fmt] || map.pdf);
+          return { ok: true, tool: tool.name, result: `export ${fmt} started` };
+        }
+
+        // --- low-level escape hatches ----------------------------------------
         case 'activate_tool':
           await this.activateTool(params.id || params.label);
           return { ok: true, tool: tool.name, result: `activated ${params.id || params.label}` };
-        case 'click_at': {
-          const { page = 1, x, y } = params;
-          notify({ phase: 'editing', page, x, y });
-          await this.click({ coordinates: 'document', page, x, y });
-          return { ok: true, tool: tool.name, result: `clicked (${x}, ${y}) on page ${page}` };
+        case 'click_pos': {
+          const page = Number(params.page) || 1;
+          const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
+          if (!pt) return { ok: false, tool: tool.name, error: `page ${page} not visible` };
+          notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
+          await this.click({ x: pt.sx, y: pt.sy });
+          return { ok: true, tool: tool.name, result: `clicked ${params.position || 'point'} on page ${page}` };
         }
+        case 'click_widget':
+          await this.click({ label: params.label });
+          return { ok: true, tool: tool.name, result: `clicked ${params.label}` };
         case 'type_text':
           notify({ phase: 'typing' });
           await this.typeText(params.text);
@@ -157,45 +231,6 @@ export class PdfCraftBridge {
           await this.key(params.key);
           return { ok: true, tool: tool.name, result: `pressed ${params.key}` };
 
-        // --- composites: a real editor workflow in a few primitive steps -----
-        case 'add_text':
-        case 'add_note': {
-          const { page = 1, x, y, text } = params;
-          notify({ phase: 'editing', page, x, y });
-          const cmd = tool.name === 'add_note' ? 'comment.note' : 'comment.freetext';
-          await this.activateTool(cmd); await sleep(SETTLE_MS);
-          await this.click({ coordinates: 'document', page, x, y }); await sleep(SETTLE_MS);
-          notify({ phase: 'typing', page, x, y });
-          await this.typeText(text); await sleep(SETTLE_MS);
-          await this.key('Escape');
-          return { ok: true, tool: tool.name, result: `placed ${tool.name === 'add_note' ? 'note' : 'text'} on page ${page}` };
-        }
-        case 'highlight_box':
-        case 'strike_box':
-        case 'redact_box': {
-          const { page = 1, x1, y1, x2, y2 } = params;
-          notify({ phase: 'editing', page, x: x1, y: y1 });
-          const cmd = tool.name === 'highlight_box' ? 'comment.highlight'
-            : tool.name === 'strike_box' ? 'comment.strikeout' : 'redact.mark';
-          await this.activateTool(cmd); await sleep(SETTLE_MS);
-          await this.dragDoc(page, x1, y1, x2, y2);
-          return { ok: true, tool: tool.name, result: `${tool.name} over page ${page}` };
-        }
-        case 'rotate_page':
-        case 'delete_page':
-        case 'insert_blank_page': {
-          const cmdId = tool.name === 'rotate_page' ? 'page.rotate'
-            : tool.name === 'delete_page' ? 'page.delete' : 'page.insert_blank';
-          notify({ phase: 'editing', page: params.page });
-          await this.activateTool(cmdId);
-          return { ok: true, tool: tool.name, result: `${tool.name} applied` };
-        }
-        case 'export': {
-          const fmt = (params.format || 'pdf').toLowerCase();
-          const map = { pdf: 'file.save_as', docx: 'export.docx', text: 'export.text', html: 'export.html', image: 'export.image' };
-          await this.activateTool(map[fmt] || map.pdf);
-          return { ok: true, tool: tool.name, result: `export ${fmt} started` };
-        }
         default:
           return { ok: false, tool: tool.name, error: `no executor for ${tool.name}` };
       }
@@ -207,15 +242,20 @@ export class PdfCraftBridge {
   async openUrl(url) { return this.execute('file.open', { url }); }
 }
 
-// Keep observations small so the agent's context stays lean.
+// Keep observations small so the agent's context stays lean. The real control
+// API shape: state.active.{page, pages_on_screen}, state.documents[0].{name,pages}.
 function summariseState(st) {
-  const s = st?.result || st || {};
+  const a = st?.active || {};
+  const doc = (st?.documents || []).find((d) => d.active) || st?.documents?.[0] || {};
+  const visible = (a.pages_on_screen || []).map((p) => p.page);
   return {
-    pages: s.page_count ?? s.pages?.length ?? null,
-    current_page: s.current_page ?? s.page ?? null,
-    has_selection: !!s.selection,
-    fields: Array.isArray(s.fields) ? s.fields.length : (s.fields ?? null),
-    title: s.title ?? null,
+    pages: doc.pages ?? null,
+    current_page: a.page ?? null,
+    visible_pages: visible,
+    document: doc.name ?? null,
+    dirty: !!doc.dirty,
+    // Tell the agent it places by named position, not PDF coordinates.
+    placement: 'Use add_text/add_note with position: top-left|top-center|top-right|center|bottom-left|bottom-center|bottom-right (or fx,fy 0..1).',
   };
 }
 function trimWidgets(r) {

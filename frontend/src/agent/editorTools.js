@@ -37,36 +37,18 @@ export const EDITOR_TOOLS = [
     params: { page: 'number' },
   },
 
-  // ---- real edits (composites: activate tool -> act -> commit) -------------
+  // ---- real edits (verified: activate tool -> click -> type -> Post) -------
   {
     name: 'add_text',
-    description: 'Add a free-text box with `text` at document point (x, y) on `page`. x,y are PDF points from the page\'s top-left; read the page size from inspect first.',
+    description: 'Add a text box containing `text` on `page` at a named `position` (top-left, top-center, top-right, center, bottom-left, bottom-center, bottom-right). Use for "add/write X", "add author", "add a heading". Optionally give precise fractions fx,fy (0..1 across the page) instead of position.',
     destructive: true,
-    params: { page: 'number', x: 'number', y: 'number', text: 'string' },
+    params: { page: 'number', position: 'string (top-left|top-center|top-right|center|bottom-left|bottom-center|bottom-right)', text: 'string', fx: 'number?', fy: 'number?' },
   },
   {
     name: 'add_note',
-    description: 'Add a sticky note containing `text` at document point (x, y) on `page`.',
+    description: 'Add a sticky note containing `text` on `page` at a named `position` (same options as add_text).',
     destructive: true,
-    params: { page: 'number', x: 'number', y: 'number', text: 'string' },
-  },
-  {
-    name: 'highlight_box',
-    description: 'Highlight the rectangular region from (x1,y1) to (x2,y2) in document points on `page`.',
-    destructive: false,
-    params: { page: 'number', x1: 'number', y1: 'number', x2: 'number', y2: 'number' },
-  },
-  {
-    name: 'strike_box',
-    description: 'Strike through the rectangular region (x1,y1)-(x2,y2) in document points on `page`.',
-    destructive: false,
-    params: { page: 'number', x1: 'number', y1: 'number', x2: 'number', y2: 'number' },
-  },
-  {
-    name: 'redact_box',
-    description: 'Mark the rectangular region (x1,y1)-(x2,y2) on `page` for redaction (does not burn in yet).',
-    destructive: false,
-    params: { page: 'number', x1: 'number', y1: 'number', x2: 'number', y2: 'number' },
+    params: { page: 'number', position: 'string', text: 'string', fx: 'number?', fy: 'number?' },
   },
   {
     name: 'rotate_page',
@@ -101,10 +83,16 @@ export const EDITOR_TOOLS = [
     params: { id: 'string' },
   },
   {
-    name: 'click_at',
-    description: 'Click at document point (x, y) on `page` (PDF points from top-left).',
+    name: 'click_pos',
+    description: 'Click on `page` at a named position or fractions fx,fy (0..1). Use after activate_tool to improvise.',
     destructive: false,
-    params: { page: 'number', x: 'number', y: 'number' },
+    params: { page: 'number', position: 'string?', fx: 'number?', fy: 'number?' },
+  },
+  {
+    name: 'click_widget',
+    description: 'Click an on-screen button/widget by its visible label, e.g. "Post", "Cancel".',
+    destructive: false,
+    params: { label: 'string' },
   },
   {
     name: 'type_text',
