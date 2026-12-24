@@ -64,7 +64,22 @@ def _wrap(data):
     choices = []
     for ch in data.get("choices") or []:
         msg = ch.get("message") or {}
-        choices.append(_Obj(message=_Obj(content=msg.get("content") or "", role=msg.get("role", "assistant")),
+        # Carry tool_calls through (OpenAI shape) so tool-calling callers — the
+        # editor agent — can read tc.id / tc.function.name / tc.function.arguments.
+        # The original _wrap kept only content/role, which silently dropped every
+        # tool call (the model would answer with finish_reason=tool_calls but an
+        # empty message).
+        _raw_tcs = msg.get("tool_calls") or None
+        _tcs = None
+        if _raw_tcs:
+            _tcs = []
+            for _tc in _raw_tcs:
+                _fn = _tc.get("function") or {}
+                _tcs.append(_Obj(id=_tc.get("id"), type=_tc.get("type", "function"),
+                                 function=_Obj(name=_fn.get("name", ""),
+                                               arguments=_fn.get("arguments", "") or "")))
+        choices.append(_Obj(message=_Obj(content=msg.get("content") or "", role=msg.get("role", "assistant"),
+                                         tool_calls=_tcs),
                             finish_reason=ch.get("finish_reason")))
     usage = data.get("usage") or {}
     return _Obj(choices=choices, usage=_Obj(total_tokens=usage.get("total_tokens", 0), prompt_tokens=usage.get("prompt_tokens", 0),
