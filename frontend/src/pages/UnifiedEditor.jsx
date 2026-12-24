@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import WordCraftEditor from '../components/editor/WordCraftEditor.jsx';
 import PdfCraftEditor from '../components/editor/PdfCraftEditor.jsx';
 import EditorAgentPanel from '../components/editor/EditorAgentPanel.jsx';
@@ -16,7 +17,11 @@ const MODES = [
 ];
 
 export default function UnifiedEditor() {
-  const [mode, setMode] = useState('word');
+  // The sidebar "PDF Editor" link lands here with ?mode=pdf so the PDF canvas and
+  // its AI assistant are front and centre; without the param we default to Word.
+  const [searchParams] = useSearchParams();
+  const initialMode = searchParams.get('mode') === 'pdf' ? 'pdf' : 'word';
+  const [mode, setMode] = useState(initialMode);
   const [pdfUrl, setPdfUrl] = useState(null);
   const [aiOpen, setAiOpen] = useState(true);
   const [pdfBridge, setPdfBridge] = useState(null);

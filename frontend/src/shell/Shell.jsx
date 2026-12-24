@@ -35,6 +35,7 @@ const GROUPS = [
       { to: '/dashboard', label: 'Dashboard', Icon: Ic.Sparkle },
       { to: '/contract-analyzer', label: 'Contract Analyzer', Icon: Ic.Contracts, badge: true },
       { to: '/auto-draft', label: 'Auto-Draft Studio', Icon: Ic.Draft, badge: true },
+      { to: '/editor?mode=pdf', label: 'PDF Editor', Icon: Ic.Doc, badge: true },
     ],
   },
   {
