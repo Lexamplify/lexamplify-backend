@@ -40,15 +40,15 @@ export const EDITOR_TOOLS = [
   // ---- real edits (verified: activate tool -> click -> type -> Post) -------
   {
     name: 'add_text',
-    description: 'Add a VISIBLE text box on `page`. IMPORTANT: a text box covers whatever is under it, so place it in whitespace — prefer position "top-margin" (above the content) or "bottom-margin" (below it). Only use a body position (center, etc.) if the user explicitly wants it there. Positions: top-margin, top-margin-right, bottom-margin, bottom-margin-right, top-left, top-center, top-right, center, bottom-left, bottom-center, bottom-right; or fractions fx,fy (0..1).',
+    description: 'Add a text label on `page`. Omit `position` to drop it in open-space (an empty area that reliably accepts a box) so it does not cover the body text. Positions: open-space (default), top-margin, below-content, top-left/center/right, left/center/right; or fx,fy (0..1). You cannot see the page, so prefer the default unless the user says where.',
     destructive: true,
-    params: { page: 'number', position: 'string (default top-margin)', text: 'string', fx: 'number?', fy: 'number?' },
+    params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?' },
   },
   {
     name: 'add_note',
-    description: 'Add a sticky NOTE on `page` — a small pin/icon that does NOT cover the page text. PREFER THIS for marks, labels, author tags, review remarks and anything that should not obscure content. Same positions as add_text.',
+    description: 'Add a review note/label on `page` (same reliable flow and positioning as add_text).',
     destructive: true,
-    params: { page: 'number', position: 'string', text: 'string', fx: 'number?', fy: 'number?' },
+    params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?' },
   },
   {
     name: 'highlight_region',

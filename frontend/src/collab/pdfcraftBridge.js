@@ -109,12 +109,14 @@ export class PdfCraftBridge {
   // Named positions -> a fraction (fx, fy) of the page rect. The *-margin spots
   // sit in the page's whitespace (very top / very bottom) so inserted text does
   // not land on top of existing body content.
+  // The composer only opens where the page is currently VISIBLE in the viewport
+  // (roughly the top ~60% of a tall A4 at fit zoom); clicks below the fold miss.
+  // So the reliable "empty" default for a top-heavy document is the mid-page.
   static FRACTION = {
-    'top-margin': [0.14, 0.035], 'top-margin-right': [0.7, 0.035],
-    'bottom-margin': [0.14, 0.965], 'bottom-margin-right': [0.7, 0.965],
-    'top-left': [0.12, 0.08], 'top-center': [0.5, 0.08], 'top-right': [0.82, 0.08],
-    left: [0.12, 0.5], center: [0.5, 0.5], right: [0.82, 0.5],
-    'bottom-left': [0.12, 0.9], 'bottom-center': [0.5, 0.9], 'bottom-right': [0.82, 0.9],
+    'open-space': [0.16, 0.42], // reliable + usually empty on top-heavy docs
+    'top-margin': [0.14, 0.05], 'top-left': [0.12, 0.09], 'top-center': [0.5, 0.09], 'top-right': [0.82, 0.09],
+    left: [0.12, 0.42], center: [0.5, 0.42], right: [0.82, 0.42],
+    'below-content': [0.14, 0.5],
   };
 
   async posToScreen(page, position, fx, fy) {
@@ -122,7 +124,7 @@ export class PdfCraftBridge {
     if (!r) return null;
     let a = typeof fx === 'number' ? fx : null;
     let b = typeof fy === 'number' ? fy : null;
-    if (a === null) { const f = PdfCraftBridge.FRACTION[position] || PdfCraftBridge.FRACTION['top-margin']; [a, b] = f; }
+    if (a === null) { const f = PdfCraftBridge.FRACTION[position] || PdfCraftBridge.FRACTION['open-space']; [a, b] = f; }
     return { sx: r.x + a * r.w, sy: r.y + b * r.h, rect: r };
   }
 
@@ -170,7 +172,10 @@ export class PdfCraftBridge {
           const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
           if (!pt) return { ok: false, tool: tool.name, error: `page ${page} is not visible to place on` };
           notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
-          const cmd = tool.name === 'add_note' ? 'comment.note' : 'comment.freetext';
+          // Both add_text and add_note use the free-text composer — it's the one
+          // verified-reliable flow (the sticky-note tool has a different,
+          // inconsistent flow). Placed in the page margin, it does not cover text.
+          const cmd = 'comment.freetext';
           await this.activateTool(cmd); await sleep(SETTLE_MS);
           await this.move({ x: pt.sx, y: pt.sy }); await sleep(80);
           await this.click({ x: pt.sx, y: pt.sy }); await sleep(250);
