@@ -106,8 +106,12 @@ export class PdfCraftBridge {
     return Array.isArray(r) ? { x: r[0], y: r[1], w: r[2], h: r[3] } : null;
   }
 
-  // Named positions -> a fraction (fx, fy) of the page rect.
+  // Named positions -> a fraction (fx, fy) of the page rect. The *-margin spots
+  // sit in the page's whitespace (very top / very bottom) so inserted text does
+  // not land on top of existing body content.
   static FRACTION = {
+    'top-margin': [0.14, 0.035], 'top-margin-right': [0.7, 0.035],
+    'bottom-margin': [0.14, 0.965], 'bottom-margin-right': [0.7, 0.965],
     'top-left': [0.12, 0.08], 'top-center': [0.5, 0.08], 'top-right': [0.82, 0.08],
     left: [0.12, 0.5], center: [0.5, 0.5], right: [0.82, 0.5],
     'bottom-left': [0.12, 0.9], 'bottom-center': [0.5, 0.9], 'bottom-right': [0.82, 0.9],
@@ -118,7 +122,7 @@ export class PdfCraftBridge {
     if (!r) return null;
     let a = typeof fx === 'number' ? fx : null;
     let b = typeof fy === 'number' ? fy : null;
-    if (a === null) { const f = PdfCraftBridge.FRACTION[position] || PdfCraftBridge.FRACTION['top-left']; [a, b] = f; }
+    if (a === null) { const f = PdfCraftBridge.FRACTION[position] || PdfCraftBridge.FRACTION['top-margin']; [a, b] = f; }
     return { sx: r.x + a * r.w, sy: r.y + b * r.h, rect: r };
   }
 

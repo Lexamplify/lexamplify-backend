@@ -40,13 +40,13 @@ export const EDITOR_TOOLS = [
   // ---- real edits (verified: activate tool -> click -> type -> Post) -------
   {
     name: 'add_text',
-    description: 'Add a text box containing `text` on `page` at a named `position` (top-left, top-center, top-right, center, bottom-left, bottom-center, bottom-right). Use for "add/write X", "add author", "add a heading". Optionally give precise fractions fx,fy (0..1 across the page) instead of position.',
+    description: 'Add a VISIBLE text box on `page`. IMPORTANT: a text box covers whatever is under it, so place it in whitespace — prefer position "top-margin" (above the content) or "bottom-margin" (below it). Only use a body position (center, etc.) if the user explicitly wants it there. Positions: top-margin, top-margin-right, bottom-margin, bottom-margin-right, top-left, top-center, top-right, center, bottom-left, bottom-center, bottom-right; or fractions fx,fy (0..1).',
     destructive: true,
-    params: { page: 'number', position: 'string (top-left|top-center|top-right|center|bottom-left|bottom-center|bottom-right)', text: 'string', fx: 'number?', fy: 'number?' },
+    params: { page: 'number', position: 'string (default top-margin)', text: 'string', fx: 'number?', fy: 'number?' },
   },
   {
     name: 'add_note',
-    description: 'Add a sticky note containing `text` on `page` at a named `position` (same options as add_text).',
+    description: 'Add a sticky NOTE on `page` — a small pin/icon that does NOT cover the page text. PREFER THIS for marks, labels, author tags, review remarks and anything that should not obscure content. Same positions as add_text.',
     destructive: true,
     params: { page: 'number', position: 'string', text: 'string', fx: 'number?', fy: 'number?' },
   },

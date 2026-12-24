@@ -148,7 +148,14 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError }) 
     <div className={`pce${agentActive ? ' pce--agent' : ''}`}>
       {agentActive && (
         <div className="pce-agent-ring" aria-hidden="true">
-          <span className="pce-agent-badge"><span className="pce-agent-pulse" />AI editing</span>
+          <div className="pce-agent-frame" />
+          <div className="pce-agent-marquee">
+            <div className="pce-agent-track">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <span key={i} className="pce-agent-chip"><span className="pce-agent-pulse" />Agent is working</span>
+              ))}
+            </div>
+          </div>
         </div>
       )}
       {glow && (
