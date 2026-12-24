@@ -94,9 +94,18 @@ def server_tool_defs():
     return defs + extra
 
 
+def _fitz():
+    # Prefer the non-deprecated module name: `import fitz` prints a deprecation
+    # line to stdout, which would corrupt the MCP stdio JSON-RPC stream.
+    try:
+        import pymupdf as fitz
+    except Exception:
+        import fitz
+    return fitz
+
+
 def _open(pdf_bytes):
-    import fitz  # PyMuPDF
-    return fitz.open(stream=pdf_bytes, filetype="pdf")
+    return _fitz().open(stream=pdf_bytes, filetype="pdf")
 
 
 def run_tool_server(tool_name, params, pdf_bytes):
@@ -108,7 +117,7 @@ def run_tool_server(tool_name, params, pdf_bytes):
     """
     params = params or {}
     try:
-        import fitz  # noqa: F401 — ensure PyMuPDF present
+        _fitz()  # ensure PyMuPDF present
     except Exception:
         return pdf_bytes, {"ok": False, "tool": tool_name, "error": "PyMuPDF not available"}
 
