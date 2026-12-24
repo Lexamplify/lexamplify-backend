@@ -2,13 +2,15 @@
    Reuses the app's design tokens (light surfaces, --accent green, no gradients)
    so it matches the rest of the product. */
 
+/* Fill the app shell's content area (.main__scroll gives a flex height) instead
+   of going position:fixed — otherwise the editor slides under the app rail and
+   top bar, clipping its own left tool panel. */
 .ued {
-  position: fixed;
-  inset: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  z-index: 10;
+  overflow: hidden;
 }
 
 .ued-bar {
@@ -218,3 +220,28 @@
 .pce-loadtext { color: var(--ink-soft); font-weight: 500; }
 .pce-loadsub { font-size: 12.5px; color: var(--muted); max-width: 340px; text-align: center; line-height: 1.45; }
 @keyframes pce-spin { to { transform: rotate(360deg); } }
+
+/* --- responsive ----------------------------------------------------------- */
+/* Tablet / narrow desktop: the AI panel stacks under the editor instead of
+   stealing horizontal room from the (already dense) PDF canvas. */
+@media (max-width: 960px) {
+  .ued-bar { height: auto; min-height: 52px; padding: 8px 12px; gap: 10px; flex-wrap: wrap; }
+  .ued-pane--split { flex-direction: column; }
+  .ued-pane--split .pce { min-height: 0; }
+  .eap {
+    width: 100%;
+    flex: 0 0 auto;
+    height: 42%;
+    min-height: 200px;
+    border-left: none;
+    border-top: 1px solid var(--rule);
+  }
+}
+/* Phones: drop the wordmark, tighten the tabs, give the editor more height. */
+@media (max-width: 560px) {
+  .ued-brand { display: none; }
+  .ued-tab { padding: 0 11px; font-size: 12.5px; }
+  .ued-actions { gap: 6px; }
+  .ued-open, .ued-ai-toggle { padding: 0 10px; font-size: 12px; }
+  .eap { height: 48%; }
+}
