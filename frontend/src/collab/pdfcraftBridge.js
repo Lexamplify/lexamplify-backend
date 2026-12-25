@@ -179,9 +179,15 @@ export class PdfCraftBridge {
         new Promise((resolve) => setTimeout(() => resolve({ __timeout: true }), timeoutMs)),
       ]);
       if (s?.__timeout) return null;
-      if (typeof s === 'string') return s;
-      const url = s?.data_url || s?.dataUrl || s?.url || s?.png || s?.result?.data_url || s?.result;
-      return typeof url === 'string' ? url : null;
+      let url = null;
+      if (typeof s === 'string') url = s;
+      else url = s?.data_url || s?.dataUrl || s?.url || s?.png || s?.result?.data_url || s?.result;
+      if (typeof url !== 'string') return null;
+      // The raw capture is a full-resolution PNG (~1-2MB as base64), which is
+      // slow to upload and expensive in vision tokens. Downscale to a JPEG the
+      // model can still read. Fractions are relative, so coordinates are
+      // unaffected by the resize.
+      return (await shrinkDataUrl(url, 1100, 0.72)) || url;
     } catch { return null; }
   }
 
@@ -541,6 +547,31 @@ function summariseState(st) {
     placement: 'Use add_text/add_note with position: top-left|top-center|top-right|center|bottom-left|bottom-center|bottom-right (or fx,fy 0..1).',
   };
 }
+
+// Downscale a data-URL image to at most `maxDim` on its long edge and re-encode
+// as JPEG. Returns null if it cannot (then the caller keeps the original).
+async function shrinkDataUrl(dataUrl, maxDim = 1100, quality = 0.72) {
+  try {
+    if (typeof document === 'undefined' || !dataUrl.startsWith('data:image')) return null;
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = dataUrl;
+    });
+    const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+    if (!w || !h) return null;
+    const scale = Math.min(1, maxDim / Math.max(w, h));
+    if (scale >= 1 && dataUrl.length < 400000) return null; // already small enough
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', quality);
+  } catch { return null; }
+}
+
 const clamp01 = (n) => Math.max(0, Math.min(1, Number(n) || 0));
 
 // Markup kinds, VERIFIED against the live editor. Callout is drawn as a box
