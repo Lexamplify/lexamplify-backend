@@ -438,7 +438,15 @@ export class PdfCraftBridge {
         case 'annotate': {
           const kind = String(params.kind || '').toLowerCase();
           const cmd = ANNOTATE_KIND[kind];
-          if (!cmd) return { ok: false, tool: tool.name, error: `unknown kind "${kind}". Use one of: ${Object.keys(ANNOTATE_KIND).join(', ')}` };
+          if (!cmd) {
+            const why = MANUAL_KINDS[kind];
+            return {
+              ok: false, tool: tool.name, committed: false,
+              error: why
+                ? `"${kind}" cannot be placed automatically — ${why}. Tell the user to use the toolbar for that, or pick another kind.`
+                : `unknown kind "${kind}". Use one of: ${Object.keys(ANNOTATE_KIND).join(', ')}`,
+            };
+          }
           const win = await this.windowDims();
           if (!win) return { ok: false, tool: tool.name, error: 'cannot read editor size' };
           await this.key('Escape'); await sleep(140);
@@ -521,18 +529,29 @@ function summariseState(st) {
 }
 const clamp01 = (n) => Math.max(0, Math.min(1, Number(n) || 0));
 
-// Every markup type the editor offers, behind one `annotate` tool.
+// Markup kinds, VERIFIED against the live editor. Callout is drawn as a box
+// (not clicked). cloud/polygon/polyline/ink/stamp need multi-point drawing or a
+// picker, which this composite cannot drive — they are listed separately so the
+// agent gets a useful message instead of a silent no-op.
 const ANNOTATE_KIND = {
+  // dragged across a box / text span
   highlight: 'comment.highlight', underline: 'comment.underline', strikeout: 'comment.strikeout',
   squiggly: 'comment.squiggly', freehand_highlight: 'comment.freehand_highlight',
   box: 'comment.square', rectangle: 'comment.square', circle: 'comment.circle', oval: 'comment.circle',
-  arrow: 'comment.arrow', line: 'comment.line', cloud: 'comment.cloud',
-  polygon: 'comment.polygon', polyline: 'comment.polyline', ink: 'comment.ink', draw: 'comment.ink',
-  note: 'comment.note', textbox: 'comment.freetext', callout: 'comment.callout',
-  stamp: 'comment.stamp', caret: 'comment.caret', text_replace: 'comment.replace',
+  arrow: 'comment.arrow', line: 'comment.line', callout: 'comment.callout',
+  // placed with a single click
+  note: 'comment.note', textbox: 'comment.freetext',
 };
-// Kinds placed with a single click (the rest are dragged across a box/span).
-const POINT_KINDS = new Set(['note', 'textbox', 'callout', 'stamp', 'caret', 'text_replace']);
+// Kinds placed with a single click (the rest are dragged).
+const POINT_KINDS = new Set(['note', 'textbox']);
+// Known but not drivable by a single click/drag.
+const MANUAL_KINDS = {
+  cloud: 'a cloud is drawn point-by-point', polygon: 'a polygon is drawn point-by-point',
+  polyline: 'connected lines are drawn point-by-point', ink: 'freehand drawing needs a hand-drawn stroke',
+  draw: 'freehand drawing needs a hand-drawn stroke', stamp: 'a stamp must be picked from the stamp palette first',
+  caret: 'insert-text markup must be placed on a text caret by hand',
+  text_replace: 'replace-text markup must be placed on selected text by hand',
+};
 
 // A horizontal band (fractions of the page) to drag a highlight/strike/redact
 // across, from a named position or explicit fx1,fy1,fx2,fy2.

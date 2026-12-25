@@ -98,7 +98,7 @@ export const EDITOR_TOOLS = [
   },
   {
     name: 'annotate',
-    description: 'Add ANY markup type. kind = highlight, underline, strikeout, squiggly, freehand_highlight, box, circle, arrow, line, cloud, polygon, polyline, ink/draw, note, textbox, callout, stamp, caret, text_replace. Dragged kinds need a box (fx1,fy1,fx2,fy2); clicked kinds (note, textbox, callout, stamp, caret, text_replace) need a point (fx,fy) and may take `text`. All coordinates are fractions of the image you were shown.',
+    description: 'Add a markup annotation. Dragged kinds (give a box fx1,fy1,fx2,fy2): highlight, underline, strikeout, squiggly, freehand_highlight, box, circle, arrow, line, callout. Clicked kinds (give a point fx,fy and optional text): note, textbox. Text-marking kinds need the text large enough — call set_zoom("actual") first and re-read the view. All coordinates are fractions of the image you were shown.',
     destructive: true,
     params: { kind: 'string', fx1: 'number?', fy1: 'number?', fx2: 'number?', fy2: 'number?', fx: 'number?', fy: 'number?', text: 'string?' },
   },
