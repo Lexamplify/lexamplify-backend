@@ -112,17 +112,37 @@ export class PdfCraftBridge {
   // Cancel/Delete). Without answering it the command silently does nothing, so
   // detect the dialog — identified by a confirm button sitting next to a Cancel —
   // and click the confirm. Returns true if it answered one.
-  async confirmDialog(labels = ['Delete', 'Remove', 'Yes', 'OK', 'Confirm']) {
+  // NOTE: deliberately conservative. Only a SIMPLE two-button destructive
+  // confirm (Cancel + one of Delete/Remove/Yes) is auto-answered. An input
+  // dialog — watermark, password, crop — shows more buttons (Previous/Next/OK)
+  // and must NOT be blindly OK'd with empty fields; those are reported back so
+  // the agent asks the user or fills them in deliberately.
+  // Is a modal dialog on screen, and what are ITS buttons? Scoped by proximity
+  // to the Cancel button, since role==='Button' matches the whole app chrome.
+  async dialogInfo() {
     try {
       const ins = await this.uiInspect();
       const widgets = ins?.widgets || ins?.result?.widgets || [];
       const name = (w) => String(w.label || w.name || '').trim();
-      const hasCancel = widgets.some((w) => /^cancel$/i.test(name(w)));
-      if (!hasCancel) return false; // no modal confirm on screen
-      const re = new RegExp(`^(${labels.join('|')})$`, 'i');
-      const btn = widgets.find((w) => re.test(name(w)));
-      if (!btn) return false;
-      await this.click({ id: String(btn.id) });
+      const buttons = widgets.filter((w) => w.role === 'Button' && name(w) && Array.isArray(w.rect));
+      const cancel = buttons.find((w) => /^cancel$/i.test(name(w)));
+      if (!cancel) return { open: false, buttons: [], actions: [] };
+      const cy = (cancel.rect[1] + cancel.rect[3]) / 2;
+      const cx = (cancel.rect[0] + cancel.rect[2]) / 2;
+      const actions = buttons.filter((w) => w !== cancel
+        && Math.abs((w.rect[1] + w.rect[3]) / 2 - cy) < 30
+        && Math.abs((w.rect[0] + w.rect[2]) / 2 - cx) < 320);
+      return { open: true, buttons: [...actions.map(name), 'Cancel'], actions };
+    } catch { return { open: false, buttons: [], actions: [] }; }
+  }
+
+  async confirmDialog(labels = ['Delete', 'Remove', 'Yes']) {
+    try {
+      const { open, actions } = await this.dialogInfo();
+      if (!open || actions.length !== 1) return false; // none, or an input dialog
+      const label = String(actions[0].label || actions[0].name || '').trim();
+      if (!new RegExp(`^(${labels.join('|')})$`, 'i').test(label)) return false;
+      await this.click({ id: String(actions[0].id) });
       await sleep(400);
       return true;
     } catch { return false; }
@@ -349,6 +369,106 @@ export class PdfCraftBridge {
           return { ok: true, tool: tool.name, result: `export ${fmt} started` };
         }
 
+        // --- view control (zoom BEFORE marking text; scroll to reach content) -
+        case 'set_zoom': {
+          const level = String(params.level || 'actual').toLowerCase();
+          const map = {
+            actual: 'view.zoom.actual_size', '100': 'view.zoom.actual_size',
+            fit_width: 'view.zoom.fit_width', width: 'view.zoom.fit_width',
+            fit_page: 'view.zoom.page_level', page: 'view.zoom.page_level',
+            in: 'view.zoom.in', out: 'view.zoom.out',
+          };
+          const id = map[level];
+          if (!id) return { ok: false, tool: tool.name, error: `level must be one of: ${Object.keys(map).join(', ')}` };
+          await this.activateTool(id); await sleep(650);
+          const z = (await this.request('ui.state'))?.active?.zoom_percent;
+          return { ok: true, tool: tool.name, result: `zoom is now ${Math.round(z || 0)}% — take a fresh look before pointing at anything` };
+        }
+        case 'scroll': {
+          const dir = String(params.direction || 'down').toLowerCase();
+          const amount = Math.max(1, Math.min(10, Number(params.amount) || 3));
+          const win = await this.windowDims();
+          const at = { x: (win?.width || 600) / 2, y: (win?.height || 700) / 2 };
+          const dy = (dir === 'up' ? 1 : -1) * 120 * amount;
+          const dx = dir === 'left' ? 120 * amount : dir === 'right' ? -120 * amount : 0;
+          await this.request('ui.wheel', { ...at, x: dx || at.x, y: dir === 'up' || dir === 'down' ? dy : at.y });
+          await sleep(400);
+          const st = await this.request('ui.state');
+          return { ok: true, tool: tool.name, result: `scrolled ${dir}; now on page ${st?.active?.page} — take a fresh look` };
+        }
+
+        // --- UNIVERSAL ACCESS: any of the editor's ~234 commands -------------
+        case 'find_command': {
+          const q = String(params.query || '').toLowerCase();
+          const all = (await this.commands())?.commands || [];
+          const hits = all
+            .filter((c) => !q || `${c.id} ${c.label}`.toLowerCase().includes(q))
+            .slice(0, 40)
+            .map((c) => ({ id: c.id, label: c.label, enabled: c.enabled, menu: c.menu }));
+          return { ok: true, tool: tool.name, result: { matches: hits.length, commands: hits } };
+        }
+        case 'run_command': {
+          const id = String(params.id || '');
+          if (!id) return { ok: false, tool: tool.name, error: 'give a command id (use find_command)' };
+          notify({ phase: 'editing' });
+          await this.key('Escape'); await sleep(120);
+          const before = (await this.request('ui.state'))?.documents?.[0]?.pages ?? null;
+          let runErr = null;
+          try { await this.activateTool(id); } catch (e) { runErr = String(e?.message || e); }
+          await sleep(450);
+          // Many commands open a dialog. Auto-confirm a plain yes/no; otherwise
+          // report that it needs the user rather than pretending it finished.
+          let confirmed = false;
+          if (params.confirm !== false) confirmed = await this.confirmDialog();
+          await sleep(250);
+          const dlg = await this.dialogInfo();
+          const stillOpen = dlg.open;
+          const buttons = dlg.buttons;
+          const after = (await this.request('ui.state'))?.documents?.[0]?.pages ?? null;
+          return {
+            ok: !runErr,
+            tool: tool.name,
+            result: runErr ? `could not run ${id}: ${runErr}`
+              : stillOpen ? `ran ${id}; a dialog is open and needs input (buttons: ${buttons.join(', ')})`
+                : `ran ${id}${confirmed ? ' and confirmed its dialog' : ''}${before !== after ? ` (pages ${before} → ${after})` : ''}`,
+            dialog_open: stillOpen, dialog_buttons: buttons, confirmed, pages_before: before, pages_after: after,
+          };
+        }
+        // One tool for every markup type the editor offers.
+        case 'annotate': {
+          const kind = String(params.kind || '').toLowerCase();
+          const cmd = ANNOTATE_KIND[kind];
+          if (!cmd) return { ok: false, tool: tool.name, error: `unknown kind "${kind}". Use one of: ${Object.keys(ANNOTATE_KIND).join(', ')}` };
+          const win = await this.windowDims();
+          if (!win) return { ok: false, tool: tool.name, error: 'cannot read editor size' };
+          await this.key('Escape'); await sleep(140);
+          await this.activateTool(cmd); await sleep(SETTLE_MS);
+          const isPoint = POINT_KINDS.has(kind);
+          let err = null;
+          if (isPoint) {
+            const sx = clamp01(params.fx) * win.width, sy = clamp01(params.fy) * win.height;
+            notify({ phase: 'editing', sx, sy });
+            await this.move({ x: sx, y: sy }); await sleep(80);
+            await this.click({ x: sx, y: sy }); await sleep(300);
+            if (params.text) {
+              const opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
+              if (opened) {
+                notify({ phase: 'typing', sx, sy });
+                await this.typeText(params.text); await sleep(SETTLE_MS);
+                try { await this.click({ label: 'Post' }); } catch (e) { err = String(e?.message || e); }
+              }
+            }
+          } else {
+            const from = { x: clamp01(params.fx1) * win.width, y: clamp01(params.fy1) * win.height };
+            const to = { x: clamp01(params.fx2) * win.width, y: clamp01(params.fy2) * win.height };
+            notify({ phase: 'editing', sx: from.x, sy: from.y });
+            try { await this.request('ui.drag', { from, to, steps: 24 }); } catch (e) { err = String(e?.message || e); }
+          }
+          await sleep(450);
+          const landed = (await this.selectedComment()) !== null;
+          return { ok: landed, tool: tool.name, committed: landed, result: landed ? `${kind} annotation added` : `the ${kind} did not land (${err || 'nothing under that point/box'})` };
+        }
+
         // --- low-level escape hatches ----------------------------------------
         case 'activate_tool':
           await this.activateTool(params.id || params.label);
@@ -400,6 +520,19 @@ function summariseState(st) {
   };
 }
 const clamp01 = (n) => Math.max(0, Math.min(1, Number(n) || 0));
+
+// Every markup type the editor offers, behind one `annotate` tool.
+const ANNOTATE_KIND = {
+  highlight: 'comment.highlight', underline: 'comment.underline', strikeout: 'comment.strikeout',
+  squiggly: 'comment.squiggly', freehand_highlight: 'comment.freehand_highlight',
+  box: 'comment.square', rectangle: 'comment.square', circle: 'comment.circle', oval: 'comment.circle',
+  arrow: 'comment.arrow', line: 'comment.line', cloud: 'comment.cloud',
+  polygon: 'comment.polygon', polyline: 'comment.polyline', ink: 'comment.ink', draw: 'comment.ink',
+  note: 'comment.note', textbox: 'comment.freetext', callout: 'comment.callout',
+  stamp: 'comment.stamp', caret: 'comment.caret', text_replace: 'comment.replace',
+};
+// Kinds placed with a single click (the rest are dragged across a box/span).
+const POINT_KINDS = new Set(['note', 'textbox', 'callout', 'stamp', 'caret', 'text_replace']);
 
 // A horizontal band (fractions of the page) to drag a highlight/strike/redact
 // across, from a named position or explicit fx1,fy1,fx2,fy2.

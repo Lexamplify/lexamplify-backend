@@ -69,6 +69,40 @@ export const EDITOR_TOOLS = [
     params: { fx1: 'number', fy1: 'number', fx2: 'number', fy2: 'number' },
   },
 
+  // ---- view control --------------------------------------------------------
+  {
+    name: 'set_zoom',
+    description: 'Change the zoom: actual (100%), fit_width, fit_page, in, out. IMPORTANT: marking text (highlight/underline/strikeout/squiggly) only works when the text is large enough — if the view is zoomed out, call set_zoom("actual") FIRST, then look at the NEW image before pointing at words. Your old coordinates are invalid after zooming.',
+    destructive: false,
+    params: { level: 'string (actual|fit_width|fit_page|in|out)' },
+  },
+  {
+    name: 'scroll',
+    description: 'Scroll the page view: direction up|down|left|right, amount 1-10. Use when zoomed in and the part you need is off-screen. Your old coordinates are invalid after scrolling — look again.',
+    destructive: false,
+    params: { direction: 'string', amount: 'number?' },
+  },
+
+  // ---- UNIVERSAL ACCESS to every editor capability -------------------------
+  {
+    name: 'find_command',
+    description: 'Search ALL ~234 editor commands by keyword and get their ids, labels and whether they can run now. Use this FIRST for anything not covered by a dedicated tool — watermark, header/footer, bates numbering, crop, split, extract, duplicate, reverse, compress, optimize, protect/password, sanitize, remove hidden info, sign/certify, validate signatures, OCR, compare files, accessibility, bookmarks, links, attachments, measure, forms, print, page boxes, backgrounds, PDF/A, and more.',
+    destructive: false,
+    params: { query: 'string (e.g. "watermark", "password", "crop", "bates", "sign")' },
+  },
+  {
+    name: 'run_command',
+    description: 'Run ANY editor command by its id (from find_command). This gives you the editor\'s full capability set. If the command opens a dialog needing input, the result says so and lists its buttons — then tell the user what to fill in, or drive it with click_widget/type_text/press_key.',
+    destructive: true,
+    params: { id: 'string (command id, e.g. "edit.watermark", "page.crop", "protect.password")', confirm: 'boolean? (default true: auto-answer a simple yes/no confirm)' },
+  },
+  {
+    name: 'annotate',
+    description: 'Add ANY markup type. kind = highlight, underline, strikeout, squiggly, freehand_highlight, box, circle, arrow, line, cloud, polygon, polyline, ink/draw, note, textbox, callout, stamp, caret, text_replace. Dragged kinds need a box (fx1,fy1,fx2,fy2); clicked kinds (note, textbox, callout, stamp, caret, text_replace) need a point (fx,fy) and may take `text`. All coordinates are fractions of the image you were shown.',
+    destructive: true,
+    params: { kind: 'string', fx1: 'number?', fy1: 'number?', fx2: 'number?', fy2: 'number?', fx: 'number?', fy: 'number?', text: 'string?' },
+  },
+
   // ---- fallback edits (when no image is available) -------------------------
   {
     name: 'add_text',
