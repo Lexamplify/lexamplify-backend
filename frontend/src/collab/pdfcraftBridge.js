@@ -204,6 +204,13 @@ export class PdfCraftBridge {
     'below-content': [0.14, 0.5],
   };
 
+  // A tall page at high zoom extends below the fold; clicks there silently miss.
+  async pointVisible(sx, sy) {
+    const w = await this.windowDims();
+    if (!w) return true;
+    return sx >= 0 && sy >= 0 && sx <= w.width && sy <= w.height;
+  }
+
   async posToScreen(page, position, fx, fy) {
     const r = await this.pageRect(page);
     if (!r) return null;
@@ -256,6 +263,10 @@ export class PdfCraftBridge {
           await this.key('Escape'); await sleep(150);
           const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
           if (!pt) return { ok: false, tool: tool.name, committed: false, error: (await this.hasDocument()) ? `page ${page} is not visible to place on` : 'no PDF is open — ask the user to open one first' };
+          if (!(await this.pointVisible(pt.sx, pt.sy))) {
+            return { ok: false, tool: tool.name, committed: false,
+              error: 'that spot is off-screen at the current zoom — call set_zoom("fit_page") or scroll, then look again before placing' };
+          }
           notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
           // Both add_text and add_note use the free-text composer — it's the one
           // verified-reliable flow (the sticky-note tool has a different,
@@ -379,6 +390,20 @@ export class PdfCraftBridge {
           };
         }
 
+        case 'save_document': {
+          const before = await this.request('ui.state');
+          if (!(before?.documents || []).length) return { ok: false, tool: tool.name, error: 'no PDF is open' };
+          notify({ phase: 'editing' });
+          await this.key('Escape'); await sleep(150);
+          await this.activateTool('file.save'); await sleep(1200);
+          const after = await this.request('ui.state');
+          const stillDirty = !!after?.documents?.[0]?.dirty;
+          return {
+            ok: !stillDirty, tool: tool.name, committed: !stillDirty,
+            result: stillDirty ? 'the document still has unsaved changes — the browser may be waiting for a save location'
+              : 'saved — the browser downloads the updated PDF',
+          };
+        }
         case 'export': {
           const fmt = (params.format || 'pdf').toLowerCase();
           const map = { pdf: 'file.save_as', docx: 'export.docx', text: 'export.text', html: 'export.html', image: 'export.image' };

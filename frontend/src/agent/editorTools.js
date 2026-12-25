@@ -69,6 +69,13 @@ export const EDITOR_TOOLS = [
     params: { fx1: 'number', fy1: 'number', fx2: 'number', fy2: 'number' },
   },
 
+  {
+    name: 'save_document',
+    description: 'Save the document with the edits applied. The browser downloads the updated PDF. Use when the user says save / download / "I am done".',
+    destructive: false,
+    params: {},
+  },
+
   // ---- view control --------------------------------------------------------
   {
     name: 'set_zoom',
