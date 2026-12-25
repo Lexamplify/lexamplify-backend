@@ -12,7 +12,9 @@ import { EDITOR_TOOLS, toolByName } from '../../agent/editorTools.js';
 // the brain (assistant messages carry tool_calls; results come back as `tool`
 // messages keyed by tool_call_id).
 
-const MAX_STEPS = 12;
+// Vision workflows spend steps on zoom / look / act / verify, so give the
+// loop room; it still stops as soon as the model stops calling tools.
+const MAX_STEPS = 18;
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 // Human labels for the live "agent working" chip.
@@ -169,6 +171,7 @@ export default function EditorAgentPanel({ bridge }) {
     pushView({ kind: 'user', text: userText });
     historyRef.current.push({ role: 'user', content: userText });
 
+    let ranOut = true;
     try {
       for (let step = 0; step < MAX_STEPS; step += 1) {
         let editorState = null;
@@ -194,13 +197,16 @@ export default function EditorAgentPanel({ bridge }) {
 
         if (msg.content) pushView({ kind: 'assistant', text: msg.content });
 
-        if (!toolCalls.length) break; // model is done
+        if (!toolCalls.length) { ranOut = false; break; } // model is done
 
         // Execute each returned tool call (the brain is told to send one at a time).
         for (const tc of toolCalls) {
           const toolMsg = await execToolCall(tc);
           historyRef.current.push(toolMsg);
         }
+      }
+      if (ranOut) {
+        pushView({ kind: 'error', text: `Stopped after ${MAX_STEPS} steps without finishing. Tell me the next step and I'll carry on.` });
       }
     } catch (e) {
       pushView({ kind: 'error', text: String(e.message || e) });

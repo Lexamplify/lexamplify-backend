@@ -65,6 +65,11 @@ export default function UnifiedEditor() {
               <input type="file" accept="application/pdf,.pdf" onChange={onPickPdf} hidden />
             </label>
           )}
+          {mode === 'word' && (
+            <span className="ued-hint" title="The AI assistant drives the PDF editor">
+              AI assistant works in the PDF tab
+            </span>
+          )}
           {mode === 'pdf' && (
             <button
               type="button"

@@ -81,6 +81,13 @@
 
 .ued-open:hover { border-color: var(--accent); background: var(--bg-card); }
 
+.ued-hint {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
 .ued-stage {
   position: relative;
   flex: 1;
