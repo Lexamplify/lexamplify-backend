@@ -108,6 +108,34 @@ export class PdfCraftBridge {
     return Array.isArray(r) ? { x: r[0], y: r[1], w: r[2] - r[0], h: r[3] - r[1], x1: r[2], y1: r[3] } : null;
   }
 
+  // Some commands (page.delete) raise a modal confirm ("Delete page?" with
+  // Cancel/Delete). Without answering it the command silently does nothing, so
+  // detect the dialog — identified by a confirm button sitting next to a Cancel —
+  // and click the confirm. Returns true if it answered one.
+  async confirmDialog(labels = ['Delete', 'Remove', 'Yes', 'OK', 'Confirm']) {
+    try {
+      const ins = await this.uiInspect();
+      const widgets = ins?.widgets || ins?.result?.widgets || [];
+      const name = (w) => String(w.label || w.name || '').trim();
+      const hasCancel = widgets.some((w) => /^cancel$/i.test(name(w)));
+      if (!hasCancel) return false; // no modal confirm on screen
+      const re = new RegExp(`^(${labels.join('|')})$`, 'i');
+      const btn = widgets.find((w) => re.test(name(w)));
+      if (!btn) return false;
+      await this.click({ id: String(btn.id) });
+      await sleep(400);
+      return true;
+    } catch { return false; }
+  }
+
+  // A successful annotation (text box, highlight, strike, redaction mark) leaves
+  // the new comment SELECTED. We clear the selection (Escape) before acting, so
+  // a non-null selection afterwards is a reliable "it landed" signal — unlike
+  // `dirty`, which stays true once the document has been edited at all.
+  async selectedComment() {
+    try { return (await this.request('ui.state'))?.active?.selected_comment ?? null; } catch { return null; }
+  }
+
   // The editor window size in points (for image-fraction -> screen mapping).
   async windowDims() {
     const st = await this.request('ui.state');
@@ -209,17 +237,15 @@ export class PdfCraftBridge {
           if (!opened) return { ok: false, tool: tool.name, error: 'the text composer did not open at that spot — try a different position', committed: false };
           notify({ phase: 'typing', page, sx: pt.sx, sy: pt.sy });
           await this.typeText(text); await sleep(SETTLE_MS);
-          let posted = null, postErr = null;
-          try { posted = await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
-          await sleep(200);
-          const after = await this.request('ui.state');
-          const committed = !!after?.documents?.[0]?.dirty && (!wasDirty || posted !== null || !postErr);
-          const dirtyNow = !!after?.documents?.[0]?.dirty;
+          let postErr = null;
+          try { await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
+          await sleep(250);
+          const landed = (await this.selectedComment()) !== null;
           return {
-            ok: dirtyNow,
+            ok: landed,
             tool: tool.name,
-            committed: dirtyNow,
-            result: dirtyNow ? `placed ${tool.name === 'add_note' ? 'note' : 'text'} "${text.slice(0, 40)}" on page ${page}`
+            committed: landed,
+            result: landed ? `placed ${tool.name === 'add_note' ? 'note' : 'text'} "${text.slice(0, 40)}" on page ${page}`
               : `could not commit the ${tool.name === 'add_note' ? 'note' : 'text'} (${postErr || 'Post not confirmed'})`,
           };
         }
@@ -243,9 +269,9 @@ export class PdfCraftBridge {
           notify({ phase: 'typing', sx, sy });
           await this.typeText(text); await sleep(SETTLE_MS);
           let postErr = null; try { await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
-          await sleep(200);
-          const dirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;
-          return { ok: dirty, tool: tool.name, committed: dirty, result: dirty ? `placed "${text.slice(0, 40)}"` : `could not commit (${postErr || 'Post not confirmed'})` };
+          await sleep(250);
+          const landed = (await this.selectedComment()) !== null;
+          return { ok: landed, tool: tool.name, committed: landed, result: landed ? `placed "${text.slice(0, 40)}"` : `could not commit (${postErr || 'Post not confirmed'})` };
         }
         case 'highlight_area':
         case 'strike_area':
@@ -259,9 +285,9 @@ export class PdfCraftBridge {
           await this.key('Escape'); await sleep(120);
           await this.activateTool(cmd); await sleep(SETTLE_MS);
           let err = null; try { await this.request('ui.drag', { from, to, steps: 24 }); } catch (e) { err = String(e?.message || e); }
-          await sleep(400);
-          const dirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;
-          return { ok: dirty, tool: tool.name, committed: dirty, result: dirty ? `${tool.name} applied` : `could not select text there (${err || 'nothing under that box'})` };
+          await sleep(450);
+          const landed = (await this.selectedComment()) !== null;
+          return { ok: landed, tool: tool.name, committed: landed, result: landed ? `${tool.name} applied` : `no text was selected there (${err || 'the box caught no words — point at the exact line'})` };
         }
 
         // --- highlight / strike / redact a region (verified via ui.drag) -----
@@ -286,10 +312,9 @@ export class PdfCraftBridge {
           await this.key('Escape'); await sleep(120);
           await this.activateTool(cmd); await sleep(SETTLE_MS);
           let err = null; try { await this.request('ui.drag', { from, to, steps: 24 }); } catch (e) { err = String(e?.message || e); }
-          await sleep(400);
-          const after = await this.request('ui.state');
-          const ok = !!after?.documents?.[0]?.dirty;
-          return { ok, tool: tool.name, committed: ok, result: ok ? `${tool.name} applied on page ${page}` : `could not select text to ${tool.name} (${err || 'nothing selected — try a precise band'})` };
+          await sleep(450);
+          const ok = (await this.selectedComment()) !== null;
+          return { ok, tool: tool.name, committed: ok, result: ok ? `${tool.name} applied on page ${page}` : `no text was selected (${err || 'the band caught no words — give an exact box instead'})` };
         }
 
         // --- page operations (act on the current page) -----------------------
@@ -298,10 +323,23 @@ export class PdfCraftBridge {
         case 'insert_blank_page': {
           if (params.page) await this.request('ui.set', { key: 'page', value: String(params.page) }).catch(() => {});
           notify({ phase: 'editing', page: params.page });
+          const stBefore = await this.request('ui.state');
+          const before = stBefore?.documents?.[0]?.pages ?? null;
           const cmdId = tool.name === 'rotate_page' ? 'page.rotate'
             : tool.name === 'delete_page' ? 'page.delete' : 'page.insert_blank';
-          const r = await this.activateTool(cmdId);
-          return { ok: r != null, tool: tool.name, result: `${tool.name} requested` };
+          await this.activateTool(cmdId); await sleep(400);
+          // page.delete raises "Delete page?" — answer it or nothing happens.
+          const confirmed = await this.confirmDialog();
+          await sleep(450);
+          const after = (await this.request('ui.state'))?.documents?.[0]?.pages ?? null;
+          let ok = true;
+          if (tool.name === 'delete_page') ok = before != null && after != null && after < before;
+          else if (tool.name === 'insert_blank_page') ok = before != null && after != null && after > before;
+          return {
+            ok, tool: tool.name, committed: ok, confirmed,
+            result: ok ? `${tool.name} applied (pages ${before} → ${after})`
+              : `${tool.name} did not take effect (pages ${before} → ${after})`,
+          };
         }
 
         case 'export': {
