@@ -38,16 +38,59 @@ async function brain(messages, editorState, screenshot, windowDims) {
   return data.message;
 }
 
-// A compact, user-facing label for a proposed tool call.
-function describe(name, args) {
-  const t = toolByName(name);
-  const base = t ? t.description.replace(/\s*\(Destructive.*$/, '') : name;
-  try {
-    const keys = Object.keys(args || {});
-    if (keys.length) return `${base} — ${keys.map((k) => `${k}: ${JSON.stringify(args[k])}`).join(', ')}`;
-  } catch { /* ignore */ }
-  return base;
+// Plain English for a proposed/completed action. The approval prompt and the
+// activity log are read by a lawyer, so never show raw tool names or fractions.
+function spotWords(fx, fy) {
+  if (typeof fx !== 'number' || typeof fy !== 'number') return '';
+  const v = fy < 0.33 ? 'top' : fy > 0.66 ? 'bottom' : 'middle';
+  const h = fx < 0.33 ? 'left' : fx > 0.66 ? 'right' : 'centre';
+  return ` (${v} ${h} of the page)`;
 }
+const KIND_WORDS = {
+  highlight: 'Highlight', underline: 'Underline', strikeout: 'Strike through',
+  squiggly: 'Underline (squiggly)', freehand_highlight: 'Highlight',
+  box: 'Draw a box around', rectangle: 'Draw a box around', circle: 'Circle', oval: 'Circle',
+  arrow: 'Draw an arrow', line: 'Draw a line', callout: 'Add a callout',
+  note: 'Add a note', textbox: 'Add a text box',
+};
+function describe(name, a = {}) {
+  const q = (s) => `\u201c${String(s ?? '').slice(0, 60)}\u201d`;
+  switch (name) {
+    case 'place_text': case 'add_text': return `Add the text ${q(a.text)}${spotWords(a.fx, a.fy)}`;
+    case 'place_note': case 'add_note': return `Add a note ${q(a.text)}${spotWords(a.fx, a.fy)}`;
+    case 'annotate': {
+      const w = KIND_WORDS[a.kind] || `Add a ${a.kind}`;
+      const where = spotWords(a.fx ?? a.fx1, a.fy ?? a.fy1);
+      return a.text ? `${w} ${q(a.text)}${where}` : `${w} the marked text${where}`;
+    }
+    case 'highlight_area': return `Highlight that text${spotWords(a.fx1, a.fy1)}`;
+    case 'strike_area': return `Strike through that text${spotWords(a.fx1, a.fy1)}`;
+    case 'redact_area': return `Mark that text for redaction${spotWords(a.fx1, a.fy1)}`;
+    case 'highlight_region': return `Highlight the ${a.position || 'heading'}`;
+    case 'strike_region': return `Strike through the ${a.position || 'heading'}`;
+    case 'redact_region': return `Mark the ${a.position || 'heading'} for redaction`;
+    case 'rotate_page': return `Rotate ${a.page ? `page ${a.page}` : 'this page'}`;
+    case 'delete_page': return `Delete ${a.page ? `page ${a.page}` : 'this page'} \u2014 it will be removed`;
+    case 'insert_blank_page': return 'Insert a blank page';
+    case 'export': return `Export the document as ${String(a.format || 'pdf').toUpperCase()}`;
+    case 'run_command': return `Run the editor command \u201c${a.id}\u201d`;
+    case 'set_zoom': return `Zoom to ${a.level}`;
+    case 'scroll': return `Scroll ${a.direction || 'down'}`;
+    case 'go_to_page': return `Go to page ${a.page}`;
+    case 'inspect': return 'Check the document';
+    case 'inspect_ui': return `Look over the editor${a.query ? ` for ${q(a.query)}` : ''}`;
+    case 'screenshot': return 'Look at the page';
+    case 'find_command': return `Look up editor commands for ${q(a.query)}`;
+    case 'click_widget': return `Click ${q(a.label)}`;
+    case 'type_text': return `Type ${q(a.text)}`;
+    case 'press_key': return `Press ${a.key}`;
+    case 'activate_tool': return `Pick up the ${a.id} tool`;
+    case 'click_pos': return `Click on the page${spotWords(a.fx, a.fy)}`;
+    case 'list_commands': return 'List the editor commands';
+    default: return String(name).replace(/_/g, ' ');
+  }
+}
+
 
 export default function EditorAgentPanel({ bridge }) {
   // `view` is the visible timeline; `history` is the raw OpenAI-shape messages.
@@ -105,7 +148,8 @@ export default function EditorAgentPanel({ bridge }) {
     const obs = bridge ? await bridge.runTool(tool, args, onAct) : { ok: false, error: 'editor not ready' };
     setActivity(null);
     window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { phase: null } }));
-    pushView({ kind: 'action', name, text: describe(name, args), ok: !!obs.ok });
+    const why = obs.ok ? '' : ` \u2014 ${String(obs.error || obs.result || 'did not take effect').slice(0, 120)}`;
+    pushView({ kind: 'action', name, text: `${describe(name, args)}${why}`, ok: !!obs.ok });
     return { role: 'tool', tool_call_id: tc.id, content: JSON.stringify(obs).slice(0, 4000) };
   }
 
@@ -174,8 +218,8 @@ export default function EditorAgentPanel({ bridge }) {
       <div className="eap-log">
         {view.length === 0 && (
           <div className="eap-empty">
-            Try: “highlight every mention of the indemnity clause”, “redact all client names”,
-            or “what does page 3 say?”
+            Try: “highlight the indemnity clause”, “add my name as author in a blank area”,
+            “underline the first clause”, “add a watermark”, or “what does this page say?”
           </div>
         )}
         {view.map((m, i) => (
