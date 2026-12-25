@@ -156,6 +156,11 @@ export class PdfCraftBridge {
     try { return (await this.request('ui.state'))?.active?.selected_comment ?? null; } catch { return null; }
   }
 
+  // Is a document actually open?
+  async hasDocument() {
+    try { const st = await this.request('ui.state'); return !!(st?.documents || []).length && !st?.home; } catch { return false; }
+  }
+
   // The editor window size in points (for image-fraction -> screen mapping).
   async windowDims() {
     const st = await this.request('ui.state');
@@ -244,7 +249,7 @@ export class PdfCraftBridge {
           const wasDirty = !!before?.documents?.[0]?.dirty;
           await this.key('Escape'); await sleep(150);
           const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
-          if (!pt) return { ok: false, tool: tool.name, error: `page ${page} is not visible to place on` };
+          if (!pt) return { ok: false, tool: tool.name, committed: false, error: (await this.hasDocument()) ? `page ${page} is not visible to place on` : 'no PDF is open — ask the user to open one first' };
           notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
           // Both add_text and add_note use the free-text composer — it's the one
           // verified-reliable flow (the sticky-note tool has a different,
@@ -515,7 +520,16 @@ export class PdfCraftBridge {
 // API shape: state.active.{page, pages_on_screen}, state.documents[0].{name,pages}.
 function summariseState(st) {
   const a = st?.active || {};
-  const doc = (st?.documents || []).find((d) => d.active) || st?.documents?.[0] || {};
+  const docs = st?.documents || [];
+  // Nothing open: the editor sits on its Home screen. Say so plainly so the
+  // agent asks the user to open a PDF instead of trying to edit nothing.
+  if (!docs.length || st?.home) {
+    return {
+      no_document_open: true,
+      note: 'No PDF is open — the editor is on its Home screen. Ask the user to open a PDF with the "Open PDF" button above the editor. Do not attempt any edit until one is open.',
+    };
+  }
+  const doc = docs.find((d) => d.active) || docs[0] || {};
   const visible = (a.pages_on_screen || []).map((p) => p.page);
   return {
     pages: doc.pages ?? null,

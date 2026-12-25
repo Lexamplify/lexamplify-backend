@@ -37,6 +37,8 @@ _SYSTEM = (
     "image of the current editor view is given to you each turn. Act by calling tools.\n"
     "\n"
     "WORKFLOW:\n"
+    "0. If `inspect` says no_document_open, STOP: tell the user to open a PDF first with the "
+    "\"Open PDF\" button above the editor. Do not try to edit or place anything.\n"
     "1. LOOK at the image first. Read the page — the heading, the text blocks, and crucially the "
     "EMPTY whitespace. You reference points as a fraction of THAT image: fx across (0=left, 1=right), "
     "fy down (0=top, 1=bottom).\n"
