@@ -271,13 +271,19 @@ export class PdfCraftBridge {
           let postErr = null;
           try { await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
           await sleep(250);
-          const landed = (await this.selectedComment()) !== null;
+          // Verify it landed on the page we were asked for, not merely that
+          // something got selected.
+          const mark = await this.selectedComment();
+          const landed = mark !== null;
+          const rightPage = landed && (mark.page == null || mark.page === page);
+          const what = tool.name === 'add_note' ? 'note' : 'text';
           return {
-            ok: landed,
+            ok: landed && rightPage,
             tool: tool.name,
-            committed: landed,
-            result: landed ? `placed ${tool.name === 'add_note' ? 'note' : 'text'} "${text.slice(0, 40)}" on page ${page}`
-              : `could not commit the ${tool.name === 'add_note' ? 'note' : 'text'} (${postErr || 'Post not confirmed'})`,
+            committed: landed && rightPage,
+            result: !landed ? `could not commit the ${what} (${postErr || 'Post not confirmed'})`
+              : rightPage ? `placed ${what} "${text.slice(0, 40)}" on page ${page}`
+                : `the ${what} landed on page ${mark.page}, not page ${page} — scroll to the right page first`,
           };
         }
 

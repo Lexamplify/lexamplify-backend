@@ -92,6 +92,16 @@ function describe(name, a = {}) {
 }
 
 
+
+// run_command can be anything from "word count" to "delete pages", so approval
+// is decided by the command itself rather than the tool. Only genuinely
+// changing/irreversible commands interrupt the user.
+const DESTRUCTIVE_CMD = /(^page\.(delete|cut|crop|extract|split|replace|scale|reverse|number))|(^redact\.(apply|pages|sanitize))|(^protect\.)|(^edit\.(watermark|background|header_footer|bates))|(^form\.(clear|flatten))|(^optimize\.)|(^sign\.(digital|certify))|(^comment\.flatten)|(^standards\.)|(^prepress\.)|(remove)|(^ocr\.)|(^a11y\.autotag)/i;
+function needsApproval(tool, args) {
+  if (tool.name === 'run_command') return DESTRUCTIVE_CMD.test(String(args?.id || ''));
+  return !!tool.destructive;
+}
+
 export default function EditorAgentPanel({ bridge }) {
   // `view` is the visible timeline; `history` is the raw OpenAI-shape messages.
   const [view, setView] = useState([]);
@@ -136,7 +146,7 @@ export default function EditorAgentPanel({ bridge }) {
       return { role: 'tool', tool_call_id: tc.id, content: JSON.stringify({ ok: false, error: 'unknown tool' }) };
     }
 
-    if (tool.destructive) {
+    if (needsApproval(tool, args)) {
       pushView({ kind: 'approval-asked', name, text: describe(name, args) });
       const ok = await askApproval(name, args);
       if (!ok) {
