@@ -109,8 +109,18 @@ export default function Rewards() {
 
       <div className="rf-card">
         <div className="rf-card__t">Your rewards</div>
-        <div className="rf-reward-row"><span>Free months earned</span><strong>{r.credit_months_unlocked ?? 0}</strong></div>
-        <div className="rf-reward-row"><span>Free months applied</span><strong>{r.credit_months_applied ?? 0}</strong></div>
+        {/* "earned" is the total the advocate has won. Credit is applied to the
+            account automatically, which moves it out of `unlocked` into
+            `applied` - showing only `unlocked` made a rewarded advocate read
+            "Free months earned 0" next to their badges. */}
+        <div className="rf-reward-row">
+          <span>Free months earned</span>
+          <strong>{(r.credit_months_unlocked ?? 0) + (r.credit_months_applied ?? 0)}</strong>
+        </div>
+        <div className="rf-reward-row"><span>Added to your account</span><strong>{r.credit_months_applied ?? 0}</strong></div>
+        {(r.credit_months_unlocked ?? 0) > 0 && (
+          <div className="rf-reward-row"><span>Waiting to be applied</span><strong>{r.credit_months_unlocked}</strong></div>
+        )}
         {(r.cash_pending > 0 || r.cash_paid > 0) && (
           <>
             <div className="rf-reward-row"><span>Cash pending</span><strong>₹{(r.cash_pending ?? 0).toLocaleString()}</strong></div>
