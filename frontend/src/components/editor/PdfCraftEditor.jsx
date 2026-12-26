@@ -101,7 +101,6 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError, pr
           setStatus('ready');
           onReady?.();
           onBridge?.(bridge);
-          if (previewOnly) applyPreviewMode(bridge);
         })
         .catch(() => {
           if (cancelled) return;
@@ -156,6 +155,37 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError, pr
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
+
+  // Preview mode can only be fully applied once a document is open: the editor
+  // refuses view.toggle_interface ("disabled right now") on the Home screen, so
+  // applying it only at boot leaves the full desktop chrome in place the moment
+  // the user actually opens a PDF. Watch for the document and re-apply, then
+  // stand down so we never fight a user who brings the chrome back (F8).
+  useEffect(() => {
+    if (!previewOnly || status !== 'ready') return undefined;
+    let stop = false;
+    let timer = null;
+    let first = true;
+    const tick = async () => {
+      if (stop) return;
+      const bridge = bridgeRef.current;
+      if (bridge?.isReady()) {
+        try {
+          const st = await bridge.request('ui.state');
+          const hasDoc = Array.isArray(st?.documents) && st.documents.length > 0;
+          if (st?.hidden_interface?.menubar) {
+            if (hasDoc) { stop = true; return; }
+          } else if (hasDoc || first) {
+            await applyPreviewMode(bridge);
+          }
+          first = false;
+        } catch { /* the frame may still be waking up; try again */ }
+      }
+      if (!stop) timer = setTimeout(tick, 2000);
+    };
+    tick();
+    return () => { stop = true; if (timer) clearTimeout(timer); };
+  }, [previewOnly, status]);
 
   // When the opened file changes after boot, push it through the bridge rather
   // than reloading the WASM.
