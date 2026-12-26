@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext.jsx';
 import WordCraftEditor from '../components/editor/WordCraftEditor.jsx';
 import PdfCraftEditor from '../components/editor/PdfCraftEditor.jsx';
 import EditorAgentPanel from '../components/editor/EditorAgentPanel.jsx';
@@ -31,6 +32,49 @@ function useIsMobile(query = '(max-width: 820px)') {
   return is;
 }
 
+
+// The Word tab is a scratch pad: its only store is this browser's localStorage.
+// That key used to be a single shared "scratch", so every account signing in on
+// the same machine opened the previous one's draft — confidential material on a
+// shared chambers computer. Scope it to the signed-in user, and move any
+// pre-existing shared draft under the current user so the work survives the
+// change while the shared copy stops being readable by the next account.
+const LEGACY_SCRATCH_KEY = 'lx-wcdoc-scratch';
+function scratchDocId(userId) {
+  return `scratch-${userId || 'anon'}`;
+}
+function migrateLegacyScratch(docId) {
+  try {
+    const legacy = localStorage.getItem(LEGACY_SCRATCH_KEY);
+    if (!legacy) return;
+    const key = `lx-wcdoc-${docId}`;
+    if (!localStorage.getItem(key)) localStorage.setItem(key, legacy);
+    localStorage.removeItem(LEGACY_SCRATCH_KEY);
+  } catch { /* storage unavailable: nothing to migrate */ }
+}
+
+// Hand the finished draft to the browser as a file. The editor serialises on its
+// own frame, so this can legitimately take a moment.
+async function downloadDraft(bridge, ext, setBusy) {
+  if (!bridge?.isReady?.()) return;
+  setBusy(true);
+  try {
+    const bytes = await bridge.bytes(ext, 15000);
+    if (!bytes || !bytes.length) { setBusy(false); return false; }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `draft.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return true;
+  } finally {
+    setBusy(false);
+  }
+}
+
 export default function UnifiedEditor() {
   // The sidebar "PDF Editor" link lands here with ?mode=pdf so the PDF canvas and
   // its AI assistant are front and centre; without the param we default to Word.
@@ -41,8 +85,17 @@ export default function UnifiedEditor() {
   const [pdfUrl, setPdfUrl] = useState(null);
   const [aiOpen, setAiOpen] = useState(true);
   const [pdfBridge, setPdfBridge] = useState(null);
-  const wordBridgeRef = useRef(null);
   const [wordBridge, setWordBridge] = useState(null);
+  const { user } = useAuth();
+  const wordDocId = scratchDocId(user?.id);
+  const [saving, setSaving] = useState(false);
+  const [saveNote, setSaveNote] = useState(null);
+  const migratedRef = useRef(false);
+  useEffect(() => {
+    if (migratedRef.current || !user) return;
+    migratedRef.current = true;
+    migrateLegacyScratch(scratchDocId(user.id));
+  }, [user]);
   const pdfObjectUrlRef = useRef(null);
 
   // Open a local PDF: hand the editor a blob: URL (same-origin, so the bridge's
@@ -82,6 +135,28 @@ export default function UnifiedEditor() {
               <input type="file" accept="application/pdf,.pdf" onChange={onPickPdf} hidden />
             </label>
           )}
+          {mode === 'word' && (
+            <button
+              type="button"
+              className="ued-open ued-open--btn"
+              disabled={saving || !wordBridge}
+              onClick={async () => {
+                const ok = await downloadDraft(wordBridge, 'docx', setSaving);
+                setSaveNote(ok ? 'Downloaded draft.docx' : 'The draft could not be exported.');
+                setTimeout(() => setSaveNote(null), 4000);
+              }}
+              title="Download this draft as a Word file"
+            >
+              {saving ? 'Preparing\u2026' : 'Download .docx'}
+            </button>
+          )}
+          {saveNote
+            ? <span className="ued-hint">{saveNote}</span>
+            : mode === 'word' && !isMobile && (
+              <span className="ued-hint" title="This scratch draft is kept in this browser only. Download it to keep a copy.">
+                Saved in this browser
+              </span>
+            )}
           <button
             type="button"
             className={`ued-ai-toggle${aiOpen ? ' ued-ai-toggle--on' : ''}`}
@@ -113,9 +188,9 @@ export default function UnifiedEditor() {
       <div className="ued-stage">
         <section className={`ued-pane ued-pane--split${mode === 'word' ? ' ued-pane--active' : ''}`} hidden={mode !== 'word'}>
           <WordCraftEditor
-            docId="scratch"
+            docId={wordDocId}
             ribbonHidden={isMobile}
-            onBridge={(b) => { wordBridgeRef.current = b; setWordBridge(b); }}
+            onBridge={setWordBridge}
           />
           {aiOpen && <EditorAgentPanel bridge={wordBridge} surface="word" />}
         </section>

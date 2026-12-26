@@ -81,6 +81,11 @@
 
 .ued-open:hover { border-color: var(--accent); background: var(--bg-card); }
 
+/* The same control as a real <button> (the PDF one is a file-input label). */
+.ued-open--btn { font-family: inherit; }
+.ued-open--btn:disabled { opacity: .55; cursor: default; }
+.ued-open--btn:disabled:hover { border-color: var(--rule); background: var(--paper); }
+
 .ued-hint {
   font-size: 12px;
   color: var(--muted);
