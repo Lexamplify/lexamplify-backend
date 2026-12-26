@@ -42,6 +42,7 @@ export default function UnifiedEditor() {
   const [aiOpen, setAiOpen] = useState(true);
   const [pdfBridge, setPdfBridge] = useState(null);
   const wordBridgeRef = useRef(null);
+  const [wordBridge, setWordBridge] = useState(null);
   const pdfObjectUrlRef = useRef(null);
 
   // Open a local PDF: hand the editor a blob: URL (same-origin, so the bridge's
@@ -81,21 +82,14 @@ export default function UnifiedEditor() {
               <input type="file" accept="application/pdf,.pdf" onChange={onPickPdf} hidden />
             </label>
           )}
-          {mode === 'word' && (
-            <span className="ued-hint" title="The AI assistant drives the PDF editor">
-              AI assistant works in the PDF tab
-            </span>
-          )}
-          {mode === 'pdf' && (
-            <button
-              type="button"
-              className={`ued-ai-toggle${aiOpen ? ' ued-ai-toggle--on' : ''}`}
-              onClick={() => setAiOpen((v) => !v)}
-              title="Toggle the AI assistant"
-            >
-              {aiOpen ? 'Hide AI' : 'AI assistant'}
-            </button>
-          )}
+          <button
+            type="button"
+            className={`ued-ai-toggle${aiOpen ? ' ued-ai-toggle--on' : ''}`}
+            onClick={() => setAiOpen((v) => !v)}
+            title="Toggle the AI assistant"
+          >
+            {aiOpen ? 'Hide AI' : 'AI assistant'}
+          </button>
         </div>
       </header>
 
@@ -110,19 +104,20 @@ export default function UnifiedEditor() {
             </>
           ) : (
             <>
-              <strong>Reading view.</strong> The formatting toolbar is hidden on small screens. For full Word editing,
-              open this on a desktop or switch your browser to desktop site mode.
+              <strong>Reading view.</strong> The formatting toolbar is hidden on small screens — ask the AI assistant
+              below to edit the draft, or open this on a desktop for the full ribbon.
             </>
           )}
         </div>
       )}
       <div className="ued-stage">
-        <section className={`ued-pane${mode === 'word' ? ' ued-pane--active' : ''}`} hidden={mode !== 'word'}>
+        <section className={`ued-pane ued-pane--split${mode === 'word' ? ' ued-pane--active' : ''}`} hidden={mode !== 'word'}>
           <WordCraftEditor
             docId="scratch"
             ribbonHidden={isMobile}
-            onBridge={(b) => { wordBridgeRef.current = b; }}
+            onBridge={(b) => { wordBridgeRef.current = b; setWordBridge(b); }}
           />
+          {aiOpen && <EditorAgentPanel bridge={wordBridge} surface="word" />}
         </section>
         <section className={`ued-pane ued-pane--split${mode === 'pdf' ? ' ued-pane--active' : ''}`} hidden={mode !== 'pdf'}>
           {mode === 'pdf' || pdfBridge ? (
@@ -132,7 +127,7 @@ export default function UnifiedEditor() {
               onBridge={(b) => setPdfBridge(b)}
             />
           ) : null}
-          {aiOpen && <EditorAgentPanel bridge={pdfBridge} />}
+          {aiOpen && <EditorAgentPanel bridge={pdfBridge} surface="pdf" />}
         </section>
       </div>
     </div>

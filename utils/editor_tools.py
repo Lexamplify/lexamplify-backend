@@ -67,6 +67,65 @@ def tool_defs():
     return EDITOR_TOOL_DEFS
 
 
+# ── Word (WordCraft) surface ──────────────────────────────────────────────────
+# A draft is text, not a picture of a page, so this surface is text-first: the
+# model reads the draft and edits by matching exact wording. No screenshots, no
+# coordinates. Executed in the browser by collab/wordAgentRunner.js.
+WORD_DESTRUCTIVE = {"replace_document"}
+
+WORD_TOOL_DEFS = [
+    _fn("read_document",
+        "Read the draft as plain text. ALWAYS call this first - never edit text you have not read. "
+        "Returns the text (long drafts in windows) and its total length.",
+        {"offset": {"type": "integer", "description": "Character offset to read from. Default 0."},
+         "limit": {"type": "integer", "description": "Characters to return. Default 6000, max 12000."}}),
+    _fn("read_selection",
+        "Read what the user currently has selected. Empty when nothing is selected. Use this when "
+        "the user says 'this paragraph' or 'the selected text'."),
+    _fn("replace_text",
+        "Replace every occurrence of an exact string with another. The main editing tool: to rewrite "
+        "a sentence or clause, pass the existing wording as find and the new wording as replace. "
+        "find must match the draft EXACTLY as read_document returned it.",
+        {"find": {"type": "string", "description": "The exact existing text."},
+         "replace": {"type": "string", "description": "What it becomes. Empty string deletes it."}},
+        ["find", "replace"]),
+    _fn("select_text",
+        "Select an exact string in the draft. Use before a formatting command.",
+        {"text": {"type": "string"},
+         "occurrence": {"type": "integer", "description": "1-based occurrence when the text repeats."}},
+        ["text"]),
+    _fn("insert_text",
+        "Type text at the cursor. Call select_text first to control where it lands.",
+        {"text": {"type": "string"},
+         "new_paragraph": {"type": "boolean", "description": "Start a new paragraph before typing."}},
+        ["text"]),
+    _fn("format_selection",
+        "Apply character formatting to the current selection. Select the text first.",
+        {"style": {"type": "string",
+                   "enum": ["bold", "italic", "underline", "strikethrough", "superscript",
+                            "subscript", "uppercase", "highlight", "clear"]}},
+        ["style"]),
+    _fn("find_command",
+        "Search the editor's full command vocabulary (641 commands: styles, headings, lists, tables, "
+        "references, citations, review, layout, mail merge, ...). Use this for anything the tools "
+        "above do not cover, THEN call run_command with the id it returns.",
+        {"query": {"type": "string"}}, ["query"]),
+    _fn("run_command",
+        "Run an editor command by id with its parameters. Only use ids returned by find_command.",
+        {"id": {"type": "string"}, "params": {"type": "object"}}, ["id"]),
+    _fn("replace_document",
+        "Replace the ENTIRE draft with new text. Only for a full rewrite the user explicitly asked "
+        "for; prefer replace_text for anything smaller.",
+        {"text": {"type": "string"}}, ["text"], destructive=True),
+    _fn("undo", "Undo the last change."),
+]
+
+
+def word_tool_defs():
+    """Tool definitions for the Word drafting surface."""
+    return WORD_TOOL_DEFS
+
+
 # ── Autonomous server-side executors (Phase 3b) ───────────────────────────────
 # Each maps a canonical tool to an operation over PDF bytes, using PyMuPDF (fitz)
 # for render/search/annotate/redact and pdfplumber for tables. Pure in the sense

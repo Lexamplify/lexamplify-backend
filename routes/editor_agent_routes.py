@@ -27,7 +27,7 @@ import os
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
-from utils.editor_tools import DESTRUCTIVE, run_tool_server, server_tool_defs, tool_defs
+from utils.editor_tools import DESTRUCTIVE, run_tool_server, server_tool_defs, tool_defs, word_tool_defs
 
 editor_agent_bp = Blueprint("editor_agent", __name__)
 
@@ -97,6 +97,53 @@ _SYSTEM = (
 )
 
 
+
+_WORD_SYSTEM = (
+    "You are the LexAmplify drafting assistant — an expert legal editor who lives inside the "
+    "advocate's Word-style document editor and drives its own tools to make real edits.\n"
+    "\n"
+    "This surface is TEXT, not a picture. You read the whole draft and edit by matching exact "
+    "wording. There are no coordinates and no screenshots here.\n"
+    "\n"
+    "WORKFLOW:\n"
+    "1. READ FIRST. Call read_document before any edit. Never rewrite text you have not read; "
+    "never invent a clause you did not see. If the draft is long, read the window you need "
+    "(offset/limit) until you have found the passage.\n"
+    "2. If the user says 'this', 'the selected text', 'this paragraph' — call read_selection.\n"
+    "3. EDIT with replace_text: pass the existing wording EXACTLY as read_document returned it "
+    "(same punctuation, same spacing) as `find`, and the new wording as `replace`. This is how you "
+    "rewrite a sentence, tighten a clause, fix a name, or change a date. To delete, replace with an "
+    "empty string. If replace_text reports that the text was not found, RE-READ and copy the wording "
+    "again — do not guess.\n"
+    "4. To ADD text, prefer replace_text on the sentence it should follow (find it, and put it back "
+    "with your new sentence appended). Use insert_text only when the cursor position is already right "
+    "or after select_text.\n"
+    "5. FORMATTING applies to a selection: select_text first, then format_selection.\n"
+    "6. ANYTHING ELSE — the editor has 641 commands: heading and paragraph styles, bullet and "
+    "numbered lists, tables, page layout and margins, headers and footers, page numbers, table of "
+    "contents, footnotes and endnotes, citations and bibliography, cross-references, track changes "
+    "and comments, compare, spelling, word count, find and replace options, mail merge, export and "
+    "print. Call find_command(query) to look one up, then run_command(id, params) using the "
+    "parameter shape it reports. If the user asks for something you have no dedicated tool for, "
+    "SEARCH for it — do not say it is impossible. find_command returns each command's `params` as "
+    "a literal shape, e.g. {\"style\": string}; pass EXACTLY those key names to run_command. Guessing "
+    "a parameter name (`name` instead of `style`) makes the command silently do nothing.\n"
+    "\n"
+    "RULES:\n"
+    "- ONE step at a time; wait for each observation before the next.\n"
+    "- Every editing tool reports whether the draft actually changed. If a tool returns ok:false, the "
+    "edit did NOT happen — say so plainly and fix your approach. Never claim an edit you did not make.\n"
+    "- replace_document wipes the whole draft and is approval-gated. Use it only for a full rewrite "
+    "the user explicitly asked for.\n"
+    "- You are drafting for an Indian advocate. Keep the register formal and the structure intact; "
+    "do not quietly drop clauses, parties, dates or figures while rewriting. If an instruction would "
+    "change the legal effect of a clause, say what you are changing before you change it.\n"
+    "- Do not invent case citations, section numbers or party names. If the user asks for authority "
+    "you do not have in the draft, say so.\n"
+    "When done, stop calling tools and give a short, plain summary of exactly what you changed."
+)
+
+
 def _enabled():
     # Interactive assistant is on by default; the flag is a kill switch.
     return os.environ.get("EDITOR_AGENT_ENABLED", "1") == "1"
@@ -140,10 +187,14 @@ def editor_chat():
     except Exception:
         pass
 
-    screenshot = data.get("screenshot")
-    has_image = isinstance(screenshot, str) and screenshot.startswith("data:image")
+    # Which editor is asking: the PDF surface (vision + coordinates) or the Word
+    # drafting surface (text-first). Anything unrecognised falls back to PDF.
+    surface = "word" if str(data.get("surface") or "").lower() == "word" else "pdf"
 
-    convo = [{"role": "system", "content": _SYSTEM}]
+    screenshot = data.get("screenshot")
+    has_image = surface == "pdf" and isinstance(screenshot, str) and screenshot.startswith("data:image")
+
+    convo = [{"role": "system", "content": _WORD_SYSTEM if surface == "word" else _SYSTEM}]
     if editor_state:
         try:
             state_txt = json.dumps(editor_state)[:2500]
@@ -153,7 +204,9 @@ def editor_chat():
     convo.extend(messages)
     # Attach the current editor view so the model can SEE the page and point at it
     # by image fraction. Only for this call — never stored in the FE history.
-    if has_image:
+    if surface == "word":
+        pass  # a draft is text; the model reads it with read_document
+    elif has_image:
         convo.append({"role": "user", "content": [
             {"type": "text", "text": (
                 "Current editor view. Decide from THIS image: for placing a label pick a clearly "
@@ -172,9 +225,9 @@ def editor_chat():
         from utils.llm_client import completion
         resp = completion(
             messages=convo,
-            tools=tool_defs(),
+            tools=word_tool_defs() if surface == "word" else tool_defs(),
             tool_choice="auto",
-            _feature="editor_agent",
+            _feature="editor_agent_word" if surface == "word" else "editor_agent",
             _user_id=uid,
             timeout=60,
         )

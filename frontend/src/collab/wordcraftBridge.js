@@ -50,6 +50,8 @@ export class WordCraftBridge {
   exec(id, params = {}) { try { this.api?.wc_exec(id, JSON.stringify(params)); } catch (e) { console.warn('wc_exec', id, e); } }
 
   text() { try { return this.api?.wc_text() || ''; } catch { return ''; } }
+  // What the user (or a select.text command) currently has selected; '' when nothing is.
+  selection() { try { return this.api?.wc_selection() || ''; } catch { return ''; } }
   html() { try { return this.api?.wc_html() || ''; } catch { return ''; } }
   rev() { try { return this.api?.wc_rev() || 0; } catch { return 0; } }
   docId() { try { return this.api?.wc_doc_id() || 0; } catch { return 0; } }
@@ -74,4 +76,21 @@ export class WordCraftBridge {
   selectText(text, occurrence) { this.exec('select.text', occurrence ? { text, occurrence } : { text }); }
   replaceAll(find, withText) { this.exec('edit.replaceAll', { text: find, with: withText }); }
   setText(text) { this.exec('document.setText', { text }); }
+
+  // Commands are queued and applied on the editor's NEXT frame, and wc_exec returns
+  // nothing — no success value, no error. So the only honest success signal is the
+  // document itself: wait for the revision counter to move. Returns true when the
+  // command changed the document, false when it did nothing (bad id, disabled
+  // command, no match). Read-only commands never move the revision, so callers that
+  // run one must not treat false as a failure.
+  async execAndSettle(id, params = {}, timeoutMs = 2500) {
+    const before = this.rev();
+    this.exec(id, params);
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 80));
+      if (this.rev() !== before) return true;
+      if (Date.now() - t0 > timeoutMs) return false;
+    }
+  }
 }

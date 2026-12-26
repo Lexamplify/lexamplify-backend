@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import { EDITOR_TOOLS, toolByName } from '../../agent/editorTools.js';
+import { WORD_TOOLS } from '../../agent/wordTools.js';
+import { runWordTool } from '../../collab/wordAgentRunner.js';
 
 // The interactive editor agent: a chat/act panel beside the PDF editor. The user
 // asks in plain English; the brain (/api/editor-agent/chat) returns the next
@@ -25,12 +27,12 @@ const ACTIVITY_LABEL = {
   working: 'Working in the document…',
 };
 
-async function brain(messages, editorState, screenshot, windowDims) {
+async function brain(messages, editorState, screenshot, windowDims, surface) {
   const res = await fetch(`${API_BASE}/api/editor-agent/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ messages, editor_state: editorState, screenshot, window: windowDims }),
+    body: JSON.stringify({ messages, editor_state: editorState, screenshot, window: windowDims, surface }),
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -89,9 +91,20 @@ function describe(name, a = {}) {
     case 'activate_tool': return `Pick up the ${a.id} tool`;
     case 'click_pos': return `Click on the page${spotWords(a.fx, a.fy)}`;
     case 'list_commands': return 'List the editor commands';
+    // Word drafting surface
+    case 'read_document': return 'Read the draft';
+    case 'read_selection': return 'Read what you have selected';
+    case 'replace_text': return `Replace ${q(a.find)} with ${q(a.replace)}`;
+    case 'select_text': return `Select ${q(a.text)}`;
+    case 'insert_text': return `Type ${q(a.text)} into the draft`;
+    case 'format_selection': return `Make the selected text ${a.style}`;
+    case 'replace_document': return 'Replace the WHOLE draft with a new version \u2014 the current text is lost';
+    case 'undo': return 'Undo the last change';
     default: return String(name).replace(/_/g, ' ');
   }
 }
+
+const WORD_BY_NAME = new Map(WORD_TOOLS.map((t) => [t.function.name, { name: t.function.name, destructive: t.function.name === 'replace_document' }]));
 
 
 
@@ -99,12 +112,20 @@ function describe(name, a = {}) {
 // is decided by the command itself rather than the tool. Only genuinely
 // changing/irreversible commands interrupt the user.
 const DESTRUCTIVE_CMD = /(^page\.(delete|cut|crop|extract|split|replace|scale|reverse|number))|(^redact\.(apply|pages|sanitize))|(^protect\.)|(^edit\.(watermark|background|header_footer|bates))|(^form\.(clear|flatten))|(^optimize\.)|(^sign\.(digital|certify))|(^comment\.flatten)|(^standards\.)|(^prepress\.)|(remove)|(^ocr\.)|(^a11y\.autotag)/i;
-function needsApproval(tool, args) {
-  if (tool.name === 'run_command') return DESTRUCTIVE_CMD.test(String(args?.id || ''));
+// The Word surface has its own vocabulary: the commands that lose work are the
+// ones that close/replace the document, bulk-accept or reject tracked changes,
+// or change protection.
+const WORD_DESTRUCTIVE_CMD = /(^file\.(close|new|newFromTemplate|open|protect|recover))|(^document\.setText)|(^review\.(acceptAll|rejectAll|stopTracking))|(^edit\.replaceAll)|(^mailings\.(merge|finish))|(delete)|(remove)|(clearAll)/i;
+function needsApproval(tool, args, isWord) {
+  if (tool.name === 'run_command') {
+    const id = String(args?.id || '');
+    return isWord ? WORD_DESTRUCTIVE_CMD.test(id) : DESTRUCTIVE_CMD.test(id);
+  }
   return !!tool.destructive;
 }
 
-export default function EditorAgentPanel({ bridge }) {
+export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
+  const isWord = surface === 'word';
   // `view` is the visible timeline; `history` is the raw OpenAI-shape messages.
   const [view, setView] = useState([]);
   const [input, setInput] = useState('');
@@ -142,13 +163,13 @@ export default function EditorAgentPanel({ bridge }) {
     const name = tc.name;
     let args = {};
     try { args = tc.arguments ? JSON.parse(tc.arguments) : {}; } catch { args = {}; }
-    const tool = toolByName(name);
+    const tool = isWord ? WORD_BY_NAME.get(name) : toolByName(name);
     if (!tool) {
       pushView({ kind: 'action', name, text: `Unknown tool: ${name}`, ok: false });
       return { role: 'tool', tool_call_id: tc.id, content: JSON.stringify({ ok: false, error: 'unknown tool' }) };
     }
 
-    if (needsApproval(tool, args)) {
+    if (needsApproval(tool, args, isWord)) {
       pushView({ kind: 'approval-asked', name, text: describe(name, args) });
       const ok = await askApproval(name, args);
       if (!ok) {
@@ -157,7 +178,10 @@ export default function EditorAgentPanel({ bridge }) {
       }
     }
 
-    const obs = bridge ? await bridge.runTool(tool, args, onAct) : { ok: false, error: 'editor not ready' };
+    let obs;
+    if (!bridge) obs = { ok: false, error: 'editor not ready' };
+    else if (isWord) obs = await runWordTool(bridge, name, args, (phase) => onAct({ phase: 'working', label: phase }));
+    else obs = await bridge.runTool(tool, args, onAct);
     setActivity(null);
     window.dispatchEvent(new CustomEvent('lx:editor-glow', { detail: { phase: null } }));
     const why = obs.ok ? '' : ` \u2014 ${String(obs.error || obs.result || 'did not take effect').slice(0, 120)}`;
@@ -175,15 +199,24 @@ export default function EditorAgentPanel({ bridge }) {
     try {
       for (let step = 0; step < MAX_STEPS; step += 1) {
         let editorState = null;
-        try { editorState = bridge ? await bridge.docInspect() : null; } catch { editorState = null; }
-        // Capture what the editor currently shows so the model can SEE the page
-        // and point at empty space / specific text. Null if the tab is hidden.
         let screenshot = null, windowDims = null;
-        try { screenshot = bridge ? await bridge.screenshotDataUrl() : null; } catch { screenshot = null; }
-        try { windowDims = bridge ? await bridge.windowDims() : null; } catch { windowDims = null; }
-        if (screenshot) setActivity('reading');
+        if (isWord) {
+          // A draft is text: no screenshot, no coordinates. Give the model the
+          // shape of the document so it knows whether there is anything to edit.
+          try {
+            const t = bridge ? bridge.text() : '';
+            editorState = { characters: t.length, words: t.trim() ? t.trim().split(/\s+/).length : 0, has_selection: !!(bridge && bridge.selection()) };
+          } catch { editorState = null; }
+        } else {
+          try { editorState = bridge ? await bridge.docInspect() : null; } catch { editorState = null; }
+          // Capture what the editor currently shows so the model can SEE the page
+          // and point at empty space / specific text. Null if the tab is hidden.
+          try { screenshot = bridge ? await bridge.screenshotDataUrl() : null; } catch { screenshot = null; }
+          try { windowDims = bridge ? await bridge.windowDims() : null; } catch { windowDims = null; }
+          if (screenshot) setActivity('reading');
+        }
 
-        const msg = await brain(historyRef.current, editorState, screenshot, windowDims);
+        const msg = await brain(historyRef.current, editorState, screenshot, windowDims, surface);
         const toolCalls = msg.tool_calls || [];
 
         // Record the assistant turn in OpenAI shape for the next round.
