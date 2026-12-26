@@ -172,23 +172,48 @@ export class PdfCraftBridge {
   // null if the editor can't answer (hidden tab / unsupported). Races a short
   // timeout so a hidden tab (whose ui.screenshot blocks ~30s) doesn't stall the
   // agent — we just fall back to blind placement.
-  async screenshotDataUrl(timeoutMs = 5000) {
+  // Capture what the editor is showing.
+  //
+  // Two bugs made this return null every time, which is why the assistant kept
+  // saying it could not see the document:
+  //
+  //  1. egui only paints when something asks it to. A screenshot needs at least
+  //     one MORE frame after the request (eframe queues it with a frame delay),
+  //     so on an idle editor no frame is ever presented and the capture sits
+  //     there until it times out. Nudging the pointer while the capture is
+  //     pending keeps frames coming; measured live, the capture then completes
+  //     in ~0.5s instead of timing out at 8s.
+  //  2. The reply is {base64, mime, width, height, pixels_per_point} - there is
+  //     no data_url field - so even a successful capture was read as null.
+  async screenshotDataUrl(timeoutMs = 12000) {
+    let pumping = true;
+    // Harmless pointer moves: they force repaints without clicking anything.
+    const pump = (async () => {
+      for (let i = 0; pumping && i < 400; i += 1) {
+        try { await this.request('ui.move', { x: 400 + (i % 7), y: 300 + (i % 5), coordinates: 'screen' }); } catch { /* keep pumping */ }
+        await sleep(60);
+      }
+    })();
     try {
       const s = await Promise.race([
         this.request('ui.screenshot'),
         new Promise((resolve) => setTimeout(() => resolve({ __timeout: true }), timeoutMs)),
       ]);
-      if (s?.__timeout) return null;
+      if (s?.__timeout || !s) return null;
       let url = null;
       if (typeof s === 'string') url = s;
-      else url = s?.data_url || s?.dataUrl || s?.url || s?.png || s?.result?.data_url || s?.result;
-      if (typeof url !== 'string') return null;
+      else if (typeof s.base64 === 'string' && s.base64) url = `data:${s.mime || 'image/png'};base64,${s.base64}`;
+      else url = s.data_url || s.dataUrl || s.url || s.png || s.result?.data_url || s.result;
+      if (typeof url !== 'string' || !url.startsWith('data:')) return null;
       // The raw capture is a full-resolution PNG (~1-2MB as base64), which is
       // slow to upload and expensive in vision tokens. Downscale to a JPEG the
       // model can still read. Fractions are relative, so coordinates are
       // unaffected by the resize.
       return (await shrinkDataUrl(url, 1100, 0.72)) || url;
-    } catch { return null; }
+    } catch { return null; } finally {
+      pumping = false;
+      try { await pump; } catch { /* nothing to clean up */ }
+    }
   }
 
   // Named positions -> a fraction (fx, fy) of the page rect. The *-margin spots
@@ -271,11 +296,10 @@ export class PdfCraftBridge {
           // Verified sequence: deselect (Escape) so no stray reply "Post" is on
           // screen -> activate tool -> hover+click to open the composer -> type
           // -> click the composer's "Post" (Escape would CANCEL). We confirm the
-          // document went dirty and report `committed` honestly.
+          // comment is actually selected afterwards and report `committed`
+          // honestly - a stronger check than the document's dirty flag.
           const page = Number(params.page) || 1;
           const text = String(params.text ?? '');
-          const before = await this.request('ui.state');
-          const wasDirty = !!before?.documents?.[0]?.dirty;
           await this.key('Escape'); await sleep(150);
           const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
           if (!pt) return { ok: false, tool: tool.name, committed: false, error: (await this.hasDocument()) ? `page ${page} is not visible to place on` : 'no PDF is open — ask the user to open one first' };

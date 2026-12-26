@@ -180,7 +180,7 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
 
   async function execToolCall(tc) {
     const name = tc.name;
-    let args = {};
+    let args;
     try { args = tc.arguments ? JSON.parse(tc.arguments) : {}; } catch { args = {}; }
     const tool = isWord ? WORD_BY_NAME.get(name) : toolByName(name);
     if (!tool) {
