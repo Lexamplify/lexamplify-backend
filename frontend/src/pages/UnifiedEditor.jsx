@@ -101,16 +101,26 @@ export default function UnifiedEditor() {
 
       {/* Both editors stay mounted once visited so switching modes doesn't reboot
           the WASM; only the active one is shown. */}
-      {isMobile && mode === 'pdf' && (
+      {isMobile && (
         <div className="ued-mobile-note">
-          <strong>Preview mode.</strong> Editing by hand needs a bigger screen — ask the AI assistant below to make
-          changes, or open this on a desktop (or your browser&rsquo;s desktop site mode) for the full editor.
+          {mode === 'pdf' ? (
+            <>
+              <strong>Preview mode.</strong> Editing by hand needs a bigger screen — ask the AI assistant below to
+              make changes, or open this on a desktop (or your browser&rsquo;s desktop site mode) for the full editor.
+            </>
+          ) : (
+            <>
+              <strong>Reading view.</strong> The formatting toolbar is hidden on small screens. For full Word editing,
+              open this on a desktop or switch your browser to desktop site mode.
+            </>
+          )}
         </div>
       )}
       <div className="ued-stage">
         <section className={`ued-pane${mode === 'word' ? ' ued-pane--active' : ''}`} hidden={mode !== 'word'}>
           <WordCraftEditor
             docId="scratch"
+            ribbonHidden={isMobile}
             onBridge={(b) => { wordBridgeRef.current = b; }}
           />
         </section>
