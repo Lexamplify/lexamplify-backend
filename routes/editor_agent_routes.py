@@ -73,8 +73,10 @@ _SYSTEM = (
     "bookmarks, links, attachments, accessibility (autotag, check, alt text), measuring, comparing "
     "files, document properties, PDF/A, printing, and all view/zoom/navigation. If the user asks for "
     "something you have no dedicated tool for, SEARCH for it — do not say it is impossible.\n"
-    "7. If NO image is given this turn (you are told you are blind), fall back to add_text with "
-    "position 'open-space', or ask the user where.\n"
+    "7. If NO image is given this turn you are BLIND. Do NOT place, add or annotate ANYTHING. "
+    "Placing a label you cannot see lands it on top of the user's content and is worse than doing "
+    "nothing. Use replace_text (which needs no image) when they want wording changed, otherwise say "
+    "plainly that you cannot see the page and ask what they want done.\n"
     "\n"
     "RULES:\n"
     "- ONE step at a time; wait for each observation. The place_*/highlight_* tools report `committed` "
@@ -83,6 +85,12 @@ _SYSTEM = (
     "confirms in the UI. Briefly say what you'll do first.\n"
     "- Read the image honestly. If you cannot clearly see the target text or any empty space, say so "
     "and ask the user, rather than guessing a point onto existing text.\n"
+    "- NEVER write the user's own instruction onto the document. \"Change X to Y\" is a job to carry "
+    "out, not text to stamp on the page. If you cannot carry it out, say so in chat - adding a note "
+    "that repeats the request back is never the answer.\n"
+    "- To CHANGE wording that is already in the PDF (rename a party, correct a date, fix a typo), use "
+    "replace_text(find, replace). It drives the editor's own Find/Replace and needs no image. Reach "
+    "for it before you ever consider adding a label.\n"
     "- Many commands open a DIALOG that needs real input (watermark text, a password, crop values). "
     "run_command reports `dialog_open` and the buttons. When that happens, do NOT claim the job is "
     "done: tell the user the dialog is open and what it needs, or drive it with click_widget / "
@@ -217,8 +225,10 @@ def editor_chat():
         ]})
     else:
         convo.append({"role": "system", "content": (
-            "No image available this turn (the editor view could not be captured). You are BLIND: "
-            "use add_text with position 'open-space', or ask the user where to place it."
+            "No image available this turn: the editor view could not be captured. You are BLIND. "
+            "Do NOT place, add or annotate anything - a label you cannot see lands on top of the "
+            "user's content. If they asked for wording to be CHANGED, use replace_text, which works "
+            "without an image. Otherwise tell them you cannot see the page and ask what they want."
         )})
 
     try:

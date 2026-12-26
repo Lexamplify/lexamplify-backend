@@ -62,6 +62,17 @@ EDITOR_TOOL_DEFS = [
 ]
 
 
+EDITOR_TOOL_DEFS.append(_fn(
+    "replace_text",
+    "Change wording that is ALREADY in the PDF: rename a party, correct a date, fix a typo. "
+    "Drives the editor's own Find/Replace, so it needs no screenshot and works when you cannot see "
+    "the page. Use this for any 'change X to Y' request instead of adding a label.",
+    {"find": {"type": "string", "description": "The exact existing text."},
+     "replace": {"type": "string", "description": "What it becomes."}},
+    ["find", "replace"],
+))
+
+
 def tool_defs():
     """The editor tool definitions (OpenAI/Groq function-calling format)."""
     return EDITOR_TOOL_DEFS

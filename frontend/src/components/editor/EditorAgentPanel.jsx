@@ -124,6 +124,24 @@ function needsApproval(tool, args, isWord) {
   return !!tool.destructive;
 }
 
+// Hard guard: the agent once answered "change spectrum to lexamplify" by stamping
+// that sentence onto the page as a note. Placing text that merely echoes what the
+// user just asked for is never a correct edit, so refuse it in the client - the
+// prompt forbids it, this makes it impossible.
+const INSTRUCTION_WORDS = /\b(change|replace|edit|update|correct|rename|fix|make|set|add)\b/i;
+function echoesTheRequest(text, lastUserText) {
+  const t = String(text || '').trim().toLowerCase();
+  const u = String(lastUserText || '').trim().toLowerCase();
+  if (t.length < 8) return false;
+  // Only an ECHO when the placed text is essentially the whole request, not a short
+  // word that happens to appear in it ("CONFIDENTIAL" in "add a confidential stamp").
+  if (u && (t.includes(u) || u.includes(t)) && t.length >= 0.6 * Math.max(t.length, u.length)) return true;
+  // "Change "spectrum" to "lexamplify" at top of the first page" - an imperative
+  // aimed at the editor, not content for the document.
+  return INSTRUCTION_WORDS.test(t) && /\bto\b|\binto\b/.test(t) && /["\u201c\u201d']/.test(t);
+}
+const PLACES_TEXT = new Set(['place_text', 'add_text', 'place_note', 'add_note', 'type_text']);
+
 export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
   const isWord = surface === 'word';
   // `view` is the visible timeline; `history` is the raw OpenAI-shape messages.
@@ -133,6 +151,7 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
   const [activity, setActivity] = useState(null); // { phase } — the live "agent working" chip
   const [approval, setApproval] = useState(null); // { name, args, resolve }
   const historyRef = useRef([]);
+  const lastUserRef = useRef('');
 
   // Called by the bridge as it drives the editor: surface the phase and light a
   // "glow" over the editor canvas at the action's on-screen point (advanced mode).
@@ -178,6 +197,14 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
       }
     }
 
+    // Refuse to stamp the user's own instruction onto the document.
+    if (PLACES_TEXT.has(name) && echoesTheRequest(args?.text, lastUserRef.current)) {
+      const why = 'That is the instruction, not document content - carrying it out instead.';
+      pushView({ kind: 'action', name, text: `Refused: writing \u201c${String(args.text).slice(0, 48)}\u201d onto the page`, ok: false });
+      return { role: 'tool', tool_call_id: tc.id, content: JSON.stringify({ ok: false, error: why
+        + ' If the user wants wording changed, call replace_text(find, replace). Never add a note that repeats the request.' }) };
+    }
+
     let obs;
     if (!bridge) obs = { ok: false, error: 'editor not ready' };
     else if (isWord) obs = await runWordTool(bridge, name, args, (phase) => onAct({ phase: 'working', label: phase }));
@@ -193,6 +220,7 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
     if (!userText.trim() || busy) return;
     setBusy(true);
     pushView({ kind: 'user', text: userText });
+    lastUserRef.current = userText;
     historyRef.current.push({ role: 'user', content: userText });
 
     let ranOut = true;

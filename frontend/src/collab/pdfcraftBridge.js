@@ -224,6 +224,22 @@ export class PdfCraftBridge {
   // Runs one tool from editorTools.js and returns a compact observation.
   // `onAct({phase, page, x, y, label})` is an optional UI hook so the host can
   // render the "agent working" glow at the action site.
+  // Click the first widget whose label matches `re`. Returns the label, or null.
+  async clickByLabel(re) {
+    const tree = await this.request('ui.inspect', {});
+    let found = null;
+    const walk = (n) => {
+      if (found || !n || typeof n !== 'object') return;
+      const label = String(n.label || n.name || '');
+      if (label && re.test(label) && /button/i.test(String(n.role || ''))) found = n;
+      (n.children || []).forEach(walk);
+    };
+    walk(tree);
+    if (!found) return null;
+    await this.request('ui.click', found.id != null ? { id: found.id } : { label: String(found.label) });
+    return String(found.label || '');
+  }
+
   async runTool(tool, params = {}, onAct) {
     const notify = (info) => { try { onAct?.(info); } catch { /* ignore */ } };
     try {
@@ -440,6 +456,52 @@ export class PdfCraftBridge {
         }
 
         // --- UNIVERSAL ACCESS: any of the editor's ~234 commands -------------
+        // Replace text that is ALREADY in the PDF. The editor has no parameterised
+        // replace command - edit.replace opens its Find/Replace row - so we drive
+        // that UI: open it, type into the two fields found by label, press Replace
+        // All. This needs no screenshot, which matters because the editor's own
+        // ui.screenshot does not reliably present a frame in the embedded build.
+        case 'replace_text': {
+          const find = String(params.find || '');
+          const to = String(params.replace ?? '');
+          if (!find) return { ok: false, tool: tool.name, error: 'give the exact text to replace' };
+          notify({ phase: 'editing' });
+          await this.key('Escape'); await sleep(120);
+          await this.request('ui.command', { id: 'edit.replace' });
+          await sleep(600);
+          const tree = await this.request('ui.inspect', {});
+          const fields = [];
+          const walk = (n) => {
+            if (!n || typeof n !== 'object') return;
+            const role = String(n.role || '');
+            const label = String(n.label || n.name || '');
+            if (/TextInput|TextField|SearchBox|MultilineTextInput/i.test(role)) fields.push({ id: n.id, label });
+            (n.children || []).forEach(walk);
+          };
+          walk(tree);
+          if (fields.length < 2) {
+            return {
+              ok: false, tool: tool.name,
+              error: 'The editor\'s Replace box did not open with both fields, so the text was NOT changed. '
+                + `Found ${fields.length} input(s). Tell the user to use Edit > Replace in the toolbar.`,
+            };
+          }
+          const findField = fields.find((f) => /find|search/i.test(f.label)) || fields[0];
+          const replField = fields.find((f) => /replace|with/i.test(f.label)) || fields[1];
+          await this.request('ui.focus', { id: findField.id }); await sleep(120);
+          await this.request('ui.type', { text: find }); await sleep(200);
+          await this.request('ui.focus', { id: replField.id }); await sleep(120);
+          await this.request('ui.type', { text: to }); await sleep(200);
+          const btn = await this.clickByLabel(/replace all|replace/i);
+          await sleep(500);
+          if (!btn) {
+            return { ok: false, tool: tool.name, error: 'Could not find the Replace button, so nothing was changed.' };
+          }
+          return {
+            ok: true, tool: tool.name,
+            result: { replaced: find, with: to, note: 'Ran Replace in the editor. Confirm the page shows the new wording.' },
+          };
+        }
         case 'find_command': {
           const q = String(params.query || '').toLowerCase();
           const all = (await this.commands())?.commands || [];
