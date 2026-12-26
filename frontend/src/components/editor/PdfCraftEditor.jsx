@@ -20,7 +20,27 @@ async function hasWebGpu() {
   try { return !!(navigator.gpu && (await navigator.gpu.requestAdapter())); } catch { return false; }
 }
 
-export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError }) {
+// On a phone, PdfCraft's desktop chrome (tool rail, side panels, menu bar) eats
+// the screen and the page becomes an unusable sliver. Strip it down to a clean
+// read-only preview: editing on mobile happens through the AI assistant, or the
+// user switches to desktop. Verified recipe against the editor's control API.
+async function applyPreviewMode(bridge) {
+  try {
+    await bridge.request('ui.set', { key: 'left', value: 'closed' });
+    await new Promise((r) => setTimeout(r, 200));
+    await bridge.request('ui.panel', { panel: 'side', open: false });
+    await new Promise((r) => setTimeout(r, 200));
+    const st = await bridge.request('ui.state');
+    // toggle only if the chrome is still showing, so we never turn it back on
+    if (!st?.hidden_interface?.menubar) {
+      await bridge.request('ui.command', { id: 'view.toggle_interface' });
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    await bridge.request('ui.command', { id: 'view.zoom.fit_width' });
+  } catch { /* best effort — a preview that keeps its chrome is still usable */ }
+}
+
+export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError, previewOnly = false }) {
   const iframeRef = useRef(null);
   const bridgeRef = useRef(null);
   const [src, setSrc] = useState(null);
@@ -81,6 +101,7 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError }) 
           setStatus('ready');
           onReady?.();
           onBridge?.(bridge);
+          if (previewOnly) applyPreviewMode(bridge);
         })
         .catch(() => {
           if (cancelled) return;

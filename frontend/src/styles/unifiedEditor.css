@@ -88,6 +88,17 @@
   white-space: nowrap;
 }
 
+.ued-mobile-note {
+  flex-shrink: 0;
+  padding: 10px 14px;
+  background: color-mix(in srgb, #34b233 10%, var(--paper));
+  border-bottom: 1px solid color-mix(in srgb, #34b233 28%, transparent);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ued-mobile-note strong { color: var(--ink); }
+
 .ued-stage {
   position: relative;
   flex: 1;

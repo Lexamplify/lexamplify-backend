@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import WordCraftEditor from '../components/editor/WordCraftEditor.jsx';
 import PdfCraftEditor from '../components/editor/PdfCraftEditor.jsx';
@@ -16,9 +16,25 @@ const MODES = [
   { key: 'pdf', label: 'PDF', hint: 'Review and edit PDFs' },
 ];
 
+// Phones get a read-only preview: PdfCraft's desktop chrome is unusable at that
+// width, so manual editing is a desktop job and the AI assistant does the edits.
+function useIsMobile(query = '(max-width: 820px)') {
+  const [is, setIs] = useState(() => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false));
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia(query);
+    const on = (e) => setIs(e.matches);
+    mq.addEventListener ? mq.addEventListener('change', on) : mq.addListener(on);
+    setIs(mq.matches);
+    return () => { mq.removeEventListener ? mq.removeEventListener('change', on) : mq.removeListener(on); };
+  }, [query]);
+  return is;
+}
+
 export default function UnifiedEditor() {
   // The sidebar "PDF Editor" link lands here with ?mode=pdf so the PDF canvas and
   // its AI assistant are front and centre; without the param we default to Word.
+  const isMobile = useIsMobile();
   const [searchParams] = useSearchParams();
   const initialMode = searchParams.get('mode') === 'pdf' ? 'pdf' : 'word';
   const [mode, setMode] = useState(initialMode);
@@ -85,6 +101,12 @@ export default function UnifiedEditor() {
 
       {/* Both editors stay mounted once visited so switching modes doesn't reboot
           the WASM; only the active one is shown. */}
+      {isMobile && mode === 'pdf' && (
+        <div className="ued-mobile-note">
+          <strong>Preview mode.</strong> Editing by hand needs a bigger screen — ask the AI assistant below to make
+          changes, or open this on a desktop (or your browser&rsquo;s desktop site mode) for the full editor.
+        </div>
+      )}
       <div className="ued-stage">
         <section className={`ued-pane${mode === 'word' ? ' ued-pane--active' : ''}`} hidden={mode !== 'word'}>
           <WordCraftEditor
@@ -96,6 +118,7 @@ export default function UnifiedEditor() {
           {mode === 'pdf' || pdfBridge ? (
             <PdfCraftEditor
               fileUrl={pdfUrl}
+              previewOnly={isMobile}
               onBridge={(b) => setPdfBridge(b)}
             />
           ) : null}
