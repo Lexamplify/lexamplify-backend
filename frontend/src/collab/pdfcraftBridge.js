@@ -236,12 +236,26 @@ export class PdfCraftBridge {
     return sx >= 0 && sy >= 0 && sx <= w.width && sy <= w.height;
   }
 
-  async posToScreen(page, position, fx, fy) {
+  // `rect` is [x1, y1, x2, y2] as fractions of the page. The add_note/add_text
+  // SCHEMA advertises rect, so a well-behaved model sends it - but this used to
+  // read only position/fx/fy, so a correct rect was dropped and placement fell
+  // through to the 'open-space' default of [0.16, 0.42]: 42% down the page,
+  // straight into the body text. That is the "it placed it in the middle of the
+  // text" fault. Honour rect first, then explicit fx/fy, then a named position.
+  async posToScreen(page, position, fx, fy, rect) {
     const r = await this.pageRect(page);
     if (!r) return null;
     let a = typeof fx === 'number' ? fx : null;
     let b = typeof fy === 'number' ? fy : null;
+    if (a === null && Array.isArray(rect) && rect.length >= 4 && rect.every((n) => typeof n === 'number')) {
+      // Aim at the middle of the box the model asked for.
+      a = (rect[0] + rect[2]) / 2;
+      b = (rect[1] + rect[3]) / 2;
+    }
     if (a === null) { const f = PdfCraftBridge.FRACTION[position] || PdfCraftBridge.FRACTION['open-space']; [a, b] = f; }
+    // A fraction outside the page is a model slip, not a reason to place off-page.
+    a = Math.min(0.97, Math.max(0.03, a));
+    b = Math.min(0.97, Math.max(0.03, b));
     return { sx: r.x + a * r.w, sy: r.y + b * r.h, rect: r };
   }
 
@@ -307,7 +321,7 @@ export class PdfCraftBridge {
           const page = Number(params.page) || 1;
           const text = String(params.text ?? '');
           await this.key('Escape'); await sleep(150);
-          const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
+          const pt = await this.posToScreen(page, params.position, params.fx, params.fy, params.rect);
           if (!pt) return { ok: false, tool: tool.name, committed: false, error: (await this.hasDocument()) ? `page ${page} is not visible to place on` : 'no PDF is open — ask the user to open one first' };
           if (!(await this.pointVisible(pt.sx, pt.sy))) {
             return { ok: false, tool: tool.name, committed: false,
@@ -649,7 +663,7 @@ export class PdfCraftBridge {
           return { ok: true, tool: tool.name, result: `activated ${params.id || params.label}` };
         case 'click_pos': {
           const page = Number(params.page) || 1;
-          const pt = await this.posToScreen(page, params.position, params.fx, params.fy);
+          const pt = await this.posToScreen(page, params.position, params.fx, params.fy, params.rect);
           if (!pt) return { ok: false, tool: tool.name, error: `page ${page} not visible` };
           notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
           await this.click({ x: pt.sx, y: pt.sy });
