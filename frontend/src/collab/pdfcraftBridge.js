@@ -278,6 +278,46 @@ export class PdfCraftBridge {
     return list.find((x) => labelRe.test(String(x.label || '')) && (!roleRe || roleRe.test(String(x.role || '')))) || null;
   }
 
+  // The editor's outcome toasts ("Replaced 2 on 1 page", "No matches to replace")
+  // linger, and a second replace in the same session would read the FIRST one
+  // back - reporting 200 replacements when it had made 50. Snapshot the ids on
+  // screen before acting, then accept only a status that was not already there.
+  async statusWidgets() {
+    return (await this.widgets())
+      .filter((x) => /^Status$/i.test(String(x.role || '')) || /^Replaced \d+|no match/i.test(String(x.label || '')))
+      .map((x) => ({ id: String(x.id), label: String(x.label || '') }));
+  }
+
+  // Empty a text field. ctrl+a does NOT select inside the editor's fields - the
+  // typed text simply APPENDS. That made replace_text work the first time and
+  // silently search for "SpectrumLexAmplify" on the second call in a session.
+  // Backspacing once per character is what actually clears it.
+  async clearField(labelRe) {
+    for (let round = 0; round < 6; round += 1) {
+      const f = PdfCraftBridge.pick(await this.widgets(), labelRe, /TextInput/i);
+      if (!f) return false;
+      const v = String(f.value || '');
+      if (!v) return true;
+      await this.request('ui.click', { id: f.id });
+      await sleep(120);
+      await this.request('ui.key', { key: 'End' });
+      await sleep(80);
+      for (let i = 0; i < v.length; i += 1) await this.request('ui.key', { key: 'Backspace' });
+      await sleep(220);
+    }
+    return false;
+  }
+
+  // The docked Advanced Search panel swallows edit.replace: while it is open the
+  // Find/Replace row never appears and Escape will not dismiss it. Close it first.
+  async closeSearchPanel() {
+    const btn = PdfCraftBridge.pick(await this.widgets(), /^close search$/i, /Button/i);
+    if (!btn) return false;
+    await this.request('ui.click', { id: btn.id });
+    await sleep(500);
+    return true;
+  }
+
   // There is no ui.focus method; clicking the widget by id is how a field is focused.
   async clickWidget(w) {
     if (!w?.id) return false;
@@ -519,21 +559,47 @@ export class PdfCraftBridge {
           // THIS replacement landed, so remember the starting point.
           const wasDirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;
           await this.key('Escape'); await sleep(150);
+          await this.closeSearchPanel();
           await this.request('ui.command', { id: 'edit.replace' });
           await sleep(700);
 
           let w = await this.widgets();
-          const findField = PdfCraftBridge.pick(w, /^find text$/i, /TextInput/i);
-          const replField = PdfCraftBridge.pick(w, /^replace with/i, /TextInput/i);
+          let findField = PdfCraftBridge.pick(w, /^find text$/i, /TextInput/i);
+          let replField = PdfCraftBridge.pick(w, /^replace with/i, /TextInput/i);
+          if (!findField || !replField) {
+            // Something else was holding the panel; close it and try once more.
+            await this.closeSearchPanel();
+            await this.request('ui.command', { id: 'edit.replace' });
+            await sleep(800);
+            w = await this.widgets();
+            findField = PdfCraftBridge.pick(w, /^find text$/i, /TextInput/i);
+            replField = PdfCraftBridge.pick(w, /^replace with/i, /TextInput/i);
+          }
           if (!findField || !replField) {
             await this.key('Escape');
             return { ok: false, tool: tool.name, error:
               'the editor\'s Replace box did not open, so NOTHING was changed. Tell the user to use Edit > Replace in the toolbar.' };
           }
+          // Both boxes keep what a previous replace left behind, and typing
+          // appends, so clear them or the search term becomes nonsense.
+          if (!(await this.clearField(/^find text$/i)) || !(await this.clearField(/^replace with/i))) {
+            await this.key('Escape');
+            return { ok: false, tool: tool.name, error:
+              'could not clear the Replace box, so nothing was changed.' };
+          }
+          findField = PdfCraftBridge.pick(await this.widgets(), /^find text$/i, /TextInput/i);
+          replField = PdfCraftBridge.pick(await this.widgets(), /^replace with/i, /TextInput/i);
           await this.clickWidget(findField); await sleep(180);
-          await this.request('ui.type', { text: find }); await sleep(250);
+          await this.request('ui.type', { text: find }); await sleep(300);
           await this.clickWidget(replField); await sleep(180);
-          await this.request('ui.type', { text: to }); await sleep(250);
+          await this.request('ui.type', { text: to }); await sleep(300);
+          // Confirm the box really holds what we meant to search for.
+          const typed = PdfCraftBridge.pick(await this.widgets(), /^find text$/i, /TextInput/i)?.value;
+          if (typeof typed === 'string' && typed !== find) {
+            await this.key('Escape');
+            return { ok: false, tool: tool.name, error:
+              `the Find box ended up holding "${typed}" instead of "${find}", so nothing was changed. Try once more.` };
+          }
 
           w = await this.widgets();
           const btn = PdfCraftBridge.pick(w, /^replace all$/i, /Button/i);
@@ -541,6 +607,9 @@ export class PdfCraftBridge {
             await this.key('Escape');
             return { ok: false, tool: tool.name, error: 'the Replace All button was not available, so nothing was changed.' };
           }
+          // Remember which outcome toasts are already showing, so a leftover from
+          // an earlier replace cannot be mistaken for this one's result.
+          const priorStatus = new Set((await this.statusWidgets()).map((x) => x.id));
           await this.clickWidget(btn);
           // The editor announces the outcome itself in a Status widget -
           // "Replaced 2 on 1 page" or "No matches to replace". That is the
@@ -549,13 +618,12 @@ export class PdfCraftBridge {
           // apart from edits the user already made). Read it while the toast
           // is still on screen.
           let verdict = null;
-          for (let i = 0; i < 10 && !verdict; i += 1) {
-            await sleep(220);
-            const after = await this.widgets();
-            const status = after.find((x) => /^Status$/i.test(String(x.role || ''))
-              && /replaced|no match/i.test(String(x.label || '')))
-              || after.find((x) => /^Replaced \d+|no match/i.test(String(x.label || '')));
-            if (status) verdict = String(status.label || '');
+          // A 50-page replace takes a few seconds, so wait longer than a short doc needs.
+          for (let i = 0; i < 40 && !verdict; i += 1) {
+            await sleep(300);
+            const fresh = (await this.statusWidgets())
+              .filter((x) => !priorStatus.has(x.id) && /replaced|no match/i.test(x.label));
+            if (fresh.length) verdict = fresh[0].label;
           }
           const nowDirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;
           await this.key('Escape'); await sleep(120);
