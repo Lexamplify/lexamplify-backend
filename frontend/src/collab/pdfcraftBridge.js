@@ -733,8 +733,18 @@ export class PdfCraftBridge {
           };
           const id = map[level];
           if (!id) return { ok: false, tool: tool.name, error: `level must be one of: ${Object.keys(map).join(', ')}` };
+          // Measured in the embedded editor: the view.zoom.* commands are
+          // accepted and change nothing (zoom stays put). Reporting "zoom is
+          // now 23%" as a success let the model believe it had changed the
+          // view and retry placement on the strength of it. Compare before and
+          // after and say plainly when nothing moved.
+          const before = (await this.request('ui.state'))?.active?.zoom_percent;
           await this.activateTool(id); await sleep(650);
           const z = (await this.request('ui.state'))?.active?.zoom_percent;
+          if (typeof before === 'number' && typeof z === 'number' && Math.abs(z - before) < 0.5) {
+            return { ok: false, tool: tool.name, committed: false,
+              result: `the editor did not change the zoom (still ${Math.round(z)}%). Zoom cannot be changed from here — work with the view as it is, and do not retry this.` };
+          }
           return { ok: true, tool: tool.name, result: `zoom is now ${Math.round(z || 0)}% — take a fresh look before pointing at anything` };
         }
         case 'scroll': {

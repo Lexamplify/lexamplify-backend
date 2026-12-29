@@ -83,6 +83,14 @@ function buildAuthedInit(init, method, path) {
   return { ...init, credentials: 'include', headers };
 }
 
+// Replies that mean the backend is not up yet (a booting gunicorn worker has
+// not registered its blueprints -> 404; Caddy cannot reach it -> 5xx). They say
+// NOTHING about whether the session is valid. Kept in step with the same list
+// in context/AuthContext.jsx.
+const SERVER_WAKING = [404, 500, 502, 503, 504];
+
+// 'ok' the server minted a new access cookie; 'refused' a server that is up
+// says this session is over; 'unavailable' we could not find out.
 async function silentRefresh() {
   if (!refreshInFlight) {
     refreshInFlight = nativeFetch(`${API_ORIGIN}/api/auth/refresh`, {
@@ -96,8 +104,14 @@ async function silentRefresh() {
       })(),
     }).finally(() => { refreshInFlight = null; });
   }
-  const res = await refreshInFlight;
-  return res.ok;
+  let res;
+  try {
+    res = await refreshInFlight;
+  } catch {
+    return 'unavailable'; // network error / abort - the server is restarting
+  }
+  if (res.ok) return 'ok';
+  return SERVER_WAKING.includes(res.status) ? 'unavailable' : 'refused';
 }
 
 window.fetch = async (input, init = {}) => {
@@ -129,14 +143,22 @@ window.fetch = async (input, init = {}) => {
   if (response.status !== 401 || isAuthRoute) return response;
 
   // Expired access cookie — try one silent refresh, then replay the
-  // original request exactly once. If refresh itself fails (no valid
-  // session), fall through and return the original 401 untouched.
-  const refreshed = await silentRefresh();
-  if (!refreshed) {
-    // The session has really ended (not just an expired access cookie). Let the app send the user to sign in.
+  // original request exactly once.
+  //
+  // This was the deploy logout, traced live: during a backend restart any
+  // /api/* call 401s, the refresh that follows is answered 502 (Caddy, gunicorn
+  // down) or 404 (worker still registering blueprints), `!refreshed` read that
+  // as "the session has really ended", and one dispatch here signed the whole
+  // app out - while the session was perfectly valid, as /api/auth/me proved
+  // seconds later. Only a refusal from a server that is UP ends a session; a
+  // server we could not reach tells us nothing, so hand the 401 back to the
+  // caller and leave the session alone.
+  const verdict = await silentRefresh();
+  if (verdict === 'refused') {
     try { window.dispatchEvent(new CustomEvent('lexamplify:session-expired')); } catch { /* ignore */ }
     return response;
   }
+  if (verdict === 'unavailable') return response;
 
   return nativeFetch(input, buildAuthedInit(init, method, path));
 };

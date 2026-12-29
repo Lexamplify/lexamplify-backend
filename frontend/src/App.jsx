@@ -8,7 +8,7 @@ import CookieConsent from './components/CookieConsent.jsx';
 // Shared splash that stops staring blankly after 8 seconds and offers a
 // retry — otherwise a backend-down local-dev scenario pins the UI on
 // "Opening your chambers…" forever while AuthContext retries.
-function OpeningSplash() {
+function OpeningSplash({ onRetry }) {
   const [stalled, setStalled] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setStalled(true), 6000);
@@ -24,12 +24,13 @@ function OpeningSplash() {
               This is taking a little longer than usual.
             </div>
             <div>
-              We’re getting your workspace ready. If it doesn’t appear in a moment,
-              check your connection and try again.
+              We’re still waiting for the server. You are not signed out — this
+              keeps retrying on its own, and your workspace will appear as soon
+              as it answers.
             </div>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => { if (onRetry) onRetry(); else window.location.reload(); }}
               style={{
                 marginTop: 14, padding: '8px 18px', border: '1px solid var(--rule)',
                 borderRadius: 8, background: 'var(--accent)', color: 'var(--on-accent)',
@@ -107,12 +108,18 @@ const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics.jsx'));
 const AdminSystem = lazy(() => import('./pages/admin/AdminSystem.jsx'));
 const AdminAudit = lazy(() => import('./pages/admin/AdminAudit.jsx'));
 const AdminAIUsage = lazy(() => import('./pages/admin/AdminAIUsage.jsx'));
+const AdminBilling = lazy(() => import('./pages/admin/AdminBilling.jsx'));
+const Billing = lazy(() => import('./pages/Billing.jsx'));
 
 // Gate the whole shell behind a real session. While the cookie is being verified
 // (GET /api/auth/me) we show a calm splash; a verified-logged-out user goes to /login.
 function Protected({ children }) {
-  const { user, isInitializing } = useAuth();
-  if (isInitializing) return <OpeningSplash />;
+  const { user, isInitializing, authUnknown, refreshSession } = useAuth();
+  if (isInitializing) return <OpeningSplash onRetry={refreshSession} />;
+  // The server never answered, so we do not know whether this person is signed
+  // in. Sending them to /login would be a guess, and during a deploy it is the
+  // wrong one — hold the splash and let the background retry settle it.
+  if (!user && authUnknown) return <OpeningSplash onRetry={refreshSession} />;
   if (!user) return <Navigate to="/login" replace />;
   return children;
 }
@@ -121,8 +128,9 @@ function Protected({ children }) {
 // comes from GET /api/auth/me). A signed-in non-admin is bounced to the app, not
 // shown a login page. The backend enforces the same check — this is just UX.
 function AdminProtected({ children }) {
-  const { user, isInitializing } = useAuth();
-  if (isInitializing) return <OpeningSplash />;
+  const { user, isInitializing, authUnknown, refreshSession } = useAuth();
+  if (isInitializing) return <OpeningSplash onRetry={refreshSession} />;
+  if (!user && authUnknown) return <OpeningSplash onRetry={refreshSession} />;
   if (!user) return <Navigate to="/login" replace />;
   if (!user.is_admin) return <Navigate to="/start" replace />;
   return children;
@@ -130,8 +138,10 @@ function AdminProtected({ children }) {
 
 // Root route: signed-in users go to Today; signed-out visitors see the Landing page.
 function Root() {
-  const { user, isInitializing } = useAuth();
-  if (isInitializing) return <OpeningSplash />;
+  const { user, isInitializing, refreshSession } = useAuth();
+  if (isInitializing) return <OpeningSplash onRetry={refreshSession} />;
+  // Deliberately NOT gated on authUnknown: the landing page is public and must
+  // still render when the backend is down.
   if (!user) return <Landing />;
   return <Navigate to="/start" replace />;
 }
@@ -168,6 +178,7 @@ export default function App() {
             <Route path="/admin/users/:id" element={<AdminUserDetail />} />
             <Route path="/admin/analytics" element={<AdminAnalytics />} />
             <Route path="/admin/ai-usage" element={<AdminAIUsage />} />
+            <Route path="/admin/billing" element={<AdminBilling />} />
             <Route path="/admin/system" element={<AdminSystem />} />
             <Route path="/admin/audit" element={<AdminAudit />} />
           </Route>
@@ -186,6 +197,7 @@ export default function App() {
             <Route path="/calendar" element={<Calendar />} />
             <Route path="/library" element={<Library />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/billing" element={<Billing />} />
             {/* Nav aliases to the luxury equivalents */}
             <Route path="/start" element={<Home />} />
             <Route path="/today" element={<Today />} />

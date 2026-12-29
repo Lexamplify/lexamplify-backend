@@ -25,6 +25,34 @@ import './store/useSettings.js'; // applies saved theme/layout on load
 // an expired access cookie via /api/auth/refresh. Must be imported BEFORE
 // any component kicks off its first network call.
 import './utils/authFetch.js';
+
+// A deploy renames every bundle. A tab that has been open since before it keeps
+// an old index.html in memory, so the first lazy route it opens afterwards asks
+// for a chunk that no longer exists; the SPA fallback answers with index.html,
+// the browser refuses it as a module, and the page dies with a MIME error that
+// means nothing to the user. Reload once to pick up the new index.html. The
+// sessionStorage guard makes sure a genuinely broken build cannot turn this
+// into a reload loop.
+function recoverFromStaleBundle(event) {
+  const KEY = 'lexamplify:chunk-reload';
+  try {
+    if (sessionStorage.getItem(KEY)) return;   // already tried: let the error show
+    sessionStorage.setItem(KEY, String(Date.now()));
+  } catch { /* private mode: a single reload is still better than a dead page */ }
+  if (event) event.preventDefault();
+  window.location.reload();
+}
+window.addEventListener('vite:preloadError', recoverFromStaleBundle);
+window.addEventListener('error', (e) => {
+  const msg = String(e?.message || '');
+  if (/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(msg)) {
+    recoverFromStaleBundle();
+  }
+});
+// A clean load means the current bundle is fine, so allow a future recovery.
+window.addEventListener('load', () => {
+  try { sessionStorage.removeItem('lexamplify:chunk-reload'); } catch { /* ignore */ }
+});
 import App from './App.jsx';
 import { ClerkProvider } from '@clerk/clerk-react';
 
