@@ -575,7 +575,26 @@ def editor_chat():
         )
         msg = resp.choices[0].message
     except Exception as e:
-        return jsonify({"error": True, "message": "The assistant could not respond right now.", "detail": str(e)[:200]}), 502
+        # The cause used to be invisible: the global error handler replaces this
+        # body with a generic SERVER_ERROR, and nothing wrote the exception to
+        # the log, so diagnosing a dead assistant meant SSHing to the box and
+        # calling completion() by hand. Log it, and tell an exhausted quota
+        # apart from a genuine fault so it is obvious in the journal.
+        detail = str(e)[:400]
+        quota = isinstance(e, Exception) and (
+            "insufficient_quota" in detail
+            or "credit_balance_exhausted" in detail
+            or "rate_limit" in type(e).__name__.lower()
+        )
+        current_app.logger.error(
+            "editor-agent chat: model call failed (%s)%s: %s",
+            type(e).__name__, " [AI CREDITS EXHAUSTED]" if quota else "", detail,
+        )
+        if quota:
+            return jsonify({"error": True, "code": "AI_UNAVAILABLE",
+                            "message": "The AI assistant is unavailable right now. "
+                                       "Your document is untouched - please try again shortly."}), 503
+        return jsonify({"error": True, "message": "The assistant could not respond right now.", "detail": detail[:200]}), 502
 
     out = {"role": "assistant", "content": getattr(msg, "content", "") or ""}
     tcs = getattr(msg, "tool_calls", None)
@@ -682,7 +701,10 @@ def editor_run():
                 steps.append({"tool": name, "params": params, "observation": obs})
                 convo.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(obs)[:4000]})
     except Exception as e:  # noqa: BLE001
-        return jsonify({"error": True, "message": "The agent run failed.", "detail": str(e)[:200],
+        detail = str(e)[:400]
+        current_app.logger.error("editor-agent run: failed after %d step(s) (%s): %s",
+                                 len(steps), type(e).__name__, detail)
+        return jsonify({"error": True, "message": "The agent run failed.", "detail": detail[:200],
                         "steps": steps}), 502
 
     result = {
