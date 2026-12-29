@@ -531,7 +531,21 @@ export class PdfCraftBridge {
         case 'go_to_page': {
           const n = Number(params.page) || 1;
           notify({ phase: 'reading', page: n });
+          const total = Number(this.docIndex?.total_pages) || null;
+          if (total && (n < 1 || n > total)) {
+            return { ok: false, tool: tool.name, committed: false,
+              error: `there is no page ${n} — the document has ${total} pages` };
+          }
+          // This used to swallow the failure and report "moved to page N"
+          // regardless, so the model would then describe a page it was never on.
+          // Set it, read it back, and say what actually happened.
           await this.request('ui.set', { key: 'page', value: String(n) }).catch(() => {});
+          await sleep(350);
+          const at = Number((await this.request('ui.state'))?.active?.page);
+          if (Number.isFinite(at) && at !== n) {
+            return { ok: false, tool: tool.name, committed: false,
+              error: `the editor did not move to page ${n} — it is still showing page ${at}` };
+          }
           return { ok: true, tool: tool.name, result: `moved to page ${n}` };
         }
 

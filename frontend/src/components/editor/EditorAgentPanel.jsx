@@ -39,8 +39,21 @@ async function brain(messages, editorState, screenshot, windowDims, surface) {
       tools: surface === 'word' ? undefined : toolDefs() }),
   });
   if (!res.ok) {
+    // An advocate was being shown the raw error body, e.g.
+    //   assistant 502: {"error": true, "code": "SERVER_ERROR", "request_id": ...
+    // The server already writes a sentence meant for them; show that, and keep
+    // the reference only where there is one to quote to support.
     const txt = await res.text().catch(() => '');
-    throw new Error(`assistant ${res.status}: ${txt.slice(0, 160)}`);
+    let body = null;
+    try { body = JSON.parse(txt); } catch { /* not JSON - fall back below */ }
+    if (body && body.message) {
+      const ref = body.request_id ? ` (reference ${body.request_id})` : '';
+      throw new Error(`${body.message}${ref}`);
+    }
+    if (res.status >= 500) {
+      throw new Error('The assistant could not be reached just now. Your document is untouched — please try again in a moment.');
+    }
+    throw new Error(`The assistant could not handle that (${res.status}).`);
   }
   const data = await res.json();
   return data.message;
