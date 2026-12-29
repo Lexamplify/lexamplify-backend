@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { EDITOR_TOOLS, toolByName } from '../../agent/editorTools.js';
+import { EDITOR_TOOLS, toolByName, toolDefs } from '../../agent/editorTools.js';
 import { WORD_TOOLS } from '../../agent/wordTools.js';
 import { runWordTool } from '../../collab/wordAgentRunner.js';
 
@@ -32,7 +32,11 @@ async function brain(messages, editorState, screenshot, windowDims, surface) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ messages, editor_state: editorState, screenshot, window: windowDims, surface }),
+    // Send OUR tool list: the side that executes a tool is the only honest
+    // source of truth for which tools exist. The server's own list was written
+    // for a headless loop and named tools this app cannot run.
+    body: JSON.stringify({ messages, editor_state: editorState, screenshot, window: windowDims, surface,
+      tools: surface === 'word' ? undefined : toolDefs() }),
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -247,6 +251,11 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
 
     let ranOut = true;
     try {
+      // Asked to read a page it was not on, the model called inspect fourteen
+      // times in a row and answered nothing - fifteen model calls billed for a
+      // turn that produced no work. The same call, with the same arguments,
+      // three times running means it is stuck, not making progress.
+      const recent = [];
       for (let step = 0; step < MAX_STEPS; step += 1) {
         let editorState = null;
         let screenshot = null, windowDims = null;
@@ -268,6 +277,16 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
 
         const msg = await brain(historyRef.current, editorState, screenshot, windowDims, surface);
         const toolCalls = msg.tool_calls || [];
+
+        const sig = toolCalls.map((t) => `${t.function?.name}:${t.function?.arguments}`).join('|');
+        if (sig) {
+          recent.push(sig);
+          if (recent.length >= 3 && recent.slice(-3).every((x) => x === sig)) {
+            pushView({ kind: 'error', text: 'I kept repeating the same step without getting anywhere, so I stopped rather than keep going. Tell me what to try instead.' });
+            ranOut = false;
+            break;
+          }
+        }
 
         // Record the assistant turn in OpenAI shape for the next round.
         historyRef.current.push({

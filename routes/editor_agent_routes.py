@@ -22,6 +22,7 @@ ai_events (metadata only; no prompt/response text) exactly like the rest of §20
 import base64
 import binascii
 import json
+import re
 import os
 
 from flask import Blueprint, jsonify, request
@@ -91,6 +92,14 @@ _SYSTEM = (
     "- To CHANGE wording that is already in the PDF (rename a party, correct a date, fix a typo), use "
     "replace_text(find, replace). It drives the editor's own Find/Replace and needs no image. Reach "
     "for it before you ever consider adding a label.\n"
+    "- To READ or summarise a page you are not currently showing, call go_to_page(n) and then "
+    "look. The image is re-captured before every one of your turns, so the very next image you "
+    "receive is that page. Never reach for highlight, add_text or any other annotation tool to "
+    "read something - they change the document and tell you nothing about what it says.\n"
+    "- If replace_text reports no occurrence, do NOT try again with a longer, shorter or "
+    "differently-cased variant of the same term. Every attempt costs the user another approval "
+    "click for an edit that will not happen. Say plainly that the text is not in the document "
+    "and ask them for the exact wording as it appears.\n"
     "- NEVER report a change as done unless a tool in THIS turn just reported it. Earlier turns "
     "in the conversation are NOT evidence: the document may have been reopened, reverted or "
     "swapped since, so the wording you changed before can be back. If the user asks for a change "
@@ -177,6 +186,56 @@ def _uid():
         return None
 
 
+
+def _client_tool_defs(raw):
+    """Turn the executing client's own tool list into function-calling defs.
+
+    The backend used to offer EDITOR_TOOL_DEFS - a list written for a headless
+    server loop (highlight, find_text, underline, ocr, open...). The browser
+    executes a DIFFERENT set, so the model was being offered tools the app
+    cannot run: calls came back "Unknown tool", and asked to read another page
+    it looped on inspect until the step cap. The thing that executes a tool is
+    the only honest source of truth for which tools exist.
+    """
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for t in raw[:80]:
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("name") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name or ""):
+            continue
+        props, required = {}, []
+        params = t.get("parameters")
+        if isinstance(params, dict):
+            for key, spec in params.items():
+                key = str(key)
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+                    continue
+                hint = str(spec)
+                base = hint.replace("?", "").strip().lower()
+                if base.startswith(("number[", "array", "integer[")):
+                    schema = {"type": "array", "items": {"type": "number"}}
+                elif base.startswith(("number", "integer", "int ")) or base == "int":
+                    schema = {"type": "number"}
+                elif base.startswith(("bool", "true")):
+                    schema = {"type": "boolean"}
+                else:
+                    schema = {"type": "string"}
+                if "(" in hint or "|" in hint:
+                    schema["description"] = hint
+                props[key] = schema
+                if "?" not in hint:
+                    required.append(key)
+        out.append({"type": "function", "function": {
+            "name": name,
+            "description": str(t.get("description") or "")[:1024],
+            "parameters": {"type": "object", "properties": props, "required": required},
+        }})
+    return out or None
+
+
 @editor_agent_bp.route("/api/editor-agent/chat", methods=["POST", "OPTIONS"])
 @jwt_required(optional=True)
 def editor_chat():
@@ -252,7 +311,8 @@ def editor_chat():
         from utils.llm_client import completion
         resp = completion(
             messages=convo,
-            tools=word_tool_defs() if surface == "word" else tool_defs(),
+            tools=(word_tool_defs() if surface == "word"
+                   else (_client_tool_defs(data.get("tools")) or tool_defs())),
             tool_choice="auto",
             _feature="editor_agent_word" if surface == "word" else "editor_agent",
             _user_id=uid,

@@ -32,7 +32,7 @@ export const EDITOR_TOOLS = [
   },
   {
     name: 'go_to_page',
-    description: 'Scroll the editor to a 1-based page number.',
+    description: 'Show page n. This is also how you READ a page you are not on: call it, then look at the next image you receive - it will be that page. Never use an annotation tool to read.',
     destructive: false,
     params: { page: 'number' },
   },
