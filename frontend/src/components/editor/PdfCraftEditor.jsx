@@ -187,12 +187,38 @@ export default function PdfCraftEditor({ fileUrl, onBridge, onReady, onError, pr
     return () => { stop = true; if (timer) clearTimeout(timer); };
   }, [previewOnly, status]);
 
-  // When the opened file changes after boot, push it through the bridge rather
-  // than reloading the WASM.
+  // Open a file chosen after boot.
+  //
+  // This used to push the URL through the bridge "rather than reloading the
+  // WASM" - and silently did nothing. The editor's file.open command ignores
+  // the arguments handed to it (verified live: it answers {ran:'file.open'}
+  // and opens no document), so after the editor had booted, picking a PDF left
+  // the user looking at the Home screen with no error. The ONLY way in is the
+  // ?file= parameter at load, so reload the frame with it. We still try the
+  // bridge first and only reload if the document did not actually appear, so a
+  // future editor build that honours the argument costs nothing.
   useEffect(() => {
-    if (status !== 'ready' || !fileUrl) return;
-    const bridge = bridgeRef.current;
-    if (bridge?.isReady()) bridge.openUrl(fileUrl);
+    if (status !== 'ready' || !fileUrl) return undefined;
+    let dropped = false;
+    (async () => {
+      const bridge = bridgeRef.current;
+      try { if (bridge?.isReady()) await bridge.openUrl(fileUrl); } catch { /* fall through to the reload */ }
+      // "Is a document open?" is the wrong question: the PREVIOUS document is
+      // still open, so that check passes while the new file never loads and the
+      // assistant then answers about the wrong document. Compare names.
+      const expected = decodeURIComponent(String(fileUrl).split('?')[0].split('/').pop() || '');
+      for (let i = 0; i < 6 && !dropped; i += 1) {
+        await new Promise((r) => setTimeout(r, 400));
+        let open = false;
+        try {
+          const st = await bridge.request('ui.state');
+          open = (st?.documents || []).some((d) => String(d?.name || '') === expected);
+        } catch { open = false; }
+        if (open) return;
+      }
+      if (!dropped) setSrc(buildSrc({ fileUrl, webgl: true }));
+    })();
+    return () => { dropped = true; };
   }, [status, fileUrl]);
 
   return (

@@ -40,15 +40,15 @@ export const EDITOR_TOOLS = [
   // ---- VISION edits: you SEE the page, point at it by image fraction -------
   {
     name: 'place_text',
-    description: 'Place a text label where you SEE empty whitespace. fx,fy are a fraction (0..1) of the editor image you were shown — fx across (0=left,1=right), fy down (0=top,1=bottom). Pick a clearly EMPTY spot near the relevant content, never on top of text. Use this (not add_text) whenever you were given an image.',
+    description: 'Place a text label on the page. OMIT fx and fy: the app measures the page and puts the label in real blank space, which is more accurate than reading the image. Only pass fx,fy (fractions 0..1 of the image you were shown) when the user named a specific place, and the app will still move it if that place is on top of text.',
     destructive: true,
-    params: { fx: 'number (0..1 across the image)', fy: 'number (0..1 down the image)', text: 'string' },
+    params: { text: 'string', fx: 'number? (only if the user named a place)', fy: 'number? (only if the user named a place)' },
   },
   {
     name: 'place_note',
-    description: 'Same as place_text (a review label) — place by image fraction fx,fy in empty space.',
+    description: 'Same as place_text, for a review note. Omit fx,fy and the app finds blank space itself.',
     destructive: true,
-    params: { fx: 'number', fy: 'number', text: 'string' },
+    params: { text: 'string', fx: 'number?', fy: 'number?' },
   },
   {
     name: 'highlight_area',
@@ -113,15 +113,50 @@ export const EDITOR_TOOLS = [
   // ---- fallback edits (when no image is available) -------------------------
   {
     name: 'add_text',
-    description: 'Add a text label on `page`. Omit `position` to drop it in open-space (an empty area that reliably accepts a box) so it does not cover the body text. Positions: open-space (default), top-margin, below-content, top-left/center/right, left/center/right; or fx,fy (0..1). You cannot see the page, so prefer the default unless the user says where.',
+    description: 'Add a text label on `page`. Omit `position`, `fx`, `fy` and `rect`: the app measures the page and places the label in real blank space, clear of the body text. Pass a position only when the user named one (top-margin, below-content, top-left/center/right, left/center/right); the app still moves it if that place is occupied.',
     destructive: true,
     params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?', rect: 'number[]?' },
   },
   {
     name: 'add_note',
-    description: 'Add a review note/label on `page` (same reliable flow and positioning as add_text).',
+    description: 'Add a review note/label on `page` (same flow and automatic blank-space placement as add_text).',
     destructive: true,
     params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?', rect: 'number[]?' },
+  },
+  // ---- whole-document reading: the only way 100-200 page PDFs work ---------
+  // Looking at a rendered page answers "what is on screen". It cannot answer a
+  // question about a 200-page brief, and stepping through 200 screenshots costs
+  // a fortune and still misses things. These read the document's own text.
+  {
+    name: 'search_document',
+    description: 'Find wording ANYWHERE in the PDF, however long it is, and get the page numbers with a snippet of each hit. Use this before answering any question about a document you have not read, and to locate a clause, party, date or defined term. Works on all pages, not just the one on screen, and needs no screenshot.',
+    destructive: false,
+    params: { query: 'string (the exact wording to look for)' },
+  },
+  {
+    name: 'read_pages',
+    description: 'Read the actual text of pages `from` to `to` (up to 12 at a time). Use it to summarise, quote or check a section after search_document has told you which pages matter. Far more reliable than looking at the image, and it is the only way to read a long document.',
+    destructive: false,
+    params: { from: 'number (first page)', to: 'number? (last page, defaults to `from`)' },
+  },
+  {
+    name: 'document_facts',
+    description: 'How many pages the PDF has, and which pages are scans with no text layer. Call it first when the user asks anything about a document you have not seen.',
+    destructive: false,
+    params: {},
+  },
+  // ---- OCR: a scan has no text, so nothing else works until this runs -------
+  {
+    name: 'ocr_document',
+    description: 'Run text recognition over the WHOLE PDF so a scanned document becomes searchable and editable. Offer this when document_facts or read_pages reports pages with no text layer - until it runs, search_document and replace_text cannot find anything on those pages. It can take a while on a long document.',
+    destructive: true,
+    params: {},
+  },
+  {
+    name: 'ocr_page',
+    description: 'Run text recognition on the page currently shown. Use it for a single scanned page; use ocr_document for a whole scanned file.',
+    destructive: true,
+    params: {},
   },
   {
     // The PDF surface had no way to change text that is ALREADY in the document,

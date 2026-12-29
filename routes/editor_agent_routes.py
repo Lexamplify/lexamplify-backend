@@ -25,7 +25,11 @@ import json
 import re
 import os
 
-from flask import Blueprint, jsonify, request
+import hashlib
+import tempfile
+from collections import OrderedDict
+
+from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from utils.editor_tools import DESTRUCTIVE, run_tool_server, server_tool_defs, tool_defs, word_tool_defs
@@ -43,11 +47,12 @@ _SYSTEM = (
     "1. LOOK at the image first. Read the page — the heading, the text blocks, and crucially the "
     "EMPTY whitespace. You reference points as a fraction of THAT image: fx across (0=left, 1=right), "
     "fy down (0=top, 1=bottom).\n"
-    "2. PLACE text where it does NOT cover existing text:\n"
-    "   - place_text(fx, fy, text): put a label at that empty point. For an author/sign line, find the "
-    "whitespace BELOW the last line of text or in a clear margin and point there. NEVER put fx,fy on a "
-    "line that already has text.\n"
-    "   - place_note(fx, fy, text): a review label, same idea.\n"
+    "2. PLACE text WITHOUT choosing coordinates:\n"
+    "   - place_text(text) / place_note(text): call them with the text ALONE. The app measures the "
+    "rendered page and drops the label in genuinely blank space, clear of the body text. It is exact; "
+    "your estimate from the image is not, so do not supply fx,fy.\n"
+    "   - Pass fx,fy ONLY when the user named a place (\"top right corner\"). Even then the app moves "
+    "the label if that place is occupied, and tells you it did.\n"
     "3. MARK specific text you can see:\n"
     "   - highlight_area / strike_area / redact_area(fx1,fy1,fx2,fy2): the box around the exact words. "
     "Keep fy1≈fy2 for a single line and span the words left→right. This is how you 'highlight the "
@@ -80,12 +85,20 @@ _SYSTEM = (
     "plainly that you cannot see the page and ask what they want done.\n"
     "\n"
     "RULES:\n"
+    "- LONG DOCUMENTS: never try to read a PDF by looking at it page by page. The image shows "
+    "one page; a brief can be 200. To answer ANY question about the document's contents, call "
+    "document_facts, then search_document to find the pages that matter, then read_pages to read "
+    "them. Quote the page number with every answer. Stepping through screenshots is never the "
+    "right way to read a document.\n"
+    "- SCANS: if document_facts says pages have no text layer, or read_pages returns 'no text "
+    "layer', the file is a scan. Nothing can search or change its words until it is recognised: "
+    "say so and offer ocr_document. Never report a scanned page as blank.\n"
     "- ONE step at a time; wait for each observation. The place_*/highlight_* tools report `committed` "
     "— if it is false the edit did NOT land; say so and retry with a better point, never claim success.\n"
     "- Destructive edits (place_text/place_note/rotate/delete/insert) are approval-gated — the user "
     "confirms in the UI. Briefly say what you'll do first.\n"
-    "- Read the image honestly. If you cannot clearly see the target text or any empty space, say so "
-    "and ask the user, rather than guessing a point onto existing text.\n"
+    "- Read the image honestly. If you cannot clearly see the target text, say so and ask the user "
+    "rather than guessing. You never need the image to find blank space - the app does that for you.\n"
     "- NEVER write the user's own instruction onto the document. \"Change X to Y\" is a job to carry "
     "out, not text to stamp on the page. If you cannot carry it out, say so in chat - adding a note "
     "that repeats the request back is never the answer.\n"
@@ -236,6 +249,248 @@ def _client_tool_defs(raw):
     return out or None
 
 
+# --- whole-document text, for PDFs too long to read by eye ----------------
+# A screenshot answers "what is on this page". It cannot answer "what does this
+# 200-page brief say about indemnity", and paging through 200 screenshots is
+# both ruinous and useless. PyMuPDF reads the text layer of a long PDF in well
+# under a second, so the assistant searches and quotes the real document
+# instead of squinting at one rendered page at a time.
+#
+# Pages with (almost) no extractable text are a scan, not an empty page: we
+# count them so the assistant can offer OCR rather than claim the page is blank.
+_DOC_CACHE: "OrderedDict[str, dict]" = OrderedDict()
+_DOC_CACHE_MAX = 8
+_SCAN_CHARS = 24  # below this a page carries no usable text layer
+_DOC_KEEP = 40                     # documents kept on disk before the oldest go
+_DOC_BYTES = 400 * 1024 * 1024     # and a hard ceiling on what the cache may use
+
+# The store has to be on DISK, not in this process. gunicorn runs several
+# workers: a document indexed by one worker is invisible to the next request if
+# it lands on another, which showed up immediately as "that document is no
+# longer indexed" on the very next call. The in-process map is only a fast path
+# in front of the files.
+def _doc_dir() -> str:
+    path = os.path.join(tempfile.gettempdir(), "lexamplify-editor-docs")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _doc_paths(key: str):
+    safe = re.sub(r"[^0-9a-f]", "", str(key))[:64]
+    if len(safe) != 64:
+        return None, None
+    base = os.path.join(_doc_dir(), safe)
+    return base + ".json", base + ".pdf"
+
+
+def _prune_docs() -> None:
+    """Keep the cache inside a byte budget, newest first.
+
+    Counting files is not enough: these are whole PDFs, and a handful of
+    scanned exhibits can be hundreds of megabytes. The box this runs on sits
+    at 96% disk, so an unbounded cache would take the application down rather
+    than merely waste space.
+    """
+    try:
+        entries = []
+        for name in os.listdir(_doc_dir()):
+            path = os.path.join(_doc_dir(), name)
+            try: entries.append((os.path.getmtime(path), os.path.getsize(path), path))
+            except OSError: pass
+        entries.sort(reverse=True)
+        total = 0
+        for i, (_, size, path) in enumerate(entries):
+            total += size
+            if i >= _DOC_KEEP * 2 or total > _DOC_BYTES:
+                try: os.remove(path)
+                except OSError: pass
+    except OSError:
+        pass
+
+
+def _doc_put(key: str, value: dict, raw: bytes | None = None) -> None:
+    _DOC_CACHE[key] = value
+    _DOC_CACHE.move_to_end(key)
+    while len(_DOC_CACHE) > _DOC_CACHE_MAX:
+        _DOC_CACHE.popitem(last=False)
+    meta_path, pdf_path = _doc_paths(key)
+    if not meta_path:
+        return
+    try:
+        with open(meta_path, "w", encoding="utf-8") as fh:
+            json.dump(value, fh)
+        if raw is not None:
+            with open(pdf_path, "wb") as fh:
+                fh.write(raw)
+    except OSError as exc:
+        current_app.logger.warning("editor-agent: could not cache document: %s", exc)
+    _prune_docs()
+
+
+def _doc_get(key: str, uid=None) -> "dict | None":
+    hit = _DOC_CACHE.get(key)
+    if hit is None:
+        meta_path, _ = _doc_paths(key)
+        if not meta_path or not os.path.exists(meta_path):
+            return None
+        try:
+            with open(meta_path, encoding="utf-8") as fh:
+                hit = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        _DOC_CACHE[key] = hit
+    _DOC_CACHE.move_to_end(key)
+    # A legal document belongs to whoever uploaded it, hash or no hash.
+    if uid is not None and hit.get("uid") is not None and str(hit["uid"]) != str(uid):
+        return None
+    return hit
+
+
+def _safe_name(name: str) -> str:
+    base = os.path.basename(str(name or "document.pdf"))
+    base = re.sub(r"[^A-Za-z0-9._ -]", "_", base)[:80].strip() or "document.pdf"
+    return base if base.lower().endswith(".pdf") else base + ".pdf"
+
+
+def _extract_pages(raw: bytes) -> dict:
+    try:
+        import pymupdf as fitz
+    except ImportError:  # older wheels only ship the fitz name
+        import fitz
+    doc = fitz.open(stream=raw, filetype="pdf")
+    try:
+        pages = [doc.load_page(i).get_text("text") or "" for i in range(doc.page_count)]
+    finally:
+        doc.close()
+    scanned = [i + 1 for i, t in enumerate(pages) if len(t.strip()) < _SCAN_CHARS]
+    return {"pages": pages, "scanned": scanned}
+
+
+@editor_agent_bp.route("/api/editor-agent/index", methods=["POST", "OPTIONS"])
+@jwt_required(optional=True)
+def editor_index():
+    """Read a PDF's text once and keep it keyed by content hash."""
+    if request.method == "OPTIONS":
+        return jsonify({}), 200
+    if not _enabled():
+        return jsonify({"error": True, "message": "The editor assistant is currently disabled."}), 403
+    if _uid() is None:
+        return jsonify({"error": True, "message": "Sign in to use the editor assistant."}), 401
+
+    blob = request.files.get("file")
+    if blob is None:
+        return jsonify({"error": True, "message": "Send the PDF as `file`."}), 400
+    raw = blob.read()
+    if not raw:
+        return jsonify({"error": True, "message": "That file is empty."}), 400
+    if len(raw) > 60 * 1024 * 1024:
+        return jsonify({"error": True, "message": "That PDF is larger than 60 MB."}), 413
+
+    key = hashlib.sha256(raw).hexdigest()
+    hit = _doc_get(key, _uid())
+    if hit is None:
+        try:
+            hit = _extract_pages(raw)
+        except Exception as exc:  # a damaged or encrypted PDF is the user's problem to hear about
+            current_app.logger.warning("editor-agent index failed: %s", exc)
+            return jsonify({"error": True, "message": "Could not read that PDF's text."}), 422
+        hit["uid"] = _uid()
+        _doc_put(key, hit, raw)
+
+    pages = hit["pages"]
+    return jsonify({
+        "doc_id": key,
+        # The editor can only open an http(s) URL it can fetch: its ?file=
+        # parameter rejects blob: and data:, and its file.open command ignores
+        # the argument it is given. Serving the upload back is the only way a
+        # PDF the user picked off their disk actually reaches the editor.
+        # The trailing name is cosmetic but not pointless: the editor titles the
+        # document from the last path segment, and a 64-character hash in the
+        # title bar is no use to anyone.
+        "file_url": f"/api/editor-agent/file/{key}/{_safe_name(blob.filename)}",
+        "total_pages": len(pages),
+        "chars": sum(len(t) for t in pages),
+        "scanned_pages": hit["scanned"][:50],
+        "scanned_count": len(hit["scanned"]),
+        "needs_ocr": len(hit["scanned"]) > max(1, len(pages) // 3),
+    })
+
+
+@editor_agent_bp.route("/api/editor-agent/file/<doc_id>", methods=["GET"])
+@editor_agent_bp.route("/api/editor-agent/file/<doc_id>/<path:name>", methods=["GET"])
+@jwt_required(optional=True)
+def editor_file(doc_id, name=None):  # noqa: ARG001 - the name is for display only
+    """Serve an uploaded PDF back to the editor over http, which is the only
+    kind of URL its ?file= parameter will open."""
+    uid = _uid()
+    if uid is None:
+        return jsonify({"error": True, "message": "Sign in to open documents."}), 401
+    if _doc_get(str(doc_id), uid) is None:
+        return jsonify({"error": True, "message": "Not found."}), 404
+    _, pdf_path = _doc_paths(str(doc_id))
+    if not pdf_path or not os.path.exists(pdf_path):
+        return jsonify({"error": True, "message": "Not found."}), 404
+    return send_file(pdf_path, mimetype="application/pdf", conditional=True)
+
+
+@editor_agent_bp.route("/api/editor-agent/doc", methods=["POST", "OPTIONS"])
+@jwt_required(optional=True)
+def editor_doc():
+    """Search an indexed PDF, or read a span of its pages."""
+    if request.method == "OPTIONS":
+        return jsonify({}), 200
+    if _uid() is None:
+        return jsonify({"error": True, "message": "Sign in to use the editor assistant."}), 401
+
+    data = request.get_json(force=True, silent=True) or {}
+    hit = _doc_get(str(data.get("doc_id") or ""), _uid())
+    if hit is None:
+        return jsonify({"error": True, "message": "That document is no longer indexed — reopen it."}), 404
+    pages = hit["pages"]
+
+    query = str(data.get("query") or "").strip()
+    if query:
+        # Case-insensitive literal search; a legal term is not a regex.
+        needle = query.lower()
+        hits = []
+        for i, text in enumerate(pages):
+            low = text.lower()
+            at = low.find(needle)
+            if at < 0:
+                continue
+            start = max(0, at - 120)
+            hits.append({
+                "page": i + 1,
+                "count": low.count(needle),
+                "snippet": " ".join(text[start:at + len(query) + 180].split()),
+            })
+            if len(hits) >= 40:
+                break
+        return jsonify({
+            "query": query, "total_pages": len(pages),
+            "pages_matched": len(hits), "hits": hits,
+            "note": "no page contains that wording" if not hits else None,
+        })
+
+    try:
+        first = max(1, int(data.get("from") or 1))
+        last = int(data.get("to") or first)
+    except (TypeError, ValueError):
+        return jsonify({"error": True, "message": "`from` and `to` must be page numbers."}), 400
+    last = max(first, min(last, len(pages), first + 11))  # at most 12 pages a call
+    out, budget = [], 40000
+    for n in range(first, last + 1):
+        text = (pages[n - 1] or "").strip()
+        if len(text) < _SCAN_CHARS:
+            text = "[no text layer on this page - it is a scan; OCR it to read it]"
+        text = text[:budget]
+        budget -= len(text)
+        out.append({"page": n, "text": text})
+        if budget <= 0:
+            break
+    return jsonify({"total_pages": len(pages), "from": first, "to": out[-1]["page"] if out else first, "pages": out})
+
+
 @editor_agent_bp.route("/api/editor-agent/chat", methods=["POST", "OPTIONS"])
 @jwt_required(optional=True)
 def editor_chat():
@@ -292,10 +547,10 @@ def editor_chat():
                 "it is attached on every turn, including turns where the work is already finished. "
                 "If a tool has already carried out what the user asked, just say in one line what "
                 "changed and stop - do not hunt for empty space and do not propose coordinates. "
-                "ONLY if you still have to place a label or a highlight, take the coordinates from "
-                "THIS image: fx,fy as fractions (fx across 0..1, fy down 0..1) on a clearly EMPTY "
-                "spot, or fx1,fy1,fx2,fy2 for the box around the text to highlight. Never place "
-                "anything over existing text."
+                "To place a label, call place_text/place_note with the text alone - the app finds the "
+                "blank space itself, so do not read coordinates off this image for it. Use THIS image "
+                "only to locate text you have been asked to highlight or strike: fx1,fy1,fx2,fy2 as "
+                "fractions (across 0..1, down 0..1) around those exact words."
             )},
             {"type": "image_url", "image_url": {"url": screenshot}},
         ]})

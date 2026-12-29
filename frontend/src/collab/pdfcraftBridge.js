@@ -29,6 +29,8 @@
 const SETTLE_MS = 90; // let the editor process injected input before the next step
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
 
 export class PdfCraftBridge {
   constructor(iframe) { this.iframe = iframe; }
@@ -156,6 +158,23 @@ export class PdfCraftBridge {
     try { return (await this.request('ui.state'))?.active?.selected_comment ?? null; } catch { return null; }
   }
 
+  // The server-side text index for the PDF now open (see /api/editor-agent/index).
+  // Null until the host indexes a file; the document tools say so rather than
+  // pretending the document is empty.
+  setDocIndex(info) { this.docIndex = info || null; }
+
+  async docApi(path, body) {
+    const res = await fetch(`${API_BASE}/api/editor-agent/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((data && data.message) || `document service ${res.status}`);
+    return data;
+  }
+
   // Is a document actually open?
   async hasDocument() {
     try { const st = await this.request('ui.state'); return !!(st?.documents || []).length && !st?.home; } catch { return false; }
@@ -185,7 +204,7 @@ export class PdfCraftBridge {
   //     in ~0.5s instead of timing out at 8s.
   //  2. The reply is {base64, mime, width, height, pixels_per_point} - there is
   //     no data_url field - so even a successful capture was read as null.
-  async screenshotDataUrl(timeoutMs = 12000) {
+  async screenshotDataUrl(timeoutMs = 12000, shrink = true) {
     let pumping = true;
     // Harmless pointer moves: they force repaints without clicking anything.
     const pump = (async () => {
@@ -209,6 +228,7 @@ export class PdfCraftBridge {
       // slow to upload and expensive in vision tokens. Downscale to a JPEG the
       // model can still read. Fractions are relative, so coordinates are
       // unaffected by the resize.
+      if (!shrink) return url;
       return (await shrinkDataUrl(url, 1100, 0.72)) || url;
     } catch { return null; } finally {
       pumping = false;
@@ -234,6 +254,165 @@ export class PdfCraftBridge {
     const w = await this.windowDims();
     if (!w) return true;
     return sx >= 0 && sy >= 0 && sx <= w.width && sy <= w.height;
+  }
+
+  // `rect` is [x1, y1, x2, y2] as fractions of the page. The add_note/add_text
+  // SCHEMA advertises rect, so a well-behaved model sends it - but this used to
+  // read only position/fx/fy, so a correct rect was dropped and placement fell
+  // through to the 'open-space' default of [0.16, 0.42]: 42% down the page,
+  // straight into the body text. That is the "it placed it in the middle of the
+  // text" fault. Honour rect first, then explicit fx/fy, then a named position.
+  // Where is the page actually blank?
+  //
+  // Asking the model to "pick an empty spot" from the screenshot does not work:
+  // measured live, a sighted model handed a page with a blank lower half still
+  // answered fx:0.1, fy:0.1 - a round default, not a point read off the image -
+  // and the note landed across the document title. Vision is the wrong tool for
+  // a question the pixels answer exactly, so we answer it ourselves: render the
+  // view, find the tallest run of rows that carries no ink inside the page, and
+  // place there. The floating tool rail paints into the capture too, so rows it
+  // covers count as occupied and are skipped - clicks there would hit the rail.
+  //
+  // `want` is the point the model asked for, or null. We keep it when it is
+  // genuinely clear, so an explicit "top right corner" is still honoured.
+  // Returns {sx, sy, moved, reason} - or null when the view cannot be read, in
+  // which case the caller keeps its own placement rather than refusing to act.
+  async clearPlacement(page = 1, want = null) {
+    const read = async () => {
+      const win = await this.windowDims();
+      const r = await this.pageRect(page);
+      // The page is not the only thing on screen. The editor's side panels and
+      // tool rail sit OVER the window, and at 100% zoom a page is wider than
+      // the area showing it, so part of the page rect lies underneath them.
+      // Clicking a "blank" point there hits a panel, the composer never opens,
+      // and the agent reports a failure it cannot explain. active.viewport is
+      // the content rectangle; everything outside it is out of bounds.
+      const st = await this.request('ui.state').catch(() => null);
+      const vp = st?.active?.viewport;
+      const view = Array.isArray(vp) && vp.length >= 4
+        ? { x0: vp[0], y0: vp[1], x1: vp[2], y1: vp[3] }
+        : { x0: 0, y0: 0, x1: win?.width ?? 0, y1: win?.height ?? 0 };
+      return win && r && win.width && win.height ? { win, r, view } : null;
+    };
+    let v = await read();
+    if (!v) return { why: 'the editor did not report where the page is' };
+    // A page shown as a thumbnail has no room to write on, and a click lands on
+    // whatever is beneath it. Fit the width first, as a person would.
+    if (v.r.w < v.win.width * 0.45) {
+      try { await this.activateTool('view.zoom.fit_width'); } catch { /* keep the zoom we have */ }
+      await sleep(700);
+      v = (await read()) || v;
+    }
+    const { win, r, view } = v;
+    const url = await this.screenshotDataUrl(9000, false);
+    if (!url || typeof document === 'undefined') return { why: 'the page view could not be captured' };
+    let img;
+    try {
+      img = await new Promise((resolve, reject) => {
+        const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url;
+      });
+    } catch { return { why: 'the captured page view could not be read' }; }
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    if (!W || !H) return { why: 'the captured page view was empty' };
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return { why: 'this browser would not measure the page' };
+    ctx.drawImage(img, 0, 0);
+    const kx = W / win.width, ky = H / win.height;
+    const padX = r.w * 0.06, padY = r.h * 0.015;
+    const x0 = Math.max(0, Math.round((Math.max(r.x + padX, view.x0 + 4)) * kx));
+    const x1 = Math.min(W, Math.round((Math.min(r.x + r.w - padX, view.x1 - 4)) * kx));
+    const y0 = Math.max(0, Math.round((Math.max(r.y + padY, view.y0 + 4)) * ky));
+    const y1 = Math.min(H, Math.round((Math.min(r.y + r.h - padY, view.y1 - 10, win.height - 10)) * ky));
+    const bw = x1 - x0, bh = y1 - y0;
+    if (bw < 48 || bh < 32) return { why: 'too little of the page is on screen - scroll or zoom so the page is visible' };
+    let px;
+    try { px = ctx.getImageData(x0, y0, bw, bh).data; } catch { return { why: 'the page view could not be measured' }; }
+
+    // Occupancy has to be measured in TWO dimensions. A row-wise scan looks
+    // sufficient and is not: the floating tool rail paints a vertical stripe
+    // down the middle of the page, so every single row carries ink (measured
+    // live: a flat 33 dark samples per row, top to bottom) and no row is ever
+    // "clear". Grid the page into cells instead and find the largest clear
+    // rectangle, which steps around the rail rather than being defeated by it.
+    const CELL = 6;
+    const gw = Math.floor(bw / CELL), gh = Math.floor(bh / CELL);
+    if (gw < 4 || gh < 3) return { why: 'too little of the page is on screen to place anything' };
+    const clear = new Uint8Array(gw * gh);
+    for (let gy = 0; gy < gh; gy += 1) {
+      for (let gx = 0; gx < gw; gx += 1) {
+        let dark = 0;
+        for (let y = gy * CELL; y < (gy + 1) * CELL && dark < 2; y += 1) {
+          const row = y * bw;
+          for (let x = gx * CELL; x < (gx + 1) * CELL; x += 1) {
+            const i = (row + x) * 4;
+            if ((px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 < 215) { dark += 1; break; }
+          }
+        }
+        clear[gy * gw + gx] = dark < 2 ? 1 : 0;
+      }
+    }
+    const cellsClear = (gx, gy, cw, ch) => {
+      if (gx < 0 || gy < 0 || gx + cw > gw || gy + ch > gh) return false;
+      for (let y = gy; y < gy + ch; y += 1) {
+        for (let x = gx; x < gx + cw; x += 1) if (!clear[y * gw + x]) return false;
+      }
+      return true;
+    };
+    const minW = Math.max(3, Math.round(Math.min(110 * kx, bw * 0.3) / CELL));
+    const minH = Math.max(2, Math.round((24 * ky) / CELL));
+
+    // Keep the model's own point when it is genuinely in the clear.
+    if (want && typeof want.sx === 'number' && typeof want.sy === 'number') {
+      const gx = Math.round((want.sx * kx - x0) / CELL);
+      const gy = Math.round((want.sy * ky - y0) / CELL);
+      if (cellsClear(gx, gy - 1, minW, minH + 1)) {
+        return { sx: want.sx, sy: want.sy, moved: false, reason: 'the spot asked for is clear' };
+      }
+    }
+
+    // Largest all-clear rectangle (histogram sweep, one pass per grid row).
+    const heights = new Int32Array(gw);
+    const found = [];
+    for (let gy = 0; gy < gh; gy += 1) {
+      for (let gx = 0; gx < gw; gx += 1) heights[gx] = clear[gy * gw + gx] ? heights[gx] + 1 : 0;
+      const stack = [];
+      for (let gx = 0; gx <= gw; gx += 1) {
+        const hh = gx < gw ? heights[gx] : 0;
+        let from = gx;
+        while (stack.length && stack[stack.length - 1].h >= hh) {
+          const top = stack.pop();
+          const wide = gx - top.i;
+          if (top.h >= minH && wide >= minW) {
+            found.push({ area: top.h * wide, left: top.i, top: gy - top.h + 1 });
+          }
+          from = top.i;
+        }
+        stack.push({ i: from, h: hh });
+      }
+    }
+    if (!found.length) return { why: 'every part of the page now on screen is covered by text or an image' };
+    found.sort((a, b) => b.area - a.area);
+    // Several candidates, not one: the best rectangle can still refuse the
+    // composer (a page can be overlaid in ways the pixels do not show), and one
+    // refusal should not end the job.
+    const points = [];
+    for (const cand of found) {
+      const pt = {
+        sx: (x0 + (cand.left + 0.6) * CELL) / kx,
+        sy: (y0 + (cand.top + 0.9) * CELL) / ky,
+      };
+      if (points.some((q) => Math.abs(q.sx - pt.sx) < 24 && Math.abs(q.sy - pt.sy) < 24)) continue;
+      points.push(pt);
+      if (points.length >= 4) break;
+    }
+    return {
+      ...points[0],
+      alts: points.slice(1),
+      moved: true,
+      reason: 'moved to clear space so it does not cover the text',
+    };
   }
 
   // `rect` is [x1, y1, x2, y2] as fractions of the page. The add_note/add_text
@@ -374,16 +553,24 @@ export class PdfCraftBridge {
             return { ok: false, tool: tool.name, committed: false,
               error: 'that spot is off-screen at the current zoom — call set_zoom("fit_page") or scroll, then look again before placing' };
           }
+          // The pixels know where the page is blank; the model does not.
+          const spot = await this.clearPlacement(page, { sx: pt.sx, sy: pt.sy });
+          if (spot && typeof spot.sx === 'number') { pt.sx = spot.sx; pt.sy = spot.sy; pt.moved = spot.moved; pt.alts = spot.alts || []; }
           notify({ phase: 'editing', page, sx: pt.sx, sy: pt.sy });
           // Both add_text and add_note use the free-text composer — it's the one
           // verified-reliable flow (the sticky-note tool has a different,
           // inconsistent flow). Placed in the page margin, it does not cover text.
           const cmd = 'comment.freetext';
           await this.activateTool(cmd); await sleep(SETTLE_MS);
-          await this.move({ x: pt.sx, y: pt.sy }); await sleep(80);
-          await this.click({ x: pt.sx, y: pt.sy }); await sleep(250);
-          const opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
-          if (!opened) return { ok: false, tool: tool.name, error: 'the text composer did not open at that spot — try a different position', committed: false };
+          let opened = false;
+          for (const cand of [{ sx: pt.sx, sy: pt.sy }, ...(pt.alts || [])]) {
+            pt.sx = cand.sx; pt.sy = cand.sy;
+            await this.move({ x: pt.sx, y: pt.sy }); await sleep(80);
+            await this.click({ x: pt.sx, y: pt.sy }); await sleep(250);
+            opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
+            if (opened) break;
+          }
+          if (!opened) return { ok: false, tool: tool.name, error: 'the text composer would not open anywhere clear on this page — ask the user where to put it', committed: false };
           notify({ phase: 'typing', page, sx: pt.sx, sy: pt.sy });
           await this.typeText(text); await sleep(SETTLE_MS);
           let postErr = null;
@@ -400,7 +587,7 @@ export class PdfCraftBridge {
             tool: tool.name,
             committed: landed && rightPage,
             result: !landed ? `could not commit the ${what} (${postErr || 'Post not confirmed'})`
-              : rightPage ? `placed ${what} "${text.slice(0, 40)}" on page ${page}`
+              : rightPage ? `placed ${what} "${text.slice(0, 40)}" on page ${page}${pt.moved ? ' (in clear space, clear of the text)' : ''}`
                 : `the ${what} landed on page ${mark.page}, not page ${page} — scroll to the right page first`,
           };
         }
@@ -413,20 +600,37 @@ export class PdfCraftBridge {
           const text = String(params.text ?? '');
           const win = await this.windowDims();
           if (!win) return { ok: false, tool: tool.name, error: 'cannot read editor size' };
-          const sx = clamp01(params.fx) * win.width, sy = clamp01(params.fy) * win.height;
-          notify({ phase: 'editing', sx, sy });
+          const hasPt = typeof params.fx === 'number' && typeof params.fy === 'number';
+          const want = hasPt ? { sx: clamp01(params.fx) * win.width, sy: clamp01(params.fy) * win.height } : null;
+          const curPage = Number((await this.request('ui.state'))?.active?.page) || 1;
+          // Same correction as add_note: measure the blank space, do not guess it.
+          const spot = await this.clearPlacement(curPage, want);
+          const measured = spot && typeof spot.sx === 'number' ? spot : null;
+          const chosen = measured || want;
+          if (!chosen) {
+            return { ok: false, tool: tool.name, committed: false,
+              error: `could not place it: ${spot?.why || 'no clear space found'} — say where to put it.` };
+          }
+          const moved = !!(measured && measured.moved);
+          const tries = [chosen, ...((measured && measured.alts) || [])];
+          let sx = chosen.sx, sy = chosen.sy, opened = false;
           await this.key('Escape'); await sleep(150);
           await this.activateTool('comment.freetext'); await sleep(SETTLE_MS);
-          await this.move({ x: sx, y: sy }); await sleep(80);
-          await this.click({ x: sx, y: sy }); await sleep(250);
-          const opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
-          if (!opened) return { ok: false, tool: tool.name, committed: false, error: 'the text composer did not open there — point at a clear empty area of the page' };
+          for (const pt of tries) {
+            sx = pt.sx; sy = pt.sy;
+            notify({ phase: 'editing', sx, sy });
+            await this.move({ x: sx, y: sy }); await sleep(80);
+            await this.click({ x: sx, y: sy }); await sleep(250);
+            opened = !!(await this.request('ui.state'))?.active?.comment_composer_open;
+            if (opened) break;
+          }
+          if (!opened) return { ok: false, tool: tool.name, committed: false, error: 'the text composer would not open anywhere clear on this page — the page may be fully covered; ask the user where to put it' };
           notify({ phase: 'typing', sx, sy });
           await this.typeText(text); await sleep(SETTLE_MS);
           let postErr = null; try { await this.click({ label: 'Post' }); } catch (e) { postErr = String(e?.message || e); }
           await sleep(250);
           const landed = (await this.selectedComment()) !== null;
-          return { ok: landed, tool: tool.name, committed: landed, result: landed ? `placed "${text.slice(0, 40)}"` : `could not commit (${postErr || 'Post not confirmed'})` };
+          return { ok: landed, tool: tool.name, committed: landed, result: landed ? `placed "${text.slice(0, 40)}"${moved ? ' in clear space, clear of the text' : ''}` : `could not commit (${postErr || 'Post not confirmed'})` };
         }
         case 'highlight_area':
         case 'strike_area':
@@ -554,6 +758,109 @@ export class PdfCraftBridge {
         // Verified live against the real editor: open edit.replace, click the
         // "Find text" field, type, click "Replace with:", type, click
         // "Replace All", then confirm the document actually went dirty.
+        // --- whole-document text: what makes a 100-200 page PDF usable ------
+        // These never screenshot. A long document is read through its own text
+        // layer, server side, so the answer covers every page instead of the
+        // one that happens to be on screen.
+        case 'document_facts': {
+          const ix = this.docIndex;
+          if (!ix) return { ok: false, tool: tool.name, error: 'no PDF is indexed yet — ask the user to open one' };
+          return { ok: true, tool: tool.name, result: {
+            total_pages: ix.total_pages,
+            pages_without_text: ix.scanned_count || 0,
+            scanned_pages: (ix.scanned_pages || []).slice(0, 20),
+            needs_ocr: !!ix.needs_ocr,
+            note: ix.needs_ocr
+              ? 'most pages have no text layer — this is a scan, so offer ocr_document before searching'
+              : 'the document has a text layer; search_document and read_pages work on all pages',
+          } };
+        }
+        case 'search_document': {
+          const ix = this.docIndex;
+          if (!ix) return { ok: false, tool: tool.name, error: 'no PDF is indexed yet — ask the user to open one' };
+          const query = String(params.query ?? '').trim();
+          if (!query) return { ok: false, tool: tool.name, error: 'give the wording to search for' };
+          notify({ phase: 'reading' });
+          try {
+            const r = await this.docApi('doc', { doc_id: ix.doc_id, query });
+            return { ok: true, tool: tool.name, result: r.hits?.length
+              ? { pages_matched: r.pages_matched, of_pages: r.total_pages, hits: r.hits }
+              : { pages_matched: 0, of_pages: r.total_pages, note: `"${query}" does not appear anywhere in the document` } };
+          } catch (e) { return { ok: false, tool: tool.name, error: String(e.message || e) }; }
+        }
+        case 'read_pages': {
+          const ix = this.docIndex;
+          if (!ix) return { ok: false, tool: tool.name, error: 'no PDF is indexed yet — ask the user to open one' };
+          const from = Number(params.from) || 1;
+          const to = Number(params.to) || from;
+          notify({ phase: 'reading', page: from });
+          try {
+            const r = await this.docApi('doc', { doc_id: ix.doc_id, from, to });
+            return { ok: true, tool: tool.name, result: { total_pages: r.total_pages, pages: r.pages } };
+          } catch (e) { return { ok: false, tool: tool.name, error: String(e.message || e) }; }
+        }
+
+        // --- OCR: a scan carries no text, so nothing else can work on it -----
+        // The ocr.recognize_batch command is accepted and then ignored (it
+        // answers {ran:...} and fetches nothing - the same trap as file.open).
+        // The only working route is the editor's own Recognize Text panel, so
+        // open it and drive it: pick the scope, press the button, and follow
+        // the editor's progress rather than guessing that it worked.
+        case 'ocr_page':
+        case 'ocr_document': {
+          const whole = tool.name === 'ocr_document';
+          notify({ phase: 'working' });
+          await this.key('Escape'); await sleep(200);
+          await this.request('ui.command', { id: 'ocr.recognize' }).catch(() => {});
+          await sleep(1200);
+
+          // The models are ~12 MB and fetched on first use, so the button stays
+          // disabled for a moment on a cold editor. Wait for it rather than
+          // reporting a failure the user would only see as "nothing happened".
+          let go = null;
+          for (let i = 0; i < 30; i += 1) {
+            const ws = await this.widgets();
+            const bad = ws.find((x) => /couldn.t download the text recognition models/i.test(x.label || ''));
+            if (bad) {
+              return { ok: false, tool: tool.name, committed: false,
+                error: `text recognition is unavailable: ${(bad.value || bad.label || '').slice(0, 160)}` };
+            }
+            go = ws.find((x) => x.role === 'Button' && /^recognize text$/i.test(x.label || ''));
+            if (go && go.enabled) break;
+            await sleep(1500);
+          }
+          if (!go) return { ok: false, tool: tool.name, committed: false, error: 'the editor did not open its Recognize Text panel' };
+          if (!go.enabled) return { ok: false, tool: tool.name, committed: false, error: 'the text recognition models are still downloading — ask the user to try again shortly' };
+
+          const want = whole ? /all pages/i : /current page/i;
+          const scope = (await this.widgets()).find((x) => x.role === 'RadioButton' && want.test(x.label || ''));
+          if (scope) { await this.click({ id: scope.id }); await sleep(400); }
+          const press = (await this.widgets()).find((x) => x.role === 'Button' && /^recognize text$/i.test(x.label || ''));
+          if (!press) return { ok: false, tool: tool.name, committed: false, error: 'the Recognize Text button disappeared' };
+          await this.click({ id: press.id });
+
+          // Follow the editor's own progress, then report its own verdict.
+          let started = false;
+          for (let i = 0; i < (whole ? 240 : 60); i += 1) {
+            await sleep(2000);
+            const st = await this.request('ui.state').catch(() => null);
+            if (st?.progress) {
+              started = true;
+              notify({ phase: 'working', label: st.progress.label });
+              continue;
+            }
+            if (started) break;
+            if (i > 4) break;
+          }
+          const done = await this.request('ui.state').catch(() => null);
+          const verdict = done?.notice;
+          if (!started && !verdict) {
+            return { ok: false, tool: tool.name, committed: false, error: 'text recognition did not start' };
+          }
+          return { ok: true, tool: tool.name, committed: true,
+            result: `${verdict || 'text recognition finished'}. The document now has a text layer, but the copy indexed for search is the ORIGINAL — tell the user to save and reopen the file before searching it.` };
+        }
+
         case 'replace_text': {
           const find = String(params.find || '');
           const to = String(params.replace ?? '');

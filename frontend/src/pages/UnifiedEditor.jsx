@@ -6,6 +6,8 @@ import PdfCraftEditor from '../components/editor/PdfCraftEditor.jsx';
 import EditorAgentPanel from '../components/editor/EditorAgentPanel.jsx';
 import '../styles/unifiedEditor.css';
 
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
 // The LexAmplify unified editor: one workspace that switches between the Word
 // editor (WordCraft) and the PDF editor (LexAmplify PDF / PdfCraft), both running
 // as same-origin WASM iframes driven through their bridges. This is Phase 2 of
@@ -97,6 +99,7 @@ export default function UnifiedEditor() {
     migrateLegacyScratch(scratchDocId(user.id));
   }, [user]);
   const pdfObjectUrlRef = useRef(null);
+  const [pdfFile, setPdfFile] = useState(null);
 
   // Open a local PDF: hand the editor a blob: URL (same-origin, so the bridge's
   // file.open can fetch it). We keep the object URL to revoke on replacement.
@@ -107,7 +110,36 @@ export default function UnifiedEditor() {
     const url = URL.createObjectURL(file);
     pdfObjectUrlRef.current = url;
     setPdfUrl(url);
+    setPdfFile(file);
   }
+
+  // Read the PDF's text once, server side, so the assistant can answer
+  // questions about a 100- or 200-page document. Without this it can only see
+  // the page on screen, which is useless on anything long. Best-effort: a
+  // failure here costs the document tools, not the editor.
+  useEffect(() => {
+    const bridge = pdfBridge;
+    if (!bridge || !pdfFile) return undefined;
+    let dropped = false;
+    (async () => {
+      try {
+        const body = new FormData();
+        body.append('file', pdfFile, pdfFile.name || 'document.pdf');
+        const res = await fetch(`${API_BASE}/api/editor-agent/index`, { method: 'POST', credentials: 'include', body });
+        if (!res.ok) throw new Error(`index ${res.status}`);
+        const info = await res.json();
+        if (dropped) return;
+        bridge.setDocIndex(info);
+        // Hand the editor an http URL it can actually fetch. The blob: URL we
+        // created for the picker is rejected by the editor's ?file= parameter,
+        // so until this lands the document never opens at all.
+        if (info.file_url) setPdfUrl(`${API_BASE}${info.file_url}`);
+      } catch {
+        if (!dropped) bridge.setDocIndex(null);
+      }
+    })();
+    return () => { dropped = true; };
+  }, [pdfBridge, pdfFile]);
 
   return (
     <div className="ued">
