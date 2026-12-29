@@ -90,7 +90,7 @@ _SYSTEM = (
     "document_facts, then search_document to find the pages that matter, then read_pages to read "
     "them. Quote the page number with every answer. Stepping through screenshots is never the "
     "right way to read a document.\n"
-    "- SCANS: if document_facts says pages have no text layer, or read_pages returns 'no text "
+    "- A SEARCH THAT FINDS NOTHING is an answer, not a reason to search again. Never repeat a query that returned no hits. The result tells you which words DO appear and on which pages - follow that. For a question about WHERE something sits (the signature or execution block, an annexure, a schedule, the end of the deed), read the last pages and page 1 instead of searching: documents sign off with wording like 'IN WITNESS WHEREOF', not with the phrase the user used.\n- SCANS: if document_facts says pages have no text layer, or read_pages returns 'no text "
     "layer', the file is a scan. Nothing can search or change its words until it is recognised: "
     "say so and offer ocr_document. Never report a scanned page as blank.\n"
     "- ONE step at a time; wait for each observation. The place_*/highlight_* tools report `committed` "
@@ -260,7 +260,13 @@ def _client_tool_defs(raw):
 # count them so the assistant can offer OCR rather than claim the page is blank.
 _DOC_CACHE: "OrderedDict[str, dict]" = OrderedDict()
 _DOC_CACHE_MAX = 8
-_SCAN_CHARS = 24  # below this a page carries no usable text layer
+_SCAN_CHARS = 24
+# Words too common to be worth reporting back when a literal search misses.
+_SEARCH_STOPWORDS = {
+    "the", "this", "that", "with", "from", "have", "has", "been", "which", "what",
+    "where", "when", "does", "page", "pages", "document", "about", "there", "their",
+    "shall", "into", "under", "upon", "such", "said", "they", "them", "then", "than",
+}  # below this a page carries no usable text layer
 _DOC_KEEP = 40                     # documents kept on disk before the oldest go
 _DOC_BYTES = 400 * 1024 * 1024     # and a hard ceiling on what the cache may use
 
@@ -466,10 +472,40 @@ def editor_doc():
             })
             if len(hits) >= 40:
                 break
+        if hits:
+            return jsonify({
+                "query": query, "total_pages": len(pages),
+                "pages_matched": len(hits), "hits": hits, "note": None,
+            })
+
+        # A literal miss used to come back as a bare "no page contains that
+        # wording", and the assistant's only idea was to run the same search
+        # again until the repeat guard stopped it ("which page has the
+        # signature block?" - the deed says IN WITNESS WHEREOF). Do the work
+        # here instead: say which of the words DO appear and where, so the next
+        # step is obvious, and point structural questions at the ends of the
+        # document, which is where a person would look.
+        words = [w for w in re.findall(r"[A-Za-z]{4,}", query) if w.lower() not in _SEARCH_STOPWORDS]
+        per_word = {}
+        for w in words[:6]:
+            wl = w.lower()
+            found = [i + 1 for i, text in enumerate(pages) if wl in text.lower()]
+            if found:
+                per_word[w] = found[:12]
         return jsonify({
-            "query": query, "total_pages": len(pages),
-            "pages_matched": len(hits), "hits": hits,
-            "note": "no page contains that wording" if not hits else None,
+            "query": query, "total_pages": len(pages), "pages_matched": 0, "hits": [],
+            "note": ("Those exact words are not in the document. Do NOT run this same "
+                     "search again - it will return nothing a second time."),
+            "words_that_do_appear": per_word,
+            "next_step": (
+                "Search one of the words above on its own, or read the pages where it "
+                "appears. For a question about where something SITS in the document - a "
+                "signature block, execution page, annexure, schedule or the end - read "
+                "the last pages (and page 1 for the parties) instead of searching: "
+                "a deed signs off with wording like 'IN WITNESS WHEREOF', not with the "
+                "phrase you looked for."
+            ),
+            "last_pages": list(range(max(1, len(pages) - 2), len(pages) + 1)),
         })
 
     try:

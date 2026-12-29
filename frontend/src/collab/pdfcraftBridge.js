@@ -793,9 +793,21 @@ export class PdfCraftBridge {
           notify({ phase: 'reading' });
           try {
             const r = await this.docApi('doc', { doc_id: ix.doc_id, query });
-            return { ok: true, tool: tool.name, result: r.hits?.length
-              ? { pages_matched: r.pages_matched, of_pages: r.total_pages, hits: r.hits }
-              : { pages_matched: 0, of_pages: r.total_pages, note: `"${query}" does not appear anywhere in the document` } };
+            if (r.hits?.length) {
+              return { ok: true, tool: tool.name,
+                result: { pages_matched: r.pages_matched, of_pages: r.total_pages, hits: r.hits } };
+            }
+            // Pass the whole miss payload through. The server now says which of
+            // the words DO appear, where, and what to do next; dropping that was
+            // why a missed search got retried until the repeat guard fired.
+            return { ok: true, tool: tool.name, result: {
+              pages_matched: 0,
+              of_pages: r.total_pages,
+              note: r.note || `"${query}" does not appear anywhere in the document`,
+              words_that_do_appear: r.words_that_do_appear || {},
+              next_step: r.next_step,
+              last_pages: r.last_pages,
+            } };
           } catch (e) { return { ok: false, tool: tool.name, error: String(e.message || e) }; }
         }
         case 'read_pages': {
