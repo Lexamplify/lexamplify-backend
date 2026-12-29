@@ -115,13 +115,23 @@ export const EDITOR_TOOLS = [
     name: 'add_text',
     description: 'Add a text label on `page`. Omit `position` to drop it in open-space (an empty area that reliably accepts a box) so it does not cover the body text. Positions: open-space (default), top-margin, below-content, top-left/center/right, left/center/right; or fx,fy (0..1). You cannot see the page, so prefer the default unless the user says where.',
     destructive: true,
-    params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?' },
+    params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?', rect: 'number[]?' },
   },
   {
     name: 'add_note',
     description: 'Add a review note/label on `page` (same reliable flow and positioning as add_text).',
     destructive: true,
-    params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?' },
+    params: { page: 'number', text: 'string', position: 'string?', fx: 'number?', fy: 'number?', rect: 'number[]?' },
+  },
+  {
+    // The PDF surface had no way to change text that is ALREADY in the document,
+    // so "change X to Y" could only ever be answered with a sticky label. This
+    // drives the editor's own Find/Replace, needs no screenshot, and reaches
+    // every page - not just the one on screen.
+    name: 'replace_text',
+    description: 'Change wording that is ALREADY in the PDF: rename a party, correct a date, fix a typo. Replaces every occurrence in the WHOLE document, not just the visible page, and needs no screenshot — use it for any "change X to Y" request instead of adding a label. Matches the text exactly, so give the spelling as it appears in the document.',
+    destructive: true,
+    params: { find: 'string', replace: 'string' },
   },
   {
     name: 'highlight_region',
