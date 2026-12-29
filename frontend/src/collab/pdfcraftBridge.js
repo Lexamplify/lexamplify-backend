@@ -278,13 +278,20 @@ export class PdfCraftBridge {
     return list.find((x) => labelRe.test(String(x.label || '')) && (!roleRe || roleRe.test(String(x.role || '')))) || null;
   }
 
+  // ONLY the outcome toast counts. The Find row carries its own live indicator
+  // labelled plainly "No matches" while you type, and that is NOT the result of
+  // a replace - reading it made a successful Replace All report "no occurrence
+  // of X, so nothing changed" while the document had in fact been changed. The
+  // toast always names the count or says "No matches to replace".
+  static TOAST = /^(Replaced\s+\d+\s+on\s+\d+\s+pages?|No matches to replace)\.?$/i;
+
   // The editor's outcome toasts ("Replaced 2 on 1 page", "No matches to replace")
   // linger, and a second replace in the same session would read the FIRST one
   // back - reporting 200 replacements when it had made 50. Snapshot the ids on
   // screen before acting, then accept only a status that was not already there.
   async statusWidgets() {
     return (await this.widgets())
-      .filter((x) => /^Status$/i.test(String(x.role || '')) || /^Replaced \d+|no match/i.test(String(x.label || '')))
+      .filter((x) => /^Status$/i.test(String(x.role || '')) || PdfCraftBridge.TOAST.test(String(x.label || '')))
       .map((x) => ({ id: String(x.id), label: String(x.label || '') }));
   }
 
@@ -609,7 +616,12 @@ export class PdfCraftBridge {
           }
           // Remember which outcome toasts are already showing, so a leftover from
           // an earlier replace cannot be mistaken for this one's result.
-          const priorStatus = new Set((await this.statusWidgets()).map((x) => x.id));
+          // id -> label, NOT a set of ids. The editor reuses one status widget and only
+          // swaps its text, so an id that was already there is not evidence of a stale
+          // toast - matching on the id alone threw the real verdict away and left the
+          // model with 'confirm on the page', which sent it hunting for somewhere to
+          // put a label. A toast counts when its TEXT is new for that widget.
+          const priorStatus = new Map((await this.statusWidgets()).map((x) => [x.id, x.label]));
           await this.clickWidget(btn);
           // The editor announces the outcome itself in a Status widget -
           // "Replaced 2 on 1 page" or "No matches to replace". That is the
@@ -622,7 +634,7 @@ export class PdfCraftBridge {
           for (let i = 0; i < 40 && !verdict; i += 1) {
             await sleep(300);
             const fresh = (await this.statusWidgets())
-              .filter((x) => !priorStatus.has(x.id) && /replaced|no match/i.test(x.label));
+              .filter((x) => PdfCraftBridge.TOAST.test(x.label) && priorStatus.get(x.id) !== x.label);
             if (fresh.length) verdict = fresh[0].label;
           }
           const nowDirty = !!(await this.request('ui.state'))?.documents?.[0]?.dirty;

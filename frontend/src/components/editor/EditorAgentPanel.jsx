@@ -152,6 +152,12 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
   const [approval, setApproval] = useState(null); // { name, args, resolve }
   const historyRef = useRef([]);
   const lastUserRef = useRef('');
+  // Which document the conversation so far was built against. The panel used to
+  // keep its history forever, so after a different PDF was opened the model still
+  // saw "Replace Spectrum with LexAmplify - done" from the previous document and
+  // answered "the text has been changed" WITHOUT calling any tool. The new
+  // document still said Spectrum. History belongs to one document.
+  const docKeyRef = useRef(null);
 
   // Called by the bridge as it drives the editor: surface the phase and light a
   // "glow" over the editor canvas at the action's on-screen point (advanced mode).
@@ -216,9 +222,25 @@ export default function EditorAgentPanel({ bridge, surface = 'pdf' }) {
     return { role: 'tool', tool_call_id: tc.id, content: JSON.stringify(obs).slice(0, 4000) };
   }
 
+  // Identify the open document from the editor itself, so this holds however it
+  // was opened - the file picker, a reload, or the bridge.
+  async function currentDocKey() {
+    try {
+      const st = await bridge?.request?.('ui.state');
+      const a = st?.active || {};
+      return String(a.path || a.name || a.title || (st?.home ? 'home' : '')) || null;
+    } catch { return null; }
+  }
+
   async function run(userText) {
     if (!userText.trim() || busy) return;
     setBusy(true);
+    const key = await currentDocKey();
+    if (key && docKeyRef.current && key !== docKeyRef.current) {
+      historyRef.current = [];
+      pushView({ kind: 'note', text: 'New document opened - starting a fresh conversation.' });
+    }
+    if (key) docKeyRef.current = key;
     pushView({ kind: 'user', text: userText });
     lastUserRef.current = userText;
     historyRef.current.push({ role: 'user', content: userText });

@@ -217,8 +217,30 @@ export const EDITOR_TOOLS = [
 
 export const DESTRUCTIVE = new Set(EDITOR_TOOLS.filter((t) => t.destructive).map((t) => t.name));
 
+// The model sometimes emits a shortened name ("highlight" for highlight_region).
+// Rejecting that as "Unknown tool" wastes the user's turn over a synonym, so the
+// obvious ones resolve to the tool they plainly mean.
+const ALIASES = {
+  highlight: 'highlight_region',
+  strike: 'strike_region',
+  strikethrough: 'strike_region',
+  redact: 'redact_region',
+  note: 'add_note',
+  label: 'add_note',
+  text: 'add_text',
+  find_replace: 'replace_text',
+  replace: 'replace_text',
+  goto_page: 'go_to_page',
+  page: 'go_to_page',
+  zoom: 'set_zoom',
+  save: 'save_document',
+};
+
 export function toolByName(name) {
-  return EDITOR_TOOLS.find((t) => t.name === name) || null;
+  const n = String(name || '');
+  return EDITOR_TOOLS.find((t) => t.name === n)
+    || EDITOR_TOOLS.find((t) => t.name === ALIASES[n.toLowerCase()])
+    || null;
 }
 
 export function toolDefs() {

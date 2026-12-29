@@ -91,6 +91,18 @@ _SYSTEM = (
     "- To CHANGE wording that is already in the PDF (rename a party, correct a date, fix a typo), use "
     "replace_text(find, replace). It drives the editor's own Find/Replace and needs no image. Reach "
     "for it before you ever consider adding a label.\n"
+    "- NEVER report a change as done unless a tool in THIS turn just reported it. Earlier turns "
+    "in the conversation are NOT evidence: the document may have been reopened, reverted or "
+    "swapped since, so the wording you changed before can be back. If the user asks for a change "
+    "you believe you already made, call the tool again - it costs nothing when there is nothing "
+    "to replace, and claiming an edit you did not make is the worst thing you can do here.\n"
+    "- When an edit SUCCEEDS, say what changed in one short line and stop. Do not go looking "
+    "for empty space, do not propose coordinates, and do not offer to add a label the user "
+    "never asked for. The job is done.\n"
+    "- If replace_text reports that it found no occurrence, do NOT place a label instead. A sticky "
+    "label is not a substitute for an edit the user asked for: it leaves the wrong wording in place "
+    "AND clutters the page. Say the text was not found, quote what you searched for, and ask the "
+    "user for the exact spelling as it appears in the document.\n"
     "- Many commands open a DIALOG that needs real input (watermark text, a password, crop values). "
     "run_command reports `dialog_open` and the buttons. When that happens, do NOT claim the job is "
     "done: tell the user the dialog is open and what it needs, or drive it with click_widget / "
@@ -217,9 +229,14 @@ def editor_chat():
     elif has_image:
         convo.append({"role": "user", "content": [
             {"type": "text", "text": (
-                "Current editor view. Decide from THIS image: for placing a label pick a clearly "
-                "EMPTY spot (give fx,fy as fractions of this image, fx across 0..1, fy down 0..1); "
-                "for highlighting give the text's box fx1,fy1,fx2,fy2. Do not place over text."
+                "Current editor view, for reference. This is context, NOT a request to annotate: "
+                "it is attached on every turn, including turns where the work is already finished. "
+                "If a tool has already carried out what the user asked, just say in one line what "
+                "changed and stop - do not hunt for empty space and do not propose coordinates. "
+                "ONLY if you still have to place a label or a highlight, take the coordinates from "
+                "THIS image: fx,fy as fractions (fx across 0..1, fy down 0..1) on a clearly EMPTY "
+                "spot, or fx1,fy1,fx2,fy2 for the box around the text to highlight. Never place "
+                "anything over existing text."
             )},
             {"type": "image_url", "image_url": {"url": screenshot}},
         ]})
