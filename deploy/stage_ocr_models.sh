@@ -26,7 +26,9 @@ RECOGNITION_SHA="86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c
 mkdir -p "$DEST"
 
 stage() {
-  local name="$1" want="$2" path="$DEST/$name"
+  local name="$1"
+  local want="$2"
+  local path="$DEST/$name"
   if [ -f "$path" ] && [ "$(sha256sum "$path" | cut -d' ' -f1)" = "$want" ]; then
     echo "ok (unchanged): $name"
     return 0
