@@ -18,7 +18,7 @@ function csrf() {
   return m ? decodeURIComponent(m[1]) : '';
 }
 
-const TABS = ['Profile', 'Chambers', 'Team', 'AI usage', 'Billing', 'Notifications', 'Contract checklist', 'Integrations', 'Security', 'Appearance'];
+const TABS = ['Profile', 'Chambers', 'Team', 'Court holidays', 'AI usage', 'Billing', 'Notifications', 'Contract checklist', 'Integrations', 'Security', 'Appearance'];
 
 function Row({ label, hint, children }) {
   return (
@@ -242,6 +242,8 @@ export default function Settings() {
         </>)}
 
         {tab === 'Team' && <TeamSection />}
+
+        {tab === 'Court holidays' && <CourtHolidaysSection />}
 
         {tab === 'AI usage' && <UsageSection />}
 
@@ -472,6 +474,184 @@ function BillingSection({ user }) {
  * (editable by Senior Advocates). Both feed the Contract Analyzer's
  * missing_protections output on every scan.
  */
+/** Court holidays for the firm.
+ *
+ * The practice module already warns when a hearing lands on a court holiday
+ * (holiday_warnings in routes/lpms_common.py reads lpms_events where
+ * kind='holiday'), and the daily cause list shows one. But the only writers
+ * were POST /events and POST /events/holidays/fixed, which nothing called - so
+ * no holiday could ever be entered and in practice only the weekend check could
+ * fire. This is that missing front door.
+ *
+ * Adding and removing holidays is Senior Advocate only on the server
+ * (perm add_holidays). Rather than guess at the role here, the server's own
+ * refusal is shown, which says exactly who may do it.
+ */
+function CourtHolidaysSection() {
+  const thisYear = new Date().getFullYear();
+  const [year, setYear] = useState(thisYear);
+  const [items, setItems] = useState(null); // null = loading
+  const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState({ start_date: '', title: '' });
+
+  const load = useCallback(async (y) => {
+    setItems(null); setErr('');
+    try {
+      // There is no events listing endpoint; the unified calendar feed carries
+      // them, so holidays are read from there and filtered by kind.
+      const r = await fetch(`${API_BASE}/api/practice/calendar?from=${y}-01-01&to=${y}-12-31`, { credentials: 'include' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || d.error || 'Could not load the calendar.');
+      const seen = new Set();
+      const hol = (d.items || [])
+        .filter((i) => i.type === 'holiday')
+        // A multi-day event is repeated once per day by the feed; one row each.
+        .filter((i) => (seen.has(i.id) ? false : seen.add(i.id)))
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      setItems(hol);
+    } catch (e) {
+      setErr(e.message);
+      setItems([]);
+    }
+  }, []);
+
+  useEffect(() => { load(year); }, [year, load]);
+
+  const post = async (path, body) => {
+    const r = await fetch(`${API_BASE}/api/practice${path}`, {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.message || d.error || 'That did not work.');
+    return d;
+  };
+
+  const addFixed = async () => {
+    setBusy(true); setErr(''); setOk('');
+    try {
+      const d = await post('/events/holidays/fixed', { year });
+      setOk(d.added
+        ? `Added ${d.added} national holiday${d.added === 1 ? '' : 's'} for ${year}.`
+        : `The national holidays for ${year} were already on the calendar.`);
+      await load(year);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const addOne = async () => {
+    if (!draft.start_date || !draft.title.trim()) {
+      setErr('Give the holiday a date and a name.');
+      return;
+    }
+    setBusy(true); setErr(''); setOk('');
+    try {
+      await post('/events', { kind: 'holiday', title: draft.title.trim(), start_date: draft.start_date });
+      setDraft({ start_date: '', title: '' });
+      setOk('Holiday added.');
+      await load(year);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const remove = async (id, title) => {
+    setBusy(true); setErr(''); setOk('');
+    try {
+      const r = await fetch(`${API_BASE}/api/practice/events/${id}`, {
+        method: 'DELETE', credentials: 'include',
+        headers: { 'X-CSRF-TOKEN': csrf() },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || d.error || 'Could not remove it.');
+      setOk(`Removed ${title}.`);
+      await load(year);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <>
+      <div className="lx-card lx-card--pad">
+        <h3 style={{ margin: '0 0 6px', fontFamily: 'var(--font-serif)', fontSize: 19 }}>Court holidays</h3>
+        <p className="lx-muted" style={{ margin: '0 0 18px', fontSize: 14, lineHeight: 1.6, maxWidth: '62ch' }}>
+          Hearing dates are checked against this list. Until a holiday is entered here the
+          only warning the practice module can give is for a Saturday or Sunday, so a date
+          fixed on a gazetted holiday passes without comment.
+        </p>
+
+        {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
+        {ok && <div style={{ marginBottom: 12, color: 'var(--accent-success)', fontSize: 13 }}>{ok}</div>}
+
+        <div className="lx-row" style={{ gap: 14, alignItems: 'flex-end' }}>
+          <div style={{ width: 140 }}>
+            <label className="lbl">Year</label>
+            <select className="inp" value={year} onChange={(e) => setYear(Number(e.target.value))}>
+              {[thisYear - 1, thisYear, thisYear + 1].map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+          <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={addFixed} disabled={busy}>
+            Add the fixed national holidays
+          </button>
+        </div>
+        <p className="lx-muted" style={{ fontSize: 12.5, marginTop: 8 }}>
+          Republic Day, Dr. Ambedkar Jayanti, Independence Day, Gandhi Jayanti and Christmas Day.
+          Everything else — Holi, Diwali, Eid, and your High Court&rsquo;s own vacation — moves
+          each year and has to be entered below.
+        </p>
+      </div>
+
+      <div className="lx-card lx-card--pad" style={{ marginTop: 18 }}>
+        <h4 style={{ margin: '0 0 14px', fontSize: 13, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--muted)' }}>
+          Add a holiday
+        </h4>
+        <div className="lx-row" style={{ gap: 14, alignItems: 'flex-end' }}>
+          <div style={{ width: 180 }}>
+            <label className="lbl">Date</label>
+            <input className="inp" type="date" value={draft.start_date}
+              min={`${year}-01-01`} max={`${year}-12-31`}
+              onChange={(e) => setDraft((s2) => ({ ...s2, start_date: e.target.value }))} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <label className="lbl">Name</label>
+            <input className="inp" value={draft.title} placeholder="Diwali, Court vacation…"
+              onChange={(e) => setDraft((s2) => ({ ...s2, title: e.target.value }))} />
+          </div>
+          <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={addOne} disabled={busy}>Add</button>
+        </div>
+      </div>
+
+      <div className="lx-card lx-card--pad" style={{ marginTop: 18 }}>
+        <h4 style={{ margin: '0 0 14px', fontSize: 13, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--muted)' }}>
+          On the calendar for {year}
+        </h4>
+        {items === null ? (
+          <div className="lx-empty"><p>Loading…</p></div>
+        ) : items.length === 0 ? (
+          <div className="lx-empty">
+            <p>No court holidays entered for {year}.</p>
+          </div>
+        ) : (
+          <div className="lx-list">
+            {items.map((h) => (
+              <div className="lx-item" key={h.id}>
+                <div style={{ width: 104, flexShrink: 0, fontFamily: 'var(--font-serif)', fontWeight: 600, fontSize: 14, color: 'var(--ink)' }}>
+                  {new Date(`${h.date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
+                </div>
+                <div className="lx-item__body">
+                  <div className="lx-item__title" style={{ fontSize: 15 }}>{h.title}</div>
+                </div>
+                <button className="lx-btn lx-btn--ghost lx-btn--sm" disabled={busy}
+                  onClick={() => remove(h.id, h.title)}>Remove</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+
 function ContractChecklistSection() {
   const [general, setGeneral] = useState(null);  // null = loading
   const [master, setMaster] = useState('');
