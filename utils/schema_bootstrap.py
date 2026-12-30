@@ -116,13 +116,16 @@ def bootstrap_core_schema(conn, *, backfill_public_vault_rows=None):
     # + validity_status + ratio_headnote to case_vault if not present.
     # validity_status (Firm Library "is this still good law" flag) was
     # historically added ONLY by the create_app() DATABASE BUILDER and missed
-    # by init_db() — the exact drift this unified function exists to end. A
-    # literal string DEFAULT 'Green' is allowed on ALTER and backfills every
-    # existing row to the baseline verify_citation_status() assumption
-    # (unverified case law is presumed good law until a scrape says otherwise).
+    # by init_db() — the exact drift this unified function exists to end. The old
+    # default 'Green' backfilled every existing row - and every row added
+    # since - as good law without any check ever running. Presuming good law is
+    # the wrong default for an authority an advocate may cite: a wrongly-green
+    # overruled judgment is paid for in open court, while 'Unknown' costs one
+    # lookup. Rows written before 2026-12-30 still hold the presumed 'Green',
+    # and none of those values came from a real check.
     for _col, _type in (('folder_id', 'INTEGER'), ('smart_title', 'TEXT'), ('tags', 'TEXT'),
                         ('file_blob', 'BLOB'), ('file_format', 'TEXT'),
-                        ('validity_status', "TEXT DEFAULT 'Green'"), ('ratio_headnote', 'TEXT')):
+                        ('validity_status', "TEXT DEFAULT 'Unknown'"), ('ratio_headnote', 'TEXT')):
         try:
             c.execute(f'ALTER TABLE case_vault ADD COLUMN {_col} {_type}')
         except Exception:

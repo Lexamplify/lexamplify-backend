@@ -81,11 +81,22 @@ def verify_status(doc_id):
             return jsonify({"error": True, "message": "Document not found."}), 404
 
         citation_string = row["title"] or row["case_id"] or ""
+        # verify_citation_status no longer invents a verdict; it reports
+        # "Unknown" because no citator is wired up. Persisting that is the
+        # point - it replaces a hash-derived "Green"/"Red" an advocate could
+        # have relied on in court.
         status = verify_citation_status(citation_string)
 
         conn.execute("UPDATE case_vault SET validity_status = ? WHERE id = ? AND user_id = ?", (status, doc_id, _uid()))
         conn.commit()
-        return jsonify({"id": doc_id, "validity_status": status}), 200
+        return jsonify({
+            "id": doc_id,
+            "validity_status": status,
+            "good_law_checked": False,
+            "message": "Subsequent history is not available in LexAmplify yet, so whether this "
+                       "authority is still good law has not been checked. Confirm it on SCC "
+                       "Online, Manupatra or India Kanoon before relying on it.",
+        }), 200
     except Exception as e:
         print(f"[verify_status] {e}")
         return jsonify({"error": True, "message": "The check could not be completed. Please try again.", "code": "INTERNAL_ERROR"}), 500

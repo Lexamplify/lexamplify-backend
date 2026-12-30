@@ -135,6 +135,8 @@ def _ddg_lookup(cite: str) -> list[dict[str, str]]:
                     "source": "DuckDuckGo",
                 })
     except Exception as e:
+        # Signal the failure instead of returning it as data: a search that
+        # errored is not a search that found nothing.
         return [{"error": str(e)[:160]}]
     return hits
 
@@ -146,6 +148,11 @@ def verify_citation(cite: str) -> dict[str, Any]:
     kanoon_hits = _kanoon_lookup(cite)
     ddg_hits = _ddg_lookup(cite)
 
+    # A lookup that errored is not evidence about the citation. Separate the
+    # two before judging anything.
+    ddg_failed = any("error" in h for h in ddg_hits)
+    ddg_hits = [h for h in ddg_hits if "error" not in h]
+
     kanoon_match = next((h for h in kanoon_hits if _title_matches(parties, h.get("title", ""))), None)
     web_match = next((h for h in ddg_hits if _title_matches(parties, h.get("title", "") + " " + h.get("snippet", ""))), None)
 
@@ -154,7 +161,14 @@ def verify_citation(cite: str) -> dict[str, Any]:
     elif kanoon_match or web_match:
         verdict = "PARTIAL"
     elif not kanoon_hits and not ddg_hits:
-        verdict = "NOT_FOUND"
+        # Nothing came back from EITHER source. We cannot tell a blocked or
+        # broken lookup apart from a citation that genuinely does not exist,
+        # and the two call for opposite responses from an advocate, so we say
+        # so rather than guess. The old code called this NOT_FOUND, which the
+        # module documented as "very likely hallucinated" - an inference drawn
+        # from our own outage and shown to someone who is personally
+        # answerable to the court for the cite.
+        verdict = "COULD_NOT_CHECK"
     else:
         verdict = "UNVERIFIED"
 
@@ -170,7 +184,15 @@ def verify_citation(cite: str) -> dict[str, Any]:
         "kanoon_match": bool(kanoon_match),
         "web_match": bool(web_match),
         "kanoon_hits": kanoon_hits[:3],
-        "ddg_hits": [h for h in ddg_hits if "error" not in h][:3],
+        "ddg_hits": ddg_hits[:3],
+        # What was actually compared. Only the party names are matched - the
+        # year, volume, reporter and page are stripped before comparison
+        # (_party_tokens), so a real case carrying an invented reporter cite
+        # still reads as VERIFIED. Callers and the UI must not present this
+        # as a full citation check.
+        "checked": "parties_only",
+        "reporter_verified": False,
+        "lookup_failed": bool(ddg_failed or not kanoon_hits),
     }
 
 
