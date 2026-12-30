@@ -225,21 +225,26 @@ def create_hearing():
            {"h": hid, "i": n, "l": str(label)[:400], "s": C.OPEN}, commit=True)
 
     hearing = _own(hid, uid)
-    _advance(hearing, uid, stop_at_advocate=True)
+    # defer=1 means the client will drive the court's turns over the SSE
+    # stream, so they appear one at a time instead of arriving in a lump.
+    if not data.get("defer"):
+        _advance(hearing, uid, stop_at_advocate=True)
     return jsonify(_state(hid, uid)), 201
 
 
 # ──────────────────────────────────────────────────────────────────
 # Running the hearing
 # ──────────────────────────────────────────────────────────────────
-def _advance(hearing: dict, uid: Optional[int], stop_at_advocate: bool = True,
-             max_turns: int = 6, emit=None) -> list[dict]:
-    """Let the court speak until it is your turn again.
+def _advance_events(hearing: dict, uid: Optional[int], stop_at_advocate: bool = True,
+                    max_turns: int = 6):
+    """The advance loop as a generator, so a turn reaches the browser the
+    moment it is spoken rather than when the whole exchange is over.
 
-    `max_turns` is a stop, not a target: the court master decides, and the loop
-    exists only so the UI gets a complete exchange in one response.
+    The first cut of the SSE route collected every event into a list and
+    yielded the list at the end, which is not streaming - it is a slow
+    response wearing streaming's clothes, and it is exactly the kind of
+    fake progress this rebuild set out to remove.
     """
-    produced = []
     hid = hearing["id"]
     for _ in range(max_turns):
         hearing = _own(hid, uid) or hearing
@@ -249,17 +254,14 @@ def _advance(hearing: dict, uid: Optional[int], stop_at_advocate: bool = True,
         if decision.get("advance_phase") and phase != hearing.get("phase"):
             _set_phase(hid, phase)
             hearing["phase"] = phase
-            if emit:
-                emit({"type": "phase", "phase": phase, "label": C.phase_spec(phase)["label"]})
+            yield {"type": "phase", "phase": phase, "label": C.phase_spec(phase)["label"]}
         if role is None:
             break
         if role == C.ADVOCATE and stop_at_advocate:
-            if emit:
-                emit({"type": "your_turn", "reason": decision.get("reason"),
-                      "issue_id": decision.get("issue_id")})
+            yield {"type": "your_turn", "reason": decision.get("reason"),
+                   "issue_id": decision.get("issue_id")}
             break
-        if emit:
-            emit({"type": "speaking", "role": role, "reason": decision.get("reason")})
+        yield {"type": "speaking", "role": role, "reason": decision.get("reason")}
         try:
             said = C.speak(role, phase, hearing, turns, issues,
                            hearing.get("case_record") or {}, user_id=uid)
@@ -268,18 +270,26 @@ def _advance(hearing: dict, uid: Optional[int], stop_at_advocate: bool = True,
             quota = "insufficient_quota" in detail or "credit_balance_exhausted" in detail
             current_app.logger.error("courtroom: %s turn failed (%s)%s: %s", role,
                                      type(e).__name__, " [AI CREDITS EXHAUSTED]" if quota else "", detail)
-            if emit:
-                emit({"type": "error", "code": "AI_UNAVAILABLE" if quota else "TURN_FAILED"})
+            yield {"type": "error", "code": "AI_UNAVAILABLE" if quota else "TURN_FAILED"}
             break
         if decision.get("issue_id") and not said.get("issue_id"):
             said["issue_id"] = decision["issue_id"]
         turn = _append_turn(hearing, role, phase, said)
-        produced.append(turn)
         for ch in C.apply_turn_to_ledger(turn, _issues(hid)):
             _save_issue(ch)
-        if emit:
-            emit({"type": "turn", "turn": turn})
-    return produced
+        yield {"type": "turn", "turn": turn}
+
+
+def _advance(hearing: dict, uid: Optional[int], stop_at_advocate: bool = True,
+             max_turns: int = 6) -> list[dict]:
+    """Let the court speak until it is your turn again, returning the turns.
+
+    `max_turns` is a stop, not a target: the court master decides, and the
+    loop exists only so a non-streaming client gets a complete exchange in
+    one response.
+    """
+    return [e["turn"] for e in _advance_events(hearing, uid, stop_at_advocate, max_turns)
+            if e.get("type") == "turn"]
 
 
 @courtroom_bp.route("/api/courtroom/hearings/<hid>/turns", methods=["POST"])
@@ -326,7 +336,8 @@ def speak_turn(hid):
             "expects_answer": False, "issue_id": None, "simulated": True,
         })
 
-    _advance(_own(hid, uid), uid, stop_at_advocate=True)
+    if not data.get("defer_court"):
+        _advance(_own(hid, uid), uid, stop_at_advocate=True)
     return jsonify(_state(hid, uid))
 
 
@@ -342,14 +353,14 @@ def stream(hid):
         return jsonify({"error": True, "message": "No such hearing."}), 404
 
     def gen():
-        buf: list[str] = []
-
-        def emit(ev):
-            buf.append("data: " + json.dumps(ev) + "\n\n")
-
-        _advance(hearing, uid, stop_at_advocate=True, emit=emit)
-        for chunk in buf:
-            yield chunk
+        # text/event-stream, one event per frame, flushed as produced.
+        yield ": open\n\n"
+        try:
+            for ev in _advance_events(hearing, uid, stop_at_advocate=True):
+                yield "data: " + json.dumps(ev) + "\n\n"
+        except Exception as e:  # noqa: BLE001
+            current_app.logger.error("courtroom: stream failed: %s", str(e)[:200])
+            yield "data: " + json.dumps({"type": "error", "code": "STREAM_FAILED"}) + "\n\n"
         yield "data: " + json.dumps({"type": "done"}) + "\n\n"
 
     return Response(stream_with_context(gen()), mimetype="text/event-stream",

@@ -137,6 +137,13 @@ const CR_STYLES = `
     border-top: 1px solid var(--rule); padding-top: 13px;
   }
   .cr-oath { font-size: 12px; color: var(--muted); margin: 0; }
+  .cr-live {
+    display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--accent); margin-left: 8px; vertical-align: middle;
+    animation: cr-pulse 1.3s ease-in-out infinite;
+  }
+  @keyframes cr-pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .cr-live { animation: none; opacity: .7; } }
 
   /* ── Issues ───────────────────────────────────────────────────────── */
   .cr-issue { padding: 11px 0; border-bottom: 1px solid var(--rule); }
@@ -260,6 +267,8 @@ export default function Courtroom() {
   const [assessment, setAssessment] = useState(null);
   const [note, setNote] = useState(null);
   const [asking, setAsking] = useState(false);
+  const [live, setLive] = useState(null);   // what the court is doing right now
+  const streamRef = useRef(null);
   const [hearings, setHearings] = useState([]);
   const transcriptEnd = useRef(null);
 
@@ -279,10 +288,12 @@ export default function Courtroom() {
     if (!brief.trim() || opening) return;
     setOpening(true); setError(''); setAssessment(null);
     try {
-      setState(await api('/hearings', {
+      const opened = await api('/hearings', {
         method: 'POST',
-        body: JSON.stringify({ document_text: brief, difficulty }),
-      }));
+        body: JSON.stringify({ document_text: brief, difficulty, defer: 1 }),
+      });
+      setState(opened);
+      runCourt(opened.hearing.id);
     } catch (e) {
       setError(e.code === 'AI_UNAVAILABLE'
         ? 'The court cannot sit right now - the AI service is not responding. Your brief is untouched.'
@@ -299,17 +310,59 @@ export default function Courtroom() {
     try {
       const next = await api(`/hearings/${state.hearing.id}/turns`, {
         method: 'POST',
-        body: JSON.stringify({ text, issue_id: upNext?.issue_id || null }),
+        body: JSON.stringify({ text, issue_id: upNext?.issue_id || null, defer_court: 1 }),
       });
       setState(next);
       setDraft('');
       setNote(null);
+      runCourt(state.hearing.id);
     } catch (e) {
       setError(e.message);
     } finally {
       setSpeaking(false);
     }
   };
+
+  // Drive the court's turns over SSE so each one lands as it is spoken.
+  // Falls back to a plain refetch if the stream cannot be opened, so the
+  // hearing is never stuck behind a transport problem.
+  const runCourt = useCallback((hearingId) => {
+    if (streamRef.current) { streamRef.current.close(); streamRef.current = null; }
+    let sawAnything = false;
+    const es = new EventSource(`${API_BASE}/api/courtroom/hearings/${hearingId}/stream`,
+                               { withCredentials: true });
+    streamRef.current = es;
+
+    es.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      sawAnything = true;
+      if (m.type === 'speaking') setLive({ role: m.role, reason: m.reason });
+      else if (m.type === 'phase') setLive({ reason: m.label });
+      else if (m.type === 'turn') {
+        setState((prev) => prev && { ...prev, transcript: [...(prev.transcript || []), m.turn] });
+      } else if (m.type === 'your_turn') {
+        setLive(null);
+        setState((prev) => prev && { ...prev, up_next: { role: 'advocate', reason: m.reason, issue_id: m.issue_id } });
+      } else if (m.type === 'error') {
+        setLive(null);
+        setError(m.code === 'AI_UNAVAILABLE'
+          ? 'The court cannot continue — the AI service is not responding. The record is intact.'
+          : 'The court stopped mid-exchange. The record is intact; try again.');
+      } else if (m.type === 'done') {
+        es.close(); streamRef.current = null; setLive(null);
+        // Re-read once at the end so the ledger and authorities are exact.
+        api(`/hearings/${hearingId}`).then(setState).catch(() => {});
+      }
+    };
+
+    es.onerror = () => {
+      es.close(); streamRef.current = null; setLive(null);
+      if (!sawAnything) api(`/hearings/${hearingId}`).then(setState).catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => () => { if (streamRef.current) streamRef.current.close(); }, []);
 
   const askJunior = async () => {
     if (!state || asking) return;
@@ -500,7 +553,12 @@ export default function Courtroom() {
 
           {!closed && (
             <div className="cr-say">
-              <p className="cr-cue">{upNext?.reason || 'The court is considering.'}</p>
+              <p className="cr-cue">
+                {live
+                  ? `${live.reason}${live.role ? '' : ''}`
+                  : (upNext?.reason || 'The court is considering.')}
+                {live && <span className="cr-live" aria-hidden="true" />}
+              </p>
               <textarea
                 value={draft} disabled={!yourTurn || speaking}
                 onChange={(e) => setDraft(e.target.value)}
