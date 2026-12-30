@@ -1536,6 +1536,16 @@ def create_app():
     # LLM tool-calling proxy; the browser executes the tools. Registered in a
     # try/except so a problem here can never break app boot. EDITOR_AGENT_ENABLED
     # (default on) is its kill switch.
+    # Virtual Courtroom: a hearing with a record. The order of business is a
+    # state machine in utils/courtroom.py, not something a model decides.
+    # Registered in a try/except so a problem here can never break app boot.
+    try:
+        from routes.courtroom_routes import courtroom_bp
+        app.register_blueprint(courtroom_bp)
+        app.logger.info("courtroom: /api/courtroom endpoints registered")
+    except Exception as _e:  # noqa: BLE001
+        app.logger.warning("courtroom: endpoints NOT registered (%s)", _e)
+
     try:
         from routes.editor_agent_routes import editor_agent_bp
         app.register_blueprint(editor_agent_bp)
@@ -1807,6 +1817,48 @@ def create_app():
                 conn.commit()
         except Exception as e:
             app.logger.warning(f"ai_events table check passed or not needed: {e}")
+
+        # Virtual Courtroom. A hearing is privileged material: every row is
+        # owned by the user who created it and every read is checked against
+        # that owner in routes/courtroom_routes.py. The transcript is
+        # append-only - it is the record, and a concession on it is binding.
+        try:
+            with sqlalchemy_db.engine.connect() as conn:
+                _pk = "SERIAL PRIMARY KEY" if _is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE TABLE IF NOT EXISTS courtroom_hearings ("
+                    " id VARCHAR(40) PRIMARY KEY, user_id INTEGER NOT NULL,"
+                    " title VARCHAR(300), forum VARCHAR(200), matter_type VARCHAR(80),"
+                    " phase VARCHAR(30) NOT NULL, status VARCHAR(20) NOT NULL,"
+                    " difficulty VARCHAR(20), case_record TEXT,"
+                    " parent_hearing_id VARCHAR(40), forked_from_seq INTEGER,"
+                    " created_at VARCHAR(32) NOT NULL, updated_at VARCHAR(32))"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE TABLE IF NOT EXISTS courtroom_turns ("
+                    f" id {_pk}, hearing_id VARCHAR(40) NOT NULL, seq INTEGER NOT NULL,"
+                    " role VARCHAR(20) NOT NULL, phase VARCHAR(30) NOT NULL, issue_id INTEGER,"
+                    " text TEXT, expects_answer INTEGER DEFAULT 0, simulated INTEGER DEFAULT 0,"
+                    " cites TEXT, created_at VARCHAR(32) NOT NULL)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE TABLE IF NOT EXISTS courtroom_issues ("
+                    f" id {_pk}, hearing_id VARCHAR(40) NOT NULL, idx INTEGER NOT NULL,"
+                    " label VARCHAR(400), status VARCHAR(20) NOT NULL, last_turn_seq INTEGER)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE TABLE IF NOT EXISTS courtroom_authorities ("
+                    f" id {_pk}, hearing_id VARCHAR(40) NOT NULL, citation VARCHAR(300),"
+                    " offered_by VARCHAR(20), turn_seq INTEGER, verify_state VARCHAR(20),"
+                    " verify_note VARCHAR(400), created_at VARCHAR(32))"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_courtroom_h_user ON courtroom_hearings(user_id, created_at)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_courtroom_t_hearing ON courtroom_turns(hearing_id, seq)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_courtroom_i_hearing ON courtroom_issues(hearing_id, idx)"))
+                conn.execute(sqlalchemy_db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_courtroom_a_hearing ON courtroom_authorities(hearing_id)"))
+                conn.commit()
+        except Exception as e:
+            app.logger.warning(f"courtroom table check passed or not needed: {e}")
 
         # AI credit ledger: firm-scoped, soft, auditable. One signed `consume`
         # row mirrors each metered AI call (see utils/ai_credits.py), plus
