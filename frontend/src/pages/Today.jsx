@@ -23,6 +23,20 @@ function daysUntil(iso) {
   const t = new Date(); t.setHours(0, 0, 0, 0);
   return Math.round((d - t) / 86400000);
 }
+/** The court/hall/serial/time line, in the order a cause list is read. */
+function listingLine(h) {
+  return [
+    h.court,
+    h.hall_no && `Hall ${h.hall_no}`,
+    h.serial_no && `Sl. ${h.serial_no}`,
+    h.hearing_time,
+  ].filter(Boolean).join(' · ');
+}
+function isoPlusDays(n) {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
+}
 function shortDate(iso) {
   if (!iso) return '—';
   const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
@@ -60,16 +74,30 @@ export default function Today() {
   const date = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
   const firstName = (user?.name || user?.full_name || '').trim().split(' ')[0] || 'Counsel';
 
+  // The real hearing diary. Until now this page inferred the day's work from
+  // each case's next_hearing, which is one hearing per matter with no court,
+  // hall or serial number and no holidays - so it could not actually be read
+  // as a cause list. /api/practice/hearings returns the hearing rows
+  // themselves, already ordered date -> court -> hall -> serial -> time.
+  const [diary, setDiary] = useState(null); // null = not loaded or unavailable
+
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const [cRes, dRes] = await Promise.all([
+        const [cRes, dRes, hRes] = await Promise.all([
           fetch(`${API_BASE}/api/practice/cases?per_page=100&sort=next_hearing`, { credentials: 'include' }).then((r) => (r.ok ? r.json() : { cases: [] })).catch(() => ({ cases: [] })),
           fetch(`${API_BASE}/api/drafts/sessions`, { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          // A week's window: today's cause list plus the seven-day watch.
+          fetch(`${API_BASE}/api/practice/hearings?from=${isoPlusDays(0)}&to=${isoPlusDays(7)}`, { credentials: 'include' })
+            .then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
         if (!alive) return;
         setCases(Array.isArray(cRes.cases) ? cRes.cases : []);
+        // Left null when the call failed or the user has no practice firm, and
+        // the page then falls back to the per-case figures below rather than
+        // showing an empty diary.
+        setDiary(hRes && Array.isArray(hRes.hearings) ? hRes : null);
         const sessions = dRes?.sessions || dRes?.items || (Array.isArray(dRes) ? dRes : []);
         const list = Array.isArray(sessions) ? sessions : [];
         setDraftCount(list.length);
@@ -89,9 +117,20 @@ export default function Today() {
   const open = cases.filter((c) => !c.closed);
   const withHearing = open.filter((c) => c.next_hearing && daysUntil(c.next_hearing) != null && daysUntil(c.next_hearing) >= 0)
     .sort((a, b) => String(a.next_hearing).localeCompare(String(b.next_hearing)));
-  const hearingsToday = withHearing.filter((c) => daysUntil(c.next_hearing) === 0);
-  const thisWeek = withHearing.filter((c) => daysUntil(c.next_hearing) <= 7);
+  // Prefer the hearing rows; fall back to the per-case approximation so a
+  // failed diary call degrades to the old behaviour instead of an empty page.
+  const diaryRows = diary?.hearings || null;
+  const serverToday = diary?.today || isoPlusDays(0);
+  const liveRows = diaryRows
+    ? diaryRows.filter((h) => h.status === 'scheduled' || h.hearing_date === serverToday)
+    : null;
+  const todayRows = liveRows ? liveRows.filter((h) => h.hearing_date === serverToday) : null;
+
+  const hearingsToday = todayRows || withHearing.filter((c) => daysUntil(c.next_hearing) === 0);
+  const thisWeek = liveRows || withHearing.filter((c) => daysUntil(c.next_hearing) <= 7);
   const upcoming = withHearing.slice(0, 4);
+  // A holiday the firm has entered that falls on today, if any.
+  const todayHoliday = diary?.holidays?.[serverToday] || null;
 
   const STATS = [
     { Icon: Ic.Gavel, num: hearingsToday.length, label: 'Hearings today', sub: 'Cause list' },
@@ -167,15 +206,91 @@ export default function Today() {
       {/* Body */}
       <div className="lx-dash-grid lx-mt-xl">
         <div className="lx-stack" style={{ gap: 34 }}>
+          {/* Today's cause list - the real hearing rows, in the order a cause
+              list is read. Falls back to the per-case view when the diary
+              endpoint is unavailable. */}
+          {liveRows && (
+            <section>
+              <div className="lx-section-head">
+                <h3>Today&rsquo;s cause list</h3>
+                <a onClick={() => navigate('/calendar')}>Full calendar →</a>
+              </div>
+              <div className="lx-card lx-card--pad">
+                {todayHoliday && (
+                  <div style={{
+                    marginBottom: 14, padding: '10px 14px', borderRadius: 8,
+                    background: 'var(--accent-muted)', border: '1px dashed var(--accent)',
+                    fontSize: 13.5, color: 'var(--accent-ink)',
+                  }}>
+                    Court holiday today — {todayHoliday}
+                  </div>
+                )}
+                {loading ? (
+                  <div className="lx-empty"><p>Loading the cause list…</p></div>
+                ) : todayRows.length === 0 ? (
+                  <div className="lx-empty">
+                    <p>Nothing listed today.</p>
+                  </div>
+                ) : (
+                  <div className="lx-list">
+                    {todayRows.map((h) => (
+                      <div className="lx-item" key={h.id} onClick={() => navigate('/matters/' + h.case_id)}>
+                        <div style={{ width: 62, flexShrink: 0, textAlign: 'center' }}>
+                          <div style={{ fontFamily: 'var(--font-serif)', fontWeight: 600, fontSize: 15, color: 'var(--ink)' }}>
+                            {h.hearing_time || '—'}
+                          </div>
+                          <div style={{ fontSize: 10, letterSpacing: '.06em', color: 'var(--muted)' }}>
+                            {h.serial_no ? `SL. ${h.serial_no}` : 'TODAY'}
+                          </div>
+                        </div>
+                        <div style={{ width: 1, alignSelf: 'stretch', background: 'var(--rule)', margin: '2px 4px' }} />
+                        <div className="lx-item__body">
+                          <div className="lx-item__title">{h.title || h.case_no || 'Matter'}</div>
+                          <div className="lx-item__meta">
+                            {[listingLine(h), h.purpose, h.client_name].filter(Boolean).join(' — ') || '—'}
+                          </div>
+                        </div>
+                        <span className="lx-badge lx-badge--warn">Today</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Upcoming hearings */}
           <section>
             <div className="lx-section-head">
-              <h3>Upcoming hearings</h3>
+              <h3>{liveRows ? 'Later this week' : 'Upcoming hearings'}</h3>
               <a onClick={() => navigate('/calendar')}>Full calendar →</a>
             </div>
             <div className="lx-card lx-card--pad">
               <div className="lx-list">
                 {loading ? <div className="lx-empty"><p>Loading…</p></div>
+                  : liveRows ? (
+                    (() => {
+                      const rest = liveRows.filter((h) => h.hearing_date > serverToday).slice(0, 5);
+                      if (rest.length === 0) return <div className="lx-empty"><p>Nothing else listed in the next seven days.</p></div>;
+                      return rest.map((h) => {
+                        const du = daysUntil(h.hearing_date);
+                        return (
+                          <div className="lx-item" key={h.id} onClick={() => navigate('/matters/' + h.case_id)}>
+                            <div style={{ textAlign: 'center', width: 56, flexShrink: 0 }}>
+                              <div style={{ fontFamily: 'var(--font-serif)', fontWeight: 600, fontSize: 15, color: 'var(--ink)' }}>{shortDate(h.hearing_date)}</div>
+                              <div style={{ fontSize: 10, letterSpacing: '.06em', color: 'var(--muted)' }}>{du === 1 ? 'TOMORROW' : `IN ${du}D`}</div>
+                            </div>
+                            <div style={{ width: 1, alignSelf: 'stretch', background: 'var(--rule)', margin: '2px 4px' }} />
+                            <div className="lx-item__body">
+                              <div className="lx-item__title">{h.title || h.case_no || 'Matter'}</div>
+                              <div className="lx-item__meta">{[listingLine(h), h.purpose].filter(Boolean).join(' — ') || '—'}</div>
+                            </div>
+                            <span className={`lx-badge lx-badge--${toneFor(du)}`}>{`${du}d`}</span>
+                          </div>
+                        );
+                      });
+                    })()
+                  )
                   : upcoming.length === 0 ? <div className="lx-empty"><p>No upcoming hearings on record.</p></div>
                   : upcoming.map((c) => {
                     const du = daysUntil(c.next_hearing);
