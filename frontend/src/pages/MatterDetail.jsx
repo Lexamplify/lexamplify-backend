@@ -7,9 +7,21 @@ import Dictatable from '../components/Dictatable.jsx';
 import MicButton from '../components/MicButton.jsx';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+// Mirrors L.OUTCOMES in utils/lpms_store.py. The backend rejects anything else,
+// so these keys are not free text.
+const OUTCOMES = [
+  { v: 'heard', label: 'Heard', tone: 'ok' },
+  { v: 'adjourned', label: 'Adjourned', tone: 'warn' },
+  { v: 'reserved', label: 'Orders reserved', tone: 'info' },
+  { v: 'disposed', label: 'Disposed', tone: 'ok' },
+  { v: 'other', label: 'Other', tone: 'muted' },
+];
+// Mirrors L.STATUSES.
+const CASE_STATUSES = ['Active', 'Awaiting Orders', 'Stayed', 'Disposed', 'Withdrawn', 'Settled'];
+const OUTCOME_LABEL = (v) => (OUTCOMES.find((o) => o.v === v) || {}).label || titleCase(v) || 'Recorded';
 // Collaboration tab appended last — matches the lazy-load pattern used
 // by Timeline / Documents / Notes just below (useEffect at ~line 193).
-const TABS = ['Overview', 'Documents', 'Hearings', 'Timeline', 'Parties', 'Notes', 'Collaboration'];
+const TABS = ['Overview', 'Documents', 'Hearings', 'Proceedings', 'Timeline', 'Parties', 'Notes', 'Collaboration'];
 
 function csrf() {
   const m = document.cookie.match(/(?:^|;\s*)csrf_access_token=([^;]+)/);
@@ -94,6 +106,11 @@ export default function MatterDetail() {
   const [timeline, setTimeline] = useState([]);
   const [tlState, setTlState] = useState({ loading: false, error: '', loaded: false });
 
+  // Daily proceedings (lazy) - what actually happened at a hearing.
+  const [proceedings, setProceedings] = useState([]);
+  const [procState, setProcState] = useState({ loading: false, error: '', loaded: false });
+  const [recordFor, setRecordFor] = useState(null); // a hearing object, or {} for unlinked
+
   // Notes (lazy)
   const [notes, setNotes] = useState([]);
   const [notesState, setNotesState] = useState({ loading: false, error: '', loaded: false });
@@ -159,6 +176,19 @@ export default function MatterDetail() {
     }
   }, [id]);
 
+  const loadProceedings = useCallback(async () => {
+    setProcState((s) => ({ ...s, loading: true, error: '' }));
+    try {
+      const res = await fetch(`${API_BASE}/api/practice/cases/${id}/proceedings`, { credentials: 'include' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.message || d.error || 'Could not load the proceedings.');
+      setProceedings(Array.isArray(d.proceedings) ? d.proceedings : []);
+      setProcState({ loading: false, error: '', loaded: true });
+    } catch (e) {
+      setProcState({ loading: false, error: e.message, loaded: true });
+    }
+  }, [id]);
+
   const loadDocuments = useCallback(async () => {
     setDocsState({ loading: true, error: '', loaded: false });
     try {
@@ -196,6 +226,7 @@ export default function MatterDetail() {
 
   useEffect(() => {
     if (tab === 'Timeline' && !tlState.loaded && !tlState.loading) loadTimeline();
+    if (tab === 'Proceedings' && !procState.loaded && !procState.loading) loadProceedings();
     if (tab === 'Notes' && !notesState.loaded && !notesState.loading) loadNotes();
     if (tab === 'Documents' && !docsState.loaded && !docsState.loading) loadDocuments();
   }, [tab, tlState.loaded, tlState.loading, notesState.loaded, notesState.loading, loadTimeline, loadNotes, docsState.loaded, docsState.loading, loadDocuments]);
@@ -455,8 +486,84 @@ export default function MatterDetail() {
                     <div className="lx-item__meta">{[h.court || m.court, h.hall_no && `Hall ${h.hall_no}`, h.hearing_time].filter(Boolean).join(' · ') || '—'}</div>
                   </div>
                   <span className={`lx-badge lx-badge--${HEARING_TONE(h.status)}`}>{titleCase(h.status) || 'Listed'}</span>
+                  {h.status === 'scheduled' && (
+                    <button className="lx-btn lx-btn--ghost lx-btn--sm" style={{ marginLeft: 8, flexShrink: 0 }}
+                      onClick={() => setRecordFor(h)}>
+                      Record
+                    </button>
+                  )}
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'Proceedings' && (
+        <div className="lx-card lx-card--pad">
+          <div className="lx-between" style={{ marginBottom: 14 }}>
+            <div className="lx-muted">
+              {procState.loaded ? `${proceedings.length} proceeding${proceedings.length === 1 ? '' : 's'} recorded` : 'Loading…'}
+            </div>
+            <button className="lx-btn lx-btn--primary lx-btn--sm" onClick={() => setRecordFor({})}>
+              <Ic.Plus size={14} /> Record what happened
+            </button>
+          </div>
+
+          {procState.loading ? (
+            <div className="lx-empty"><p>Loading the proceedings…</p></div>
+          ) : procState.error ? (
+            <div className="lx-empty">
+              <h4>Could not load the proceedings</h4>
+              <p>{procState.error}</p>
+              <button className="lx-btn lx-btn--ghost lx-btn--sm" onClick={loadProceedings}>Try again</button>
+            </div>
+          ) : proceedings.length === 0 ? (
+            <div className="lx-empty">
+              <div className="lx-empty__ico"><Ic.Gavel size={22} /></div>
+              <h4>Nothing recorded yet</h4>
+              <p>
+                After a hearing, record what the court said - the order passed, observations,
+                and the next date. Recording a next date lists the next hearing for you.
+              </p>
+            </div>
+          ) : (
+            <div className="lx-list">
+              {proceedings.map((pr) => {
+                const tone = (OUTCOMES.find((o) => o.v === pr.outcome) || {}).tone || 'muted';
+                return (
+                  <div className="lx-item" key={pr.id} style={{ alignItems: 'flex-start' }}>
+                    <div style={{ width: 92, flexShrink: 0, paddingTop: 2 }}>
+                      <div style={{ fontFamily: 'var(--font-serif)', fontWeight: 600, fontSize: 14, color: 'var(--ink)' }}>
+                        {shortDate(pr.proc_date)}
+                      </div>
+                    </div>
+                    <div className="lx-item__body">
+                      <div className="lx-item__title" style={{ fontSize: 15 }}>{OUTCOME_LABEL(pr.outcome)}</div>
+                      {pr.orders && (
+                        <p style={{ margin: '6px 0 0', fontSize: 14, lineHeight: 1.6, color: 'var(--ink)' }}>
+                          <strong style={{ fontWeight: 600 }}>Order: </strong>{pr.orders}
+                        </p>
+                      )}
+                      {pr.observations && (
+                        <p style={{ margin: '6px 0 0', fontSize: 14, lineHeight: 1.6, color: 'var(--ink-soft)' }}>
+                          <strong style={{ fontWeight: 600 }}>Observations: </strong>{pr.observations}
+                        </p>
+                      )}
+                      {pr.notes && (
+                        <p style={{ margin: '6px 0 0', fontSize: 14, lineHeight: 1.6, color: 'var(--ink-soft)' }}>{pr.notes}</p>
+                      )}
+                      <div className="lx-item__meta" style={{ marginTop: 8 }}>
+                        {[
+                          pr.next_date && `Next date ${shortDate(pr.next_date)}${pr.next_purpose ? ` - ${pr.next_purpose}` : ''}`,
+                          pr.author && `Recorded by ${pr.author}`,
+                        ].filter(Boolean).join(' · ') || '—'}
+                      </div>
+                    </div>
+                    <span className={`lx-badge lx-badge--${tone}`}>{OUTCOME_LABEL(pr.outcome)}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -563,6 +670,24 @@ export default function MatterDetail() {
         </div>
       )}
 
+      {recordFor && (
+        <RecordProceedingModal
+          caseId={id}
+          caseStatus={m.status}
+          hearing={recordFor.id ? recordFor : null}
+          hearings={hearings}
+          onClose={() => setRecordFor(null)}
+          onSaved={() => {
+            setRecordFor(null);
+            // The write can list the next hearing and move the case status, so
+            // refresh everything it touches rather than just this tab.
+            loadProceedings();
+            load();
+            if (tlState.loaded) loadTimeline();
+          }}
+        />
+      )}
+
       {showAddHearing && (
         <AddHearingModal
           caseId={id}
@@ -650,6 +775,177 @@ function AddHearingModal({ caseId, defaults, onClose, onSaved }) {
 }
 
 /** Add a party to this case. */
+/** Record what happened at a hearing.
+ *
+ * The backend (POST /api/practice/cases/<id>/proceedings) marks the linked
+ * hearing heard or adjourned, lists the next hearing when a next date is given,
+ * writes the case timeline and can move the case status - so this one form is
+ * the whole hearing-diary write path. It was built and had no front door: the
+ * served bundle never called the endpoint, which meant an advocate could not
+ * record an order from the app at all.
+ */
+function RecordProceedingModal({ caseId, caseStatus, hearing, hearings, onClose, onSaved }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [f, setF] = useState({
+    proc_date: hearing?.hearing_date || today,
+    outcome: 'heard',
+    hearing_id: hearing?.id ? String(hearing.id) : '',
+    orders: '', observations: '', notes: '',
+    next_date: '', next_purpose: '',
+    set_status: '',
+  });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [warnings, setWarnings] = useState([]);
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
+
+  const scheduled = (hearings || []).filter((h) => h.status === 'scheduled');
+
+  const save = async () => {
+    // Mirror the backend's own rules so the advocate is told before the round
+    // trip, not after it.
+    if (!f.proc_date) { setErr('Pick the date of the hearing.'); return; }
+    if (!(f.notes.trim() || f.observations.trim() || f.orders.trim() || f.outcome)) {
+      setErr('Write something about the hearing - the order passed, observations, or notes.');
+      return;
+    }
+    if (f.next_date && f.next_date < f.proc_date) {
+      setErr('The next hearing date cannot be before this hearing.');
+      return;
+    }
+    setBusy(true); setErr(''); setWarnings([]);
+    try {
+      const body = {
+        proc_date: f.proc_date,
+        outcome: f.outcome,
+        orders: f.orders, observations: f.observations, notes: f.notes,
+        // "none" tells the backend to deliberately not attach this to a hearing;
+        // omitting the key lets it auto-link a hearing listed on that date.
+        hearing_id: f.hearing_id || 'none',
+      };
+      if (f.next_date) { body.next_date = f.next_date; body.next_purpose = f.next_purpose; }
+      if (f.set_status) body.set_status = f.set_status;
+
+      const r = await fetch(`${API_BASE}/api/practice/cases/${caseId}/proceedings`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || d.error || 'Could not record the proceeding.');
+      // The server may accept the write and still have something to say - a next
+      // date on the same day lists no second hearing, for instance. Show that
+      // rather than closing over it.
+      if (Array.isArray(d.warnings) && d.warnings.length) {
+        setWarnings(d.warnings);
+        setBusy(false);
+        return;
+      }
+      onSaved();
+    } catch (e) {
+      setErr(e.message);
+      setBusy(false);
+    }
+  };
+
+  if (warnings.length) {
+    return (
+      <Modal title="Recorded" onClose={onSaved}
+        footer={<button className="lx-btn lx-btn--primary" onClick={onSaved}>Done</button>}>
+        <p style={{ fontSize: 14, lineHeight: 1.6, color: 'var(--ink)', marginTop: 0 }}>
+          The proceeding was recorded. One thing to note:
+        </p>
+        <ul style={{ fontSize: 14, lineHeight: 1.7, color: 'var(--ink-soft)', paddingLeft: 18 }}>
+          {warnings.map((w, i) => <li key={i}>{w}</li>)}
+        </ul>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="Record what happened" onClose={onClose} wide
+      footer={<>
+        <button className="lx-btn lx-btn--ghost" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="lx-btn lx-btn--primary" onClick={save} disabled={busy}>
+          {busy ? 'Recording…' : 'Record'}
+        </button>
+      </>}>
+      {err && <div role="alert" style={{ marginBottom: 12, color: 'var(--risk)', fontSize: 13 }}>{err}</div>}
+
+      <div className="lx-row" style={{ gap: 14 }}>
+        <div style={{ flex: 1 }}>
+          <label className="lbl">Date of hearing</label>
+          <input className="inp" type="date" max={today} value={f.proc_date} onChange={set('proc_date')} />
+        </div>
+        <div style={{ flex: 1 }}>
+          <label className="lbl">Outcome</label>
+          <select className="inp" value={f.outcome} onChange={set('outcome')}>
+            {OUTCOMES.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+          </select>
+        </div>
+      </div>
+
+      {scheduled.length > 0 && (
+        <div style={{ marginTop: 14 }}>
+          <label className="lbl">Against which listed hearing</label>
+          <select className="inp" value={f.hearing_id} onChange={set('hearing_id')}>
+            <option value="">Not linked to a listed hearing</option>
+            {scheduled.map((h) => (
+              <option key={h.id} value={String(h.id)}>
+                {shortDate(h.hearing_date)}{h.purpose ? ` - ${h.purpose}` : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div style={{ marginTop: 14 }}>
+        <label className="lbl">Order passed</label>
+        <textarea className="inp" rows={3} value={f.orders} onChange={set('orders')}
+          placeholder="What the court ordered, in its own terms where you have it." />
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <label className="lbl">Court observations</label>
+        <textarea className="inp" rows={2} value={f.observations} onChange={set('observations')}
+          placeholder="What the bench said that is worth carrying to the next date." />
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <label className="lbl">Your notes</label>
+        <textarea className="inp" rows={2} value={f.notes} onChange={set('notes')}
+          placeholder="Anything else from the hearing." />
+      </div>
+
+      <div className="lx-row" style={{ gap: 14, marginTop: 14 }}>
+        <div style={{ flex: 1 }}>
+          <label className="lbl">Next date (optional)</label>
+          <input className="inp" type="date" min={f.proc_date} value={f.next_date} onChange={set('next_date')} />
+        </div>
+        <div style={{ flex: 1 }}>
+          <label className="lbl">Next purpose</label>
+          <input className="inp" value={f.next_purpose} onChange={set('next_purpose')}
+            placeholder="Arguments, evidence, orders…" />
+        </div>
+      </div>
+      {f.next_date && (
+        <p className="lx-muted" style={{ fontSize: 12.5, marginTop: 8 }}>
+          A hearing will be listed for {shortDate(f.next_date)} on this matter.
+        </p>
+      )}
+
+      <div style={{ marginTop: 14 }}>
+        <label className="lbl">Change case status (optional)</label>
+        <select className="inp" value={f.set_status} onChange={set('set_status')}>
+          <option value="">Leave as {caseStatus || 'it is'}</option>
+          {CASE_STATUSES.filter((st) => st !== caseStatus).map((st) => <option key={st} value={st}>{st}</option>)}
+        </select>
+      </div>
+    </Modal>
+  );
+}
+
+
 function AddPartyModal({ caseId, onClose, onSaved }) {
   const [f, setF] = useState({ role: 'petitioner', name: '', contact: '', notes: '' });
   const [busy, setBusy] = useState(false);
