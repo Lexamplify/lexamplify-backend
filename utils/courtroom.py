@@ -349,6 +349,75 @@ ORDER_BRIEF = _COMMON + (
 )
 
 
+JUNIOR_BRIEF = (
+    "You are the junior in this matter, leaning over to your senior while they "
+    "are on their feet. The court or the respondent has just put something to "
+    "them and they have seconds to answer.\n\n"
+    "Tell them how to meet it. Be specific to THIS record, not general advice. "
+    "Return JSON with exactly these keys:\n"
+    "- 'the_point': in one sentence, what is actually being put and why it bites.\n"
+    "- 'answers': 2 to 3 ways to meet it, each a short object with 'line' (what "
+    "to say, in the words counsel would use standing up) and 'basis' (what on "
+    "the record or in law it rests on). Order them strongest first.\n"
+    "- 'do_not_concede': the one thing counsel must not give away while "
+    "answering, because conceding it loses more than the point itself.\n"
+    "- 'if_pressed': what to say if the court will not let it go - including "
+    "when the honest answer is to take the point on instructions rather than "
+    "argue it badly.\n\n"
+    "Never invent an authority, a document or a date. If the record does not "
+    "support an answer, say so in 'basis' and give the answer that is open on "
+    "the material there actually is. A confident answer built on something that "
+    "is not in the file will be taken apart in the real hearing."
+)
+
+
+def advise(hearing: dict, turns: list[dict], issues: list[dict],
+           case_record: dict, user_id: Optional[int] = None) -> dict:
+    """How to meet what has just been put to you.
+
+    This is a note from your junior, not a submission: it never joins the
+    transcript, so nothing here can be quoted back at counsel later. The
+    rehearsal is worth little if it only attacks - an advocate needs to leave
+    knowing how the hard question is answered, not just that it was asked.
+    """
+    put = next((t for t in reversed(turns) if t.get("role") in (BENCH, OPPOSING)), None)
+    if not put:
+        return {"the_point": "Nothing has been put to you yet.", "answers": [],
+                "do_not_concede": "", "if_pressed": "", "simulated": True}
+
+    if dry_run_enabled():
+        return {
+            "the_point": "[rehearsal without AI] " + (put.get("text") or "")[:160],
+            "answers": [{"line": "[rehearsal without AI] Take the court to the document.",
+                         "basis": "The record as filed."}],
+            "do_not_concede": "[rehearsal without AI] Do not concede the date.",
+            "if_pressed": "[rehearsal without AI] Ask for time to take instructions.",
+            "simulated": False,
+        }
+
+    from utils.llm_client import completion
+    from utils import model_config
+    resp = completion(
+        model=model_config.simulate_model(),
+        messages=[
+            {"role": "system", "content": JUNIOR_BRIEF},
+            {"role": "user", "content": transcript_for_prompt(turns, issues, case_record)
+             + "\n\nWhat has just been put to your senior:\n"
+             + (put.get("text") or "")
+             + "\n\nAdvise them."},
+        ],
+        _feature="courtroom.junior", _user_id=user_id, timeout=60, temperature=0.3,
+        response_format={"type": "json_object"},
+    )
+    try:
+        out = json.loads(resp.choices[0].message.content or "{}")
+    except Exception:
+        out = {}
+    out["simulated"] = True
+    out["answering_seq"] = put.get("seq")
+    return out
+
+
 def transcript_for_prompt(turns: list[dict], issues: list[dict], case_record: dict, limit: int = 40) -> str:
     """The shared record every agent reads. This is the memory the old build lacked."""
     lines = [

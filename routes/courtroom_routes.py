@@ -441,6 +441,36 @@ def replay(hid):
     return jsonify(_state(new_id, uid)), 201
 
 
+@courtroom_bp.route("/api/courtroom/hearings/<hid>/counsel", methods=["POST"])
+@jwt_required()
+def counsel(hid):
+    """How to meet what has just been put to you.
+
+    Deliberately not written to the transcript: it is a note from your junior,
+    not a submission, so it can never be quoted back at you. A rehearsal that
+    only attacks sends counsel away knowing the hard question but not the
+    answer.
+    """
+    uid = _uid()
+    hearing = _own(hid, uid)
+    if not hearing:
+        return jsonify({"error": True, "message": "No such hearing."}), 404
+    try:
+        note = C.advise(hearing, _turns(hid), _issues(hid),
+                        hearing.get("case_record") or {}, user_id=uid)
+    except Exception as e:
+        detail = str(e)[:400]
+        quota = "insufficient_quota" in detail or "credit_balance_exhausted" in detail
+        current_app.logger.error("courtroom: junior failed (%s)%s: %s", type(e).__name__,
+                                 " [AI CREDITS EXHAUSTED]" if quota else "", detail)
+        if quota:
+            return jsonify({"error": True, "code": "AI_UNAVAILABLE",
+                            "message": "Your junior cannot answer right now - the AI service "
+                                       "is not responding. The hearing is untouched."}), 503
+        return jsonify({"error": True, "message": "Your junior could not advise on that."}), 502
+    return jsonify(note)
+
+
 @courtroom_bp.route("/api/courtroom/hearings/<hid>/assessment", methods=["GET"])
 @jwt_required()
 def assessment(hid):
