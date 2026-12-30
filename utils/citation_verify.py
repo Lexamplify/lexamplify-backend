@@ -88,6 +88,75 @@ def _title_matches(parties: list[str], title: str) -> bool:
     return hits >= min(2, len(parties))
 
 
+# ── Reporter tuple ─────────────────────────────────────────────────────────
+# Party names are the part a language model gets right; the year, volume,
+# reporter and page are the part it invents. _party_tokens strips that clause
+# before matching, so without this an authority whose parties exist but whose
+# citation was fabricated reads as VERIFIED - the single most dangerous
+# outcome this module can produce, because the advocate is personally
+# answerable to the court for the cite.
+# Indian citations put the pieces in two different orders, and only handling
+# one of them silently drops the other:
+#   (2000) 4 SCC 168      - (year) volume REPORTER page
+#   AIR 1975 SC 1331      - REPORTER year court page
+_REPORTER_YEAR_FIRST = re.compile(
+    r"\(?(?P<year>(?:18|19|20)\d{2})\)?"
+    r"(?:\s*\(\d+\))?"
+    r"(?:\s+(?P<vol>\d{1,3}))?"
+    r"\s*(?P<rep>SCC\s+OnLine|AIR|SCC|SCR|SCW|Cri\.?\s?LJ|Bom|Del|Mad|Cal|Ker)"
+    r"(?:\s+(?:SC|HC|[A-Z][a-z]{1,3}))?"
+    r"(?:\s+(?P<page>\d{1,5}))?",
+    re.IGNORECASE,
+)
+_REPORTER_REP_FIRST = re.compile(
+    r"(?P<rep>A\.?\s?I\.?\s?R\.?|SCC\s+OnLine|Cri\.?\s?L\.?J\.?)"
+    r"\s+(?P<year>(?:18|19|20)\d{2})"
+    r"(?:\s+(?:SC|HC|[A-Z][A-Za-z]{1,4}))?"
+    r"(?:\s+(?P<page>\d{1,5}))?",
+    re.IGNORECASE,
+)
+
+
+def reporter_tuple(cite: str) -> dict[str, str] | None:
+    """The reporter reference carried by a citation, or None if it has none.
+
+    A citation with no reporter clause ("Kesavananda Bharati v. State of
+    Kerala") is not suspect - there is simply nothing extra to corroborate.
+    """
+    for rx in (_REPORTER_REP_FIRST, _REPORTER_YEAR_FIRST):
+        m = rx.search(cite or "")
+        if not m:
+            continue
+        got = {k: (v or "").strip() for k, v in m.groupdict().items()}
+        got.setdefault("vol", "")
+        if got.get("year") and got.get("rep"):
+            return got
+    return None
+
+
+def _reporter_corroborated(rt: dict[str, str] | None, haystack: str) -> bool:
+    """Whether a source actually shows this citation's reporter reference.
+
+    Requires the year and the reporter series, plus the page where the cite
+    gives one. Deliberately strict: a near-miss on the page number is how a
+    real judgment gets attached to an invented pin cite.
+    """
+    if not rt:
+        return False
+    h = (haystack or "").lower()
+    rep = re.sub(r"[.\s]+", "", rt.get("rep", "")).lower()
+    if not rep or rt["year"] not in h:
+        return False
+    # "A.I.R." and "AIR" are the same reporter; compare with punctuation and
+    # spacing removed on both sides.
+    if rep not in re.sub(r"[.\s]+", "", h):
+        return False
+    page = rt.get("page")
+    if page and page not in h:
+        return False
+    return True
+
+
 # ── Step A: India Kanoon (API if token, else public search) ───────────────
 def _kanoon_lookup(cite: str) -> list[dict[str, str]]:
     try:
@@ -156,6 +225,14 @@ def verify_citation(cite: str) -> dict[str, Any]:
     kanoon_match = next((h for h in kanoon_hits if _title_matches(parties, h.get("title", ""))), None)
     web_match = next((h for h in ddg_hits if _title_matches(parties, h.get("title", "") + " " + h.get("snippet", ""))), None)
 
+    # Does any source actually show the reporter reference the cite claims?
+    rt = reporter_tuple(cite)
+    _hay = " ".join(
+        (h.get("title", "") + " " + h.get("snippet", "") + " " + h.get("url", ""))
+        for h in (kanoon_hits + ddg_hits)
+    )
+    reporter_ok = _reporter_corroborated(rt, _hay)
+
     if kanoon_match and web_match:
         verdict = "VERIFIED"
     elif kanoon_match or web_match:
@@ -171,6 +248,17 @@ def verify_citation(cite: str) -> dict[str, Any]:
         verdict = "COULD_NOT_CHECK"
     else:
         verdict = "UNVERIFIED"
+
+    # The parties checked out but the citation they are attached to did not.
+    # That is the fabricated-pin-cite case, so it must not read as VERIFIED.
+    reporter_note = ""
+    if verdict == "VERIFIED" and rt and not reporter_ok:
+        verdict = "PARTIAL"
+        reporter_note = (
+            "The parties match a real judgment, but no source shows the citation "
+            f"\"{' '.join(v for v in (rt.get('year'), rt.get('vol'), rt.get('rep'), rt.get('page')) if v)}\" "
+            "attached to it. Check the reporter reference before citing it."
+        )
 
     # Pick the best clickable source: India Kanoon match → DDG match → first Kanoon hit → first DDG hit
     primary = kanoon_match or web_match or (kanoon_hits[0] if kanoon_hits else None) or (ddg_hits[0] if ddg_hits else None)
@@ -190,8 +278,10 @@ def verify_citation(cite: str) -> dict[str, Any]:
         # (_party_tokens), so a real case carrying an invented reporter cite
         # still reads as VERIFIED. Callers and the UI must not present this
         # as a full citation check.
-        "checked": "parties_only",
-        "reporter_verified": False,
+        "checked": "parties_and_reporter" if rt else "parties_only",
+        "has_reporter_cite": bool(rt),
+        "reporter_verified": bool(reporter_ok),
+        "reporter_note": reporter_note,
         "lookup_failed": bool(ddg_failed or not kanoon_hits),
     }
 
