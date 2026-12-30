@@ -295,6 +295,46 @@ def verify_text():
     tpl = fixed_text(type_id) if get_type(type_id) else ""
     result = verifier.verify(text, facts, tpl)
     result["unverified_count"] = len(result["issues"])
+
+    # Case law. verifier.verify checks amounts, dates, case numbers, ID numbers,
+    # names and statute names against the advocate's confirmed facts - it has
+    # never looked at cited judgments, so until now a draft could carry an
+    # invented authority past every check this endpoint performs, and drafting
+    # is where a citation actually reaches a filed document.
+    #
+    # Extraction only: no lookup, so this adds no latency and does not depend on
+    # the citation services, which are not currently reachable (India Kanoon is
+    # refusing us and needs its official API). Nothing here is a verdict - the
+    # advocate is told what the draft cites and that none of it has been checked,
+    # which is the honest position rather than a reassuring tick.
+    result["citations"] = []
+    result["citations_unchecked_count"] = 0
+    try:
+        from utils.citation_verify import extract_citations, reporter_tuple
+        cites = extract_citations(text, limit=25)
+        result["citations"] = [
+            {
+                "citation": c,
+                # A cite with no reporter clause is not suspect in itself; it
+                # just has less to corroborate if it is checked later.
+                "has_reporter_cite": bool(reporter_tuple(c)),
+                "verify_state": "unchecked",
+            }
+            for c in cites
+        ]
+        result["citations_unchecked_count"] = len(cites)
+        if cites:
+            result["citations_note"] = (
+                f"This draft cites {len(cites)} "
+                f"{'authority' if len(cites) == 1 else 'authorities'}, and none has been "
+                "checked. Verifying case law is a separate step and the lookup services "
+                "are not reachable at the moment, so confirm each one on SCC Online, "
+                "Manupatra or India Kanoon before filing."
+            )
+    except Exception as e:  # noqa: BLE001
+        # Never fail the fact check because citation extraction had a problem.
+        current_app.logger.warning("draft verify: citation extraction failed: %s", str(e)[:200])
+
     return jsonify(result)
 
 

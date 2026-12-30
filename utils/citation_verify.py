@@ -31,13 +31,32 @@ from typing import Any
 # small connectors legal citations use ("of", "the", "and", "&"). This greedy
 # match stops at punctuation (comma, newline, ".") so a cite doesn't swallow
 # the next sentence.
-_PARTY = r"(?:[A-Z][A-Za-z.&\-]+)(?:\s+(?:[A-Z][A-Za-z.&\-]+|of|the|and|&))*"
+# A reporter abbreviation is not part of a party's name. Without this guard the
+# greedy party match swallows it: "Sharma v. Gupta AIR 1975 SC 1331" extracted as
+# "Sharma v. Gupta AIR", which both shows the advocate a truncated cite and hides
+# the reporter reference from reporter_tuple, so the corroboration check below
+# could never run on an AIR citation - one of the commonest Indian forms.
+_REP_GUARD = r"(?!(?:AIR|SCC|SCR|SCW|A\.I\.R)\b)"
+_PARTY = (
+    rf"(?:{_REP_GUARD}[A-Z][A-Za-z.&\-]+)"
+    rf"(?:\s+(?:{_REP_GUARD}[A-Z][A-Za-z.&\-]+|of|the|and|&))*"
+)
+# The reporter tail comes in two orders and both must be matched:
+#   (2000) 4 SCC 168   - (year) volume REPORTER page
+#   AIR 1975 SC 1331   - REPORTER year court page
+_TAIL_YEAR_FIRST = (
+    r"\s*,?\s*(?:Supp\s+)?\(?\d{4}\)?(?:\s+Supp)?\s*(?:\(\d+\))?\s*\d*\s*"
+    r"(?:AIR|SCC|SCR|SCW|Cri\.?\s?LJ|Bom|Del|Mad|Cal|Ker)\s*[0-9 ]*"
+)
+_TAIL_REP_FIRST = (
+    r"\s*,?\s*(?:A\.?\s?I\.?\s?R\.?|SCC\s+OnLine|Cri\.?\s?L\.?J\.?)"
+    r"\s+\d{4}(?:\s+[A-Z][A-Za-z]{1,4})?(?:\s+\d{1,5})?"
+)
 _CITE_RE = re.compile(
     rf"({_PARTY})"
     r"\s+v(?:\.|s\.?|ersus)?\s+"
     rf"({_PARTY})"
-    r"(?:\s*,?\s*(?:Supp\s+)?\(?\d{4}\)?(?:\s+Supp)?\s*(?:\(\d+\))?\s*\d*\s*"
-    r"(?:AIR|SCC|SCR|SCW|Cri\.?\s?LJ|Bom|Del|Mad|Cal|Ker)\s*[0-9 ]*)?",
+    rf"(?:{_TAIL_REP_FIRST}|{_TAIL_YEAR_FIRST})?",
     re.MULTILINE,
 )
 
