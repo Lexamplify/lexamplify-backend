@@ -38,13 +38,15 @@ function Track() {
   );
 }
 
-export function OfferMarquee() {
+// `storageKey` lets each placement remember its own dismissal — the in-app
+// strip and the public landing strip are independent.
+export function OfferMarquee({ storageKey = OFFER_DISMISS_KEY }) {
   const [dismissed, setDismissed] = useState(() => {
-    try { return localStorage.getItem(OFFER_DISMISS_KEY) === '1'; } catch { return false; }
+    try { return localStorage.getItem(storageKey) === '1'; } catch { return false; }
   });
   if (dismissed) return null;
   const close = () => {
-    try { localStorage.setItem(OFFER_DISMISS_KEY, '1'); } catch { /* ignore */ }
+    try { localStorage.setItem(storageKey, '1'); } catch { /* ignore */ }
     setDismissed(true);
   };
   return (

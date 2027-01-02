@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import useOnboardingStore from '../../stores/useOnboardingStore.js';
 import TOUR_SECTIONS from './tourSteps.js';
+import { CORNER_RIGHT, CORNER_BOTTOM } from '../cornerStack.js';
 
 export default function HelpButton() {
   const { onboarding, helpOpen, toggleHelp, closeHelp, startTour, restartWizard, openGuides } = useOnboardingStore();
@@ -18,7 +19,7 @@ export default function HelpButton() {
   if (!onboarding.wizard_completed && !onboarding.tour_completed) return null;
 
   return (
-    <div ref={ref} style={{ position: 'fixed', bottom: 20, right: 20, zIndex: 9999 }}>
+    <div ref={ref} style={{ position: 'fixed', bottom: CORNER_BOTTOM.help, right: CORNER_RIGHT, zIndex: 9999 }}>
       {helpOpen && (
         <div style={menu}>
           <button style={{ ...menuItem, fontWeight: 700 }} onClick={openGuides}>

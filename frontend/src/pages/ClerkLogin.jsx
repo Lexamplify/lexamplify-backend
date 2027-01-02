@@ -10,7 +10,36 @@ import { SignedIn, SignedOut, SignIn, useAuth } from '@clerk/clerk-react';
  * HttpOnly cookie — the session every other page already uses. Then we land on
  * the dashboard. The rest of the app is unchanged.
  */
+const CLERK_PK = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+
+/**
+ * Without a publishable key there is no <ClerkProvider> mounted above this
+ * route, so useAuth() throws and the error boundary replaces the whole page
+ * with a generic "Something went wrong". Clerk is optional, and today it is
+ * unconfigured in production -- the login page hides its button accordingly,
+ * but the URL is still reachable by hand. Check before any Clerk hook runs;
+ * hooks cannot be called conditionally, so this has to be a separate component.
+ */
 export default function ClerkLogin() {
+  if (!CLERK_PK) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <div style={{ textAlign: 'center', maxWidth: 380 }}>
+          <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: 24, marginBottom: 10 }}>
+            Clerk sign-in is not enabled
+          </h1>
+          <p className="lx-muted" style={{ marginBottom: 18, lineHeight: 1.5 }}>
+            This chambers uses email and password sign-in. Continue there instead.
+          </p>
+          <a className="lx-btn" href="/#/login" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', height: 46, padding: '0 22px', textDecoration: 'none' }}>Go to sign in</a>
+        </div>
+      </div>
+    );
+  }
+  return <ClerkSignIn />;
+}
+
+function ClerkSignIn() {
   const { isSignedIn, getToken } = useAuth();
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);

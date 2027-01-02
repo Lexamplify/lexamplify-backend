@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { CORNER_RIGHT, CORNER_BOTTOM } from '../cornerStack.js';
 
 const DEMO_EMAILS = (import.meta.env.VITE_DEMO_EMAILS || 'founder.e2e.2026@gmail.com')
   .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -456,7 +457,7 @@ export default function AutoDemo() {
       onClick={start}
       title="Play the live product demo"
       style={{
-        position: 'fixed', right: 20, bottom: 20, zIndex: 2147483000,
+        position: 'fixed', right: CORNER_RIGHT, bottom: CORNER_BOTTOM.demo, zIndex: 2147483000,
         display: 'inline-flex', alignItems: 'center', gap: 8,
         padding: '11px 16px', borderRadius: 999, cursor: 'pointer',
         background: '#2563c9', color: '#fff', border: 'none',

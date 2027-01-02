@@ -25,45 +25,28 @@ export default defineConfig({
         // doesn't block first paint. Each group is content-hashed independently,
         // and the heavy ones (editor stack, auth widget) ride only the lazy
         // routes that import them — the landing/login paths never download them.
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-          // React core — changes rarely, so it keeps a long-lived cached chunk.
-          if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) {
-            return 'react-vendor';
-          }
-          // Realtime collaboration stack (Yjs CRDT + WebRTC/IndexedDB providers).
-          // Only the collaborative-draft route needs it; keeping it apart from the
-          // editor core keeps each chunk comfortably under the size-warning limit.
-          if (/[\\/]node_modules[\\/](yjs|y-protocols|y-webrtc|y-indexeddb|lib0|simple-peer)[\\/]/.test(id)) {
-            return 'realtime-vendor';
-          }
-          // Rich-text editor core (TipTap wrapper + ProseMirror engine). Large,
-          // and only needed on the draft-editor / collaborative-draft routes, so
-          // it never loads on the landing/login/admin paths. It stays a single
-          // chunk because rolldown merges a singly-imported sub-chunk (e.g. a
-          // separate ProseMirror chunk, which only TipTap imports) back into its
-          // sole importer — see chunkSizeWarningLimit below.
-          if (/[\\/]node_modules[\\/](@tiptap|prosemirror-[^\\/]+)[\\/]/.test(id)) {
-            return 'editor-vendor';
-          }
-          // Clerk auth widget — heavy, used only on the /clerk-login route.
-          if (/[\\/]node_modules[\\/]@clerk[\\/]/.test(id)) {
-            return 'clerk-vendor';
-          }
-          // Animation library (motion / framer-motion).
-          if (/[\\/]node_modules[\\/](motion|framer-motion)[\\/]/.test(id)) {
-            return 'motion-vendor';
-          }
-          // Markdown rendering + HTML sanitization.
-          if (/[\\/]node_modules[\\/](marked|dompurify)[\\/]/.test(id)) {
-            return 'markdown-vendor';
-          }
-          // Icon set + onboarding tour.
-          if (/[\\/]node_modules[\\/](lucide-react|react-joyride)[\\/]/.test(id)) {
-            return 'ui-vendor';
-          }
-          // Everything else third-party.
-          return 'vendor';
+        advancedChunks: {
+          groups: [
+            // `use-sync-external-store` is React's external-store shim: zustand
+            // (every app store) and Clerk both pull it, so it must sit with React.
+            // Left unclaimed, the editor group took it, and then every eager chunk
+            // that needed it imported `editor-vendor` -- which is how 520 KB of
+            // TipTap ended up on the critical path of every page.
+            { name: 'react-vendor', priority: 100,
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler|use-sync-external-store)[\\/]/ },
+            // Same story, smaller: react-joyride's deep-equal helper.
+            { name: 'shared-vendor', priority: 95,
+              test: /[\\/]node_modules[\\/]fast-equals[\\/]/ },
+            { name: 'realtime-vendor', priority: 90,
+              test: /[\\/]node_modules[\\/](yjs|y-protocols|y-webrtc|y-indexeddb|lib0|simple-peer)[\\/]/ },
+            { name: 'editor-vendor', priority: 80,
+              test: /[\\/]node_modules[\\/](@tiptap|prosemirror-[^\\/]+)[\\/]/ },
+            { name: 'clerk-vendor', priority: 70, test: /[\\/]node_modules[\\/]@clerk[\\/]/ },
+            { name: 'motion-vendor', priority: 60, test: /[\\/]node_modules[\\/](motion|framer-motion)[\\/]/ },
+            { name: 'markdown-vendor', priority: 50, test: /[\\/]node_modules[\\/](marked|dompurify)[\\/]/ },
+            { name: 'ui-vendor', priority: 40, test: /[\\/]node_modules[\\/](lucide-react|react-joyride)[\\/]/ },
+            { name: 'vendor', priority: 1, test: /[\\/]node_modules[\\/]/ },
+          ],
         },
       },
     },

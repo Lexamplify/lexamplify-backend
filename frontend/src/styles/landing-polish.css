@@ -12,7 +12,12 @@
   opacity: .04; mix-blend-mode: multiply;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
 }
-.lx-landing > * { position: relative; z-index: 2; }
+/* Lift the page content above the noise overlay above. The nav is excluded:
+   it sets its own `position: fixed`, and this rule — same specificity but
+   loaded later — was silently overriding it back to `relative`, which is why
+   the nav scrolled away. It carries z-index 20, so it clears the overlay
+   without needing anything from here. */
+.lx-landing > *:not(.lx-landing-nav) { position: relative; z-index: 2; }
 
 /* ── HERO: split layout ─────────────────────────────────── */
 .lx-hero--split {

@@ -21,7 +21,7 @@ import UpgradeModal from '../components/UpgradeModal.jsx';
 import AutoDemo from '../components/demo/AutoDemo.jsx';
 import WalkthroughRunner from '../components/demo/WalkthroughRunner.jsx';
 import GuidesHub from '../components/onboarding/GuidesHub.jsx';
-import { OfferMarquee, BetaBadge, BetaFootNote } from '../components/onboarding/BetaOfferBanners.jsx';
+import { BetaBadge, BetaFootNote } from '../components/onboarding/BetaOfferBanners.jsx';
 
 const fire = (name) => window.dispatchEvent(new Event(name));
 
@@ -237,7 +237,9 @@ export default function Shell() {
       {open && <div className="rail-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
 
       <div className="main">
-        <OfferMarquee />
+        {/* The offer strip used to sit across the top of every screen in the app.
+            It now lives on the landing page's pricing section only, where someone
+            is actually deciding what to pay. */}
         <ImpersonationBanner />
         <header className="topbar">
           <div className="topbar__left">

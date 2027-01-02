@@ -54,7 +54,7 @@ window.addEventListener('load', () => {
   try { sessionStorage.removeItem('lexamplify:chunk-reload'); } catch { /* ignore */ }
 });
 import App from './App.jsx';
-import { ClerkProvider } from '@clerk/clerk-react';
+
 
 // ── Stale-bundle recovery ───────────────────────────────────────────────────
 // After a deploy, an open tab's old index.html references hashed chunks that no
@@ -98,8 +98,19 @@ const CLERK_PK = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 
 // StrictMode intentionally omitted: its dev double-mount would init/destroy the Yjs
 // WebRTC + IndexedDB providers twice per editor mount. Production is unaffected.
-createRoot(document.getElementById('root')).render(
-  CLERK_PK
-    ? <ClerkProvider publishableKey={CLERK_PK} afterSignOutUrl="/#/login"><App /></ClerkProvider>
-    : <App />
-);
+const root = createRoot(document.getElementById('root'));
+
+// Load Clerk only when it is actually configured. The import is dynamic so the
+// auth widget (~25 KB gz) stays off the critical path of every page when no
+// publishable key is set -- which is the case in production today, where the
+// backend SSO + email/password login is the default. When a key IS set the
+// provider must wrap <App/>, so first render waits on that one import.
+if (CLERK_PK) {
+  import('@clerk/clerk-react').then(({ ClerkProvider }) => {
+    root.render(
+      <ClerkProvider publishableKey={CLERK_PK} afterSignOutUrl="/#/login"><App /></ClerkProvider>,
+    );
+  });
+} else {
+  root.render(<App />);
+}
