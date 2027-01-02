@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as Ic from '../icons.jsx';
+import { CORNER_RIGHT, CORNER_BOTTOM } from './cornerStack.js';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const ICON = { gavel: Ic.Gavel, clock: Ic.Clock, draft: Ic.Draft, contract: Ic.Contracts, check: Ic.Check, hearing: Ic.Gavel, deadline: Ic.Clock, assignment: Ic.Users };
@@ -201,7 +202,7 @@ function WelcomeToast({ title, body, onOpenLink, onDismiss }) {
       role="status"
       aria-live="polite"
       style={{
-        position: 'fixed', bottom: 24, right: 24, zIndex: 110,
+        position: 'fixed', bottom: CORNER_BOTTOM.toast, right: CORNER_RIGHT, zIndex: 110,
         maxWidth: 380, padding: '16px 18px',
         background: 'var(--paper)',
         border: '1px solid var(--rule)',
