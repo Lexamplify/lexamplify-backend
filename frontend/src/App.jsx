@@ -53,7 +53,7 @@ import Home from './pages/Home.jsx';
 import Today from './pages/Today.jsx';
 import Login from './pages/Login.jsx';
 import ForgotPassword from './pages/ForgotPassword.jsx';
-import ClerkLogin from './pages/ClerkLogin.jsx';
+
 import Soon from './pages/Soon.jsx';
 import Landing from './pages/Landing.jsx';
 import Signup from './pages/Signup.jsx';
@@ -65,6 +65,10 @@ const V1Landing = lazy(() => import('./pages/v1/V1Landing.jsx'));
 const V2Landing = lazy(() => import('./pages/v2/V2Landing.jsx'));
 // Legal pages — public, one component renders all four docs from content data.
 const LegalPage = lazy(() => import('./pages/legal/LegalPage.jsx'));
+// Clerk ships ~25 KB gzipped and is reachable only from this one route (and
+// only when VITE_CLERK_PUBLISHABLE_KEY is set at build time). Imported
+// statically it rode the critical path of every page, login included.
+const ClerkLogin = lazy(() => import('./pages/ClerkLogin.jsx'));
 
 // Lazy: heavy, behind-auth screens — each its own chunk, fetched on first
 // navigation (Shell's <Suspense> shows a brief "Loading…"), so the initial
@@ -95,6 +99,7 @@ const Audit = lazy(() => import('./pages/Audit.jsx'));
 const Clients = lazy(() => import('./pages/Clients.jsx'));
 const ClientDetail = lazy(() => import('./pages/ClientDetail.jsx'));
 const WarRoom = lazy(() => import('./pages/WarRoom.jsx'));
+const Courtroom = lazy(() => import('./pages/Courtroom.jsx'));
 const WorkspacesPage = lazy(() => import('./pages/WorkspacesPage.jsx'));
 const TeamActivity = lazy(() => import('./pages/TeamActivity.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
@@ -160,7 +165,7 @@ export default function App() {
           <Route path="/" element={<Root />} />
           <Route path="/login" element={<Login />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/clerk-login" element={<ClerkLogin />} />
+          <Route path="/clerk-login" element={<Suspense fallback={null}><ClerkLogin /></Suspense>} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/features" element={<FeaturesPage />} />
           <Route path="/how" element={<HowPage />} />
@@ -210,7 +215,8 @@ export default function App() {
             <Route path="/court-resources" element={<CourtResources />} />
             <Route path="/conflict-engine" element={<ConflictEngine />} />
             <Route path="/legal-forms" element={<LegalForms />} />
-            <Route path="/war-room" element={<WarRoom />} />
+            <Route path="/war-room" element={<Courtroom />} />
+            <Route path="/war-room/classic" element={<WarRoom />} />
             <Route path="/practice" element={<Practice />} />
             <Route path="/practice/audit" element={<Audit />} />
             <Route path="/practice/activity" element={<TeamActivity />} />
